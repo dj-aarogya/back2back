@@ -137,9 +137,6 @@ class LabelRenderer:
                 cr.rectangle(x, 0, LINE, HEIGHT)
                 cr.fill()
                 x += LINE
-        if len(tracks) > 1:                           # waagrechte Linie zwischen den Tracks
-            cr.rectangle(end, ROW_HEIGHT - LINE // 2, width - 2 * end, LINE)
-            cr.fill()
         surface.flush()
         return surface
 
