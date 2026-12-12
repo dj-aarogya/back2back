@@ -9,13 +9,13 @@ import os
 
 from gi.repository import GLib
 
-from models import Copy, Cue, Track
+from models import Copy, Cue, Track, normalize_color, normalize_rating
 from sourcelist import PLAYLISTS
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
                 "album_artist", "artists", "disc", "compilation", "favorite", "origin",
-                "itunes_id", "rekordbox_id")
+                "itunes_id", "rekordbox_id", "rating", "color")
 
 
 def default_path():
@@ -87,6 +87,10 @@ def load(path, sidebar):
     library = {}
     for entry in data.get("tracks", []):
         props = {k: v for k, v in entry.items() if k in TRACK_FIELDS}
+        if "rating" in props:                       # ältere Dateien kennen beides noch nicht
+            props["rating"] = normalize_rating(props["rating"])
+        if "color" in props:
+            props["color"] = normalize_color(props["color"])
         copies = [Copy.from_dict(c) for c in entry.get("copies", [])]
         cues = [Cue.from_dict(c) for c in entry.get("cues", [])]
         track = Track(int(entry["id"]), copies=copies, grid=entry.get("grid"), cues=cues, **props)

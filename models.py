@@ -1,6 +1,7 @@
 """Datenmodell.
 
-Track  = eine Aufnahme, die auf eine Audiodatei verweist (Titel, Artist, Album, Genre, BPM, Tonart …).
+Track  = eine Aufnahme, die auf eine Audiodatei verweist (Titel, Artist, Album, Genre, BPM, Tonart,
+         Sternebewertung, Farbmarkierung …).
 Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label …). Ein Track kann
          mehrere Exemplare haben, z. B. LP und CD, oder zwei gleiche LPs. Ist ein Exemplar verkauft,
          verschenkt oder verloren (status), bleibt der Track samt Datei in der Mediathek.
@@ -29,12 +30,77 @@ MEMORY_CUE_COLOR = "#ff2d2d"
 
 GENRE_SEPARATOR = ";"
 
+# Sternebewertung eines Tracks: 0 (keine) bis RATING_MAX
+RATING_MAX = 5
+
+# Farbmarkierung wie in rekordbox: (Schlüssel, Beschriftung, Farbe "#rrggbb"); "" = keine Farbe.
+# Schlüssel = englische rekordbox-Namen, Farben = Werte von "Colour" im rekordbox-XML. Die Position
+# in der Liste ist zugleich die Farb-ID der Pioneer-Datenbank export.pdb (1 = Pink … 8 = Lila).
+TRACK_COLORS = [
+    ("",       "Keine Farbe", ""),
+    ("pink",   "Pink",        "#ff007f"),
+    ("red",    "Rot",         "#ff0000"),
+    ("orange", "Orange",      "#ffa500"),
+    ("yellow", "Gelb",        "#ffff00"),
+    ("green",  "Grün",        "#00ff00"),
+    ("aqua",   "Aqua",        "#25fde9"),
+    ("blue",   "Blau",        "#0000ff"),
+    ("purple", "Lila",        "#660099"),
+]
+COLOR_LABELS = {key: label for key, label, _ in TRACK_COLORS}   # Standardnamen
+COLOR_NAME_MAX = 32                  # längster eigener Farbname
+_color_names = {}                    # eigene Namen aus den Einstellungen ("color_names"), siehe set_color_names
+COLOR_VALUES = {key: value for key, _, value in TRACK_COLORS}
+COLOR_ORDER = {key: index for index, (key, _, _) in enumerate(TRACK_COLORS)}
+
 
 def format_bpm(value):
     """128.0 -> "128", 127.5 -> "127,5", 0 -> "" (höchstens zwei Nachkommastellen, deutsches Komma)."""
     if not value:
         return ""
     return ("%.2f" % value).rstrip("0").rstrip(".").replace(".", ",")
+
+
+def normalize_rating(value):
+    """Beliebiger Wert -> ganze Zahl 0 bis RATING_MAX (Ungültiges wird 0)."""
+    try:
+        rating = int(round(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return min(max(rating, 0), RATING_MAX)
+
+
+def normalize_color(value):
+    """Schlüssel einer Farbmarkierung (auch "Red", " red ") -> "red"; Unbekanntes wird ""."""
+    key = str(value or "").strip().casefold()
+    return key if key in COLOR_LABELS else ""
+
+
+def set_color_names(names):
+    """Übernimmt eigene Farbnamen (dict Schlüssel -> Name, z. B. {"yellow": "Warm-up"}). Leere oder
+    unbekannte Einträge entfallen; "Keine Farbe" lässt sich nicht umbenennen."""
+    _color_names.clear()
+    if isinstance(names, dict):
+        for key, name in names.items():
+            name = str(name or "").strip()[:COLOR_NAME_MAX]
+            if key in COLOR_LABELS and key and name:
+                _color_names[key] = name
+
+
+def color_label(key):
+    """Anzeigename einer Farbe: eigener Name, sonst der Standardname ("" bei unbekanntem Schlüssel)."""
+    return _color_names.get(key) or COLOR_LABELS.get(key, "")
+
+
+def color_choices():
+    """[(Schlüssel, Anzeigename)] aller Farben samt "Keine Farbe", in rekordbox-Reihenfolge."""
+    return [(key, color_label(key)) for key, _label, _value in TRACK_COLORS]
+
+
+def format_rating(value):
+    """3 -> "★★★☆☆", 0 -> "" (für Tabelle und Menüs)."""
+    rating = normalize_rating(value)
+    return "★" * rating + "☆" * (RATING_MAX - rating) if rating else ""
 
 
 def parse_genres(text):
@@ -111,6 +177,8 @@ class Track(GObject.Object):
     artists = GObject.Property(type=str, default="")           # einzelne Künstler, mit Semikolon getrennt
     compilation = GObject.Property(type=bool, default=False)
     favorite = GObject.Property(type=bool, default=False)
+    rating = GObject.Property(type=int, default=0, minimum=0, maximum=RATING_MAX)   # Sterne
+    color = GObject.Property(type=str, default="")             # Farbmarkierung, siehe TRACK_COLORS
     number = GObject.Property(type=str, default="")            # Track-Nr., auch z. B. "A2"
     disc = GObject.Property(type=str, default="")              # Disc-Nr. (bei mehreren Discs)
     duration = GObject.Property(type=int, default=0)           # Sekunden

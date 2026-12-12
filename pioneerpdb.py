@@ -54,6 +54,11 @@ def genre_row(row_id, name):
 label_row = genre_row
 
 
+def color_row(color_id, name):
+    """Zeile der Farbtabelle (wie in den Vorlagen: 5 Nullbytes, ID, Nullbyte, Name)."""
+    return pad4(b"\0" * 5 + struct.pack("<HB", color_id, 0) + dstring(name))
+
+
 def key_row(row_id, name):
     return pad4(struct.pack("<II", row_id, row_id) + dstring(name))
 
@@ -187,10 +192,12 @@ def split_pages(rows):
 
 def build_pdb(tables, sequence=100):
     """Baut export.pdb. ``tables`` bildet den Tabellentyp auf eine Liste fertiger Zeilen ab
-    (fehlende Typen sind leer; Farben und Spaltenlisten kommen aus den festen Vorlagen)."""
+    (fehlende Typen sind leer; Farben und Spaltenlisten kommen aus den festen Vorlagen, die Farben
+    nur, wenn ``tables`` keine eigenen enthält)."""
     tables = dict(tables)
     for kind, rows in pioneerdata.CONSTANT_ROWS.items():
-        tables[kind] = list(rows)
+        if kind != COLORS or kind not in tables:
+            tables[kind] = list(rows)
     pages = [None]                                  # Seite 0 wird am Ende gefüllt
     entries = []
     constant_seq = {COLORS: 2, COLUMNS: 3, 17: 4, 18: 5, PLAYLIST_TREE: 6}

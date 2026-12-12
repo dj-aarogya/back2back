@@ -15,6 +15,25 @@ import pioneerdata
 import pioneeranlz as anlz
 import pioneerpdb as pdb
 
+# Farbmarkierung des Tracks (models.TRACK_COLORS) -> Farb-ID der export.pdb (0 = keine Farbe)
+COLOR_KEYS = ("pink", "red", "orange", "yellow", "green", "aqua", "blue", "purple")
+COLOR_IDS = {key: n for n, key in enumerate(COLOR_KEYS, 1)}
+
+
+def color_rows(color_names):
+    """Farbtabelle mit eigenen Namen (dict Schlüssel -> Name); Farben ohne eigenen Namen behalten
+    die Zeile der Vorlage. None, wenn es keine eigenen Namen gibt (dann gilt die Vorlage ganz)."""
+    names = {k: str(v).strip() for k, v in (color_names or {}).items() if str(v or "").strip()}
+    if not any(key in names for key in COLOR_KEYS):
+        return None
+    template = list(pioneerdata.CONSTANT_ROWS.get(pdb.COLORS, []))
+    rows = []
+    for n, key in enumerate(COLOR_KEYS, 1):
+        if key in names or n > len(template):
+            rows.append(pdb.color_row(n, names.get(key) or key.capitalize()))
+        else:
+            rows.append(template[n - 1])
+    return rows
 MP3_SHIFT_MS = 51                      # Rekordbox rechnet bei MP3 gut 51 ms später als GStreamer (Referenz-Stick)
 MAX_NAME = 48                          # längster Dateiname, den Rekordbox auf dem Stick verwendet
 FAT32_LIMIT = 4 * 1024 ** 3 - 1
@@ -42,6 +61,8 @@ class ExportTrack:
     duration: float = 0.0              # Sekunden
     date_added: str = ""
     composer: str = ""
+    rating: int = 0                    # Sterne 0 bis 5
+    color: int = 0                     # Farb-ID: 0 = keine, 1 = Pink … 8 = Lila (models.TRACK_COLORS)
     grid: Optional[dict] = None
     cues: list = field(default_factory=list)       # models.Cue
     cover: str = ""
@@ -232,6 +253,7 @@ def build_tables(tracks, paths, artwork_ids, playlist_rows, entry_rows):
             "genre_id": genres.get(t.genre), "album_id": album_id, "artist_id": artists.get(t.artist),
             "id": t.id, "disc": t.disc, "year": t.year, "depth": t.depth,
             "duration": int(round(t.duration)), "file_type": FILE_TYPES.get(ext, 1), "strings": strings,
+            "rating": t.rating, "color": t.color,
         }))
     tables = {
         pdb.TRACKS: [pdb.track_row(i, d) for i, (t, d) in enumerate(track_rows)],
@@ -296,13 +318,14 @@ class ExportCancelled(Exception):
 
 
 def export(root, tracks, nodes=(), *, waveform_for=None, make_artwork=None, mp3_ms=MP3_SHIFT_MS,
-           copy_audio=True, progress=None, cancelled=None):
+           copy_audio=True, progress=None, cancelled=None, color_names=None):
     """Schreibt den Stick unter ``root``.
 
     tracks        Liste ExportTrack (ids 1..n)
     nodes         Playlist-Baum mit track_ids = ExportTrack.source_id
     waveform_for  Funktion src -> (Wellenform, Dauer) oder None
     make_artwork  Funktion (Coverdatei, Ziel 80 px, Ziel 240 px) -> bool
+    color_names   eigene Farbnamen (dict Schlüssel -> Name) für die Farbtabelle
     Gibt einen Bericht zurück: dict mit copied, skipped, problems.
     """
     report = {"copied": 0, "reused": 0, "problems": [], "tracks": len(tracks),
@@ -380,6 +403,9 @@ def export(root, tracks, nodes=(), *, waveform_for=None, make_artwork=None, mp3_
     tree_rows, entry_rows = playlist_tables(list(nodes), by_source)
     tables = build_tables(tracks, paths, artwork_ids, tree_rows, entry_rows)
     tables[pdb.ARTWORK] = artwork_rows
+    colors = color_rows(color_names)
+    if colors is not None:
+        tables[pdb.COLORS] = colors
     data = pdb.build_pdb(tables, sequence=7 + len(tracks))
     folder = os.path.join(root, "PIONEER", "rekordbox")
     os.makedirs(folder, exist_ok=True)
@@ -454,6 +480,7 @@ def export_tracks_from_library(tracks):
             key=track.musical_key, number=_digits(track.number), disc=_digits(track.disc),
             year=_year(copy.date_released if copy else ""), bpm=track.bpm, duration=float(track.duration or 0),
             date_added=track.date_added, grid=track.grid, cues=list(track.cues),
+            rating=track.rating, color=COLOR_IDS.get(track.color, 0),
             cover=track.cover_path(), source_id=track.id, **info))
     return out
 
