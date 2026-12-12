@@ -1,17 +1,24 @@
 import datetime
 import os
+import shutil
 
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
+import artistnames
 import autolists
 import importer
+import shortcuts
 import storage
+import syncdialog
+import exportdialog
+from deck import Deck
+from deckcontrols import DeckControls
 from dnd import install_css
 from player import PlayerBar
-from models import Copy, Track
+from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_inside
 from trackbrowser import TrackBrowser
@@ -26,6 +33,21 @@ DATE_SOURCES = ("vinyl", "cd", "cassette", "file")
 def as_int(value, default):
     try:
         return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def apply_deck_settings(deck, settings):
+    """Beat-Einrasten und Länge der Auto-Loop aus den Einstellungen."""
+    deck.snap = bool(settings.get("deck_snap", True))
+    beats = as_float(settings.get("deck_loop_beats"), 4.0)
+    if beats > 0:
+        deck.loop_beats = int(beats) if beats == int(beats) else beats
+
+
+def as_float(value, default):
+    try:
+        return float(value)
     except (TypeError, ValueError):
         return default
 
@@ -55,14 +77,31 @@ def on_activate(app):
             sl.clear_source(PLAYLISTS)                          # evtl. halb geladene Playlists
             library = None
     if library is None:
-        library, next_id = {}, 1
-#        library = demo_library()
-#        demo_playlists(sl)
+        library = {}                                            # leer starten
 
     browser = TrackBrowser(library)
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
+
+    deck = Deck(player)                                         # Cues, Loops und Raster des geladenen Tracks
+    apply_deck_settings(deck, settings)
+    GLib.timeout_add(15, lambda: deck.poll() or True)           # Auto-Loops beim Überschreiten ihres Anfangs
+    player.append(DeckControls(deck, player))                   # Loop- und Memory-Cue-Tasten in der Leiste
+    deck_toggle = Gtk.ToggleButton(label="Deck", tooltip_text="Detailansicht ein-/ausblenden (D)")
+    player.append(deck_toggle)
+    # vexpand=False: sonst gibt das Panel (dessen Inhalt Platz beansprucht) dem Revealer einen
+    # Anteil am freien Platz, und die Tabelle schließt nicht mehr bündig mit der Player-Leiste ab
+    deck_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
+                                 vexpand=False, valign=Gtk.Align.END)
+    deck_error = None
+    try:
+        from deckpanel import DeckPanel                         # braucht numpy und Cairo
+        deck_revealer.set_child(Gtk.ScrolledWindow(
+            child=DeckPanel(deck, player), min_content_height=380, max_content_height=640,
+            propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+    except ImportError as err:
+        deck_error = str(err)
 
     def refresh_groups():
         """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
@@ -149,10 +188,23 @@ def on_activate(app):
 
     def delete_from_library(tracks):
         ids = {t.id for t in tracks}
+        folder = settings.get("library_folder", "")
+        files = importer.managed_paths(tracks, library, folder)  # beim Import kopierte Dateien
+        if player.track is not None and player.track in tracks:
+            player.stop()                                       # läuft gerade einer der Tracks
         for tid in ids:
             library.pop(tid, None)
         sl.remove_track_refs(ids)                               # aus allen Playlists
         library_changed()                                       # leere Gruppen verschwinden
+        if files:
+            trashed, removed, problems = importer.delete_files(files, folder)
+            notes = []
+            if removed:
+                notes.append(f"{removed} Datei(en) ließen sich nicht in den Papierkorb legen und "
+                             "wurden endgültig gelöscht.")
+            notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
+            if notes:
+                show_info(f"{trashed} Datei(en) in den Papierkorb gelegt", "\n".join(notes))
 
     def organize(tracks, announce=False):
         """Sortiert Dateien unter dem Basis-Pfad passend zu ihren Daten neu ein.
@@ -212,11 +264,17 @@ def on_activate(app):
         # Neue Tracks bekommen die Source, in der du gerade bist (sonst "File"),
         # sofern der Tag "Composer" keine nennt
         ctx = browser.context
-        source = ctx.key if ctx is not None and ctx.key in DATE_SOURCES else "file"
+        fallback = settings.get("default_format", "file")
+        source = (ctx.key if ctx is not None and ctx.key in DATE_SOURCES
+                  else fallback if fallback in DATE_SOURCES else "file")
         wants_copy = bool(settings.get("copy_on_import"))
         folder = settings.get("library_folder", "") if wants_copy else ""
-        tracks, new, have_tags, problems = importer.import_paths(
-            files, library, default_format=source, library_folder=folder)
+        result = importer.import_paths(
+            files, library, default_format=source, library_folder=folder,
+            artist_exceptions=artistnames.exceptions_from(settings),
+            save_covers=bool(settings.get("save_covers", True)))
+        tracks, new, have_tags, problems = (result.tracks, result.new, result.have_tags,
+                                            result.problems)
         for track in new:
             library[track.id] = track
         copied = sum(1 for track in new if track.origin)
@@ -236,6 +294,8 @@ def on_activate(app):
             notes.append(f"{len(tracks) - len(new)} Datei(en) waren schon in der Mediathek.")
         if in_playlist:
             notes.append(f"{in_playlist} Track(s) in die Playlist „{ctx.title}“ aufgenommen.")
+        if result.covers:
+            notes.append(f"{result.covers} Cover aus den Tags als cover.png gespeichert.")
         if wants_copy and not folder:
             notes.append("Nicht kopiert: In den Einstellungen ist kein Basis-Pfad gesetzt.")
         elif folder and have_tags:
@@ -246,12 +306,71 @@ def on_activate(app):
                          "Dateinamen als Titel übernommen" + (" und nichts kopiert." if folder else "."))
         show_info(f"{len(new)} Track(s) importiert", "\n".join(notes))
 
-    def open_preferences(_button=None):
+    backup_folder = os.path.join(os.path.dirname(DATA_FILE), "backups")
+
+    def make_backup():
+        """Speichert sofort und legt eine Kopie der Datenbank in backups/ ab (die letzten 10 bleiben)."""
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+        do_save()
+        folder = backup_folder
+        os.makedirs(folder, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = os.path.join(folder, f"library-{stamp}.json")
+        shutil.copy2(DATA_FILE, target)
+        for old in sorted(os.listdir(folder))[:-max(1, as_int(settings.get("backup_keep"), 10))]:
+            try:
+                os.remove(os.path.join(folder, old))
+            except OSError:
+                pass
+        return target
+
+    def apply_sync(kind, changes, nodes, options):
+        try:
+            backup = make_backup()
+        except OSError as err:
+            show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
+            return
+        for change in changes:
+            change.apply()
+        for track in {c.track.id: c.track for c in changes}.values():
+            track.update_summary()
+        moved = {c.track.id: c.track for c in changes if c.kind in importer.ORGANIZE_FIELDS}
+        if moved and settings.get("reorganize", True):
+            organize(list(moved.values()))                      # Dateien folgen den neuen Daten
+        made = ""
+        if nodes:
+            title = "iTunes-Import " + datetime.date.today().isoformat()
+            folder = sl.add_folder(title)
+            storage._import_nodes(sl, nodes, folder)
+            made = f"\nPlaylists in „{title}“ angelegt."
+        deck.reset()                                            # geladener Track: Cues/Raster neu zeigen
+        library_changed()
+        counts = {}
+        for change in changes:
+            counts[change.kind] = counts.get(change.kind, 0) + 1
+        show_info("Abgleich angewendet",
+                  ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())) + made +
+                  f"\nSicherung vorher: {backup}")
+
+    def start_sync(kind):
+        syncdialog.start(win, kind, library, show_info, apply_sync, settings)
+
+    def open_export(_button=None):
+        exportdialog.ExportWindow(
+            win, library, list(sl.sources.values()), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save).present()
+
+    def open_preferences(_button=None, tab="general"):
         def apply(values):
+            before = (settings.get("deck_snap"), settings.get("deck_loop_beats"))
             settings.update(values)
+            if before != (settings.get("deck_snap"), settings.get("deck_loop_beats")):
+                apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
+                deck.notify()
             schedule_save()
 
-        PreferencesWindow(win, settings, apply).present()
+        PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -278,8 +397,14 @@ def on_activate(app):
         dialog = Gtk.AlertDialog()
         dialog.set_message("Aus der Mediathek löschen?" if n == 1
                            else f"{n} Tracks aus der Mediathek löschen?")
-        dialog.set_detail("Die Auswahl wird auch aus allen Playlists entfernt. "
-                          "Das lässt sich nicht rückgängig machen.")
+        files = importer.managed_paths(tracks, library, settings.get("library_folder", ""))
+        detail = ("Die Auswahl wird auch aus allen Playlists entfernt. "
+                  "Das lässt sich nicht rückgängig machen.")
+        if files:
+            detail += (f"\n\n{len(files)} beim Import kopierte Audiodatei(en) im Basis-Pfad werden "
+                       "in den Papierkorb gelegt. Dateien, die nur eingebunden wurden, bleiben "
+                       "unberührt.")
+        dialog.set_detail(detail)
         dialog.set_buttons(["Abbrechen", "Löschen"])
         dialog.set_cancel_button(0)
         dialog.set_default_button(0)
@@ -321,101 +446,98 @@ def on_activate(app):
 
     browser.connect("organize-requested", on_organize_requested)
 
-    def on_analyze_requested(_w, tracks):
-        if not tracks:
-            return
-        # Check if we have a valid track with path
-        track = tracks[0]
-        if not track.path or not os.path.isfile(track.path):
-            show_info("Keine Audiodatei", "Der Track hat keine (auffindbare) Audiodatei.")
-            return
-        try:
-            from analysiswindow import AnalysisWindow           # braucht numpy und Cairo
-        except ImportError as err:
-            show_info("Analyse nicht verfügbar",
-                      f"{err}\n\nBenötigt: sudo apt install python3-numpy python3-gi-cairo")
-            return
+    def on_artists_requested(_w, tracks):
+        """Künstlerliste aus Artist, Album-Interpret und Titel ableiten (erweiterte Stufe)."""
+        exceptions = artistnames.exceptions_from(settings)
+        derived = {}
+        for track in tracks:
+            names = artistnames.derive_artists(
+                track.artist, track.title, track.album_artist, track.compilation,
+                ambiguous=True, exceptions=exceptions)
+            derived[track.id] = "; ".join(names)
+        changes = [t for t in tracks if derived[t.id] != t.artists]
+        overwritten = sum(1 for t in changes if t.artists)
 
-        def apply(changes):
-            track.apply_changes(changes)
+        def apply(merge):
+            """merge=True: vorhandene Einträge behalten, Abgeleitetes ergänzen."""
+            for track in changes:
+                if merge and track.artists:
+                    track.artists = normalize_genres(f"{track.artists}; {derived[track.id]}")
+                else:
+                    track.artists = derived[track.id]
             library_changed()
 
-        # For multiple tracks, we'll analyze the first one and provide a way to analyze others
-        if len(tracks) == 1:
-            AnalysisWindow(win, track, player, apply).present()
+        if not changes:
+            show_info("Nichts zu ändern", "Die Künstlerlisten stimmen schon mit der Ableitung überein.")
+        elif not overwritten:
+            apply(False)
         else:
-            # Show info about batch analysis - for now just analyze the first track
-            # In a more advanced implementation, we could create a batch analysis window
             dialog = Gtk.AlertDialog()
-            dialog.set_message(f"{len(tracks)} Tracks ausgewählt")
-            dialog.set_detail("Die Analyse wird nur für den ersten Track gestartet. " +
-                            "Möchtest du alle Tracks analysieren?")
-            dialog.set_buttons(["Abbrechen", "Nur ersten", "Alle"])
-            dialog.set_default_button(1)
+            dialog.set_message("Vorhandene Künstlerlisten überschreiben?")
+            dialog.set_detail(f"Bei {overwritten} der {len(changes)} betroffenen Tracks ist die Liste "
+                              "schon gefüllt. „Ergänzen“ behält die vorhandenen Einträge und fügt "
+                              "die abgeleiteten hinzu, „Überschreiben“ ersetzt die Liste durch die "
+                              "Ableitung.")
+            dialog.set_buttons(["Abbrechen", "Ergänzen", "Überschreiben"])
             dialog.set_cancel_button(0)
+            dialog.set_default_button(1)
 
             def done(dlg, result):
                 try:
                     choice = dlg.choose_finish(result)
-                except GLib.Error:                                  # Dialog geschlossen
+                except GLib.Error:
                     return
-                if choice == 1:  # Only first track
-                    AnalysisWindow(win, track, player, apply).present()
-                elif choice == 2:  # All tracks (batch analysis) - show info about limitation
-                    show_info("Batch-Analysis", 
-                            f"Analyse für {len(tracks)} Tracks wird gestartet. " +
-                            "Die Analyse wird nacheinander durchgeführt, um Ressourcen zu sparen.")
-                    _analyze_tracks_sequential(tracks, player, apply)
-            
+                if choice in (1, 2):
+                    apply(merge=choice == 1)
             dialog.choose(win, None, done)
-        
-    def _analyze_tracks_sequential(tracks, player, apply_callback):
-        """Analyze multiple tracks sequentially in a background thread"""
-        import threading
-        import time
-        
-        def analyze_worker():
-            # Process each track sequentially to avoid resource issues
-            for i, track in enumerate(tracks):
-                if not track.path or not os.path.isfile(track.path):
-                    continue
-                
-                try:
-                    # Load and analyze the track using the existing analysis functions
-                    from analysis import decode_mono, analyze_samples
-                    import analysis
-                    import beatgrid
-                    
-                    def progress(seconds):
-                        pass  # Simple progress indicator
-                    
-                    samples = decode_mono(track.path, progress=progress)
-                    result = analyze_samples(samples)
-                    
-                    # Apply the results to the track
-                    if result:
-                        # Create a simple grid for the track
-                        grid = beatgrid.make_constant(result["bpm"], result["offset"])
-                        cues = []
-                        
-                        # Update the track with analysis data
-                        changes = {"grid": grid, "cues": cues}
-                        track.apply_changes(changes)
-                        
-                except Exception as err:
-                    print(f"Error analyzing track {track.id}: {err}")
-                    continue
-                
-                # Add a small delay to allow UI updates and prevent blocking
-                time.sleep(0.1)
-            
-            # Refresh the browser after batch analysis
-            GLib.idle_add(library_changed)
-        
-        # Start the batch analysis in a background thread
-        threading.Thread(target=analyze_worker, daemon=True).start()
+
+    browser.connect("artists-requested", on_artists_requested)
+
+    def on_analyze_requested(_w, tracks):
+        track = tracks[0]
+        if not track.path or not os.path.isfile(track.path):
+            show_info("Keine Audiodatei", "Der Track hat keine (auffindbare) Audiodatei.")
+            return
+        if player.track is not track:
+            player.load_track(track)                            # pausiert laden
+        deck_toggle.set_active(True)
 
     browser.connect("analyze-requested", on_analyze_requested)
+
+    def on_deck_toggled(button):
+        if deck_error is not None and button.get_active():
+            button.set_active(False)
+            show_info("Deck nicht verfügbar",
+                      f"{deck_error}\n\nBenötigt: sudo apt install python3-numpy python3-gi-cairo")
+            return
+        deck_revealer.set_reveal_child(button.get_active())
+
+    deck_toggle.connect("toggled", on_deck_toggled)
+
+    # Änderungen am Deck speichern; die Tabelle (BPM) kurz danach auffrischen
+    table_refresh = {"id": 0}
+
+    def refresh_table():
+        table_refresh["id"] = 0
+        if browser.context is not None:
+            browser.show_item(browser.context, keep_selection=True)
+        return GLib.SOURCE_REMOVE
+
+    def on_deck_dirty():
+        schedule_save()
+        if table_refresh["id"]:
+            GLib.source_remove(table_refresh["id"])
+        table_refresh["id"] = GLib.timeout_add(1500, refresh_table)
+
+    deck.connect(on_dirty=on_deck_dirty)
+
+    # Tastenkürzel (gelten nicht in Textfeldern)
+    shortcut_manager = shortcuts.ShortcutManager(win, shortcuts.make_actions(
+        deck, player,
+        toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
+        show_help=lambda: shortcuts.show_help_window(
+            win, shortcut_manager, lambda: open_preferences(tab="shortcuts"))),
+        settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
     browser.connect("track-activated", lambda w, t: player.play_track(t))
@@ -438,6 +560,17 @@ def on_activate(app):
     prefs_button.connect("clicked", open_preferences)
     header.pack_start(import_button)
     header.pack_start(new_button)
+    sync_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    sync_popover = Gtk.Popover(child=sync_box)
+    for label, kind in (("Mit iTunes abgleichen …", "itunes"), ("Mit Rekordbox abgleichen …", "rekordbox")):
+        entry = Gtk.Button(label=label, has_frame=False)
+        entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(), start_sync(k)))
+        sync_box.append(entry)
+    header.pack_start(Gtk.MenuButton(label="Abgleich", popover=sync_popover,
+                                     tooltip_text="Daten aus iTunes oder Rekordbox übernehmen"))
+    export_button = Gtk.Button(label="Stick …", tooltip_text="Auf USB-Stick für XDJ/CDJ exportieren")
+    export_button.connect("clicked", open_export)
+    header.pack_start(export_button)
     header.pack_end(prefs_button)
     win.set_titlebar(header)
 
@@ -450,8 +583,15 @@ def on_activate(app):
     browser.set_position(as_int(settings.get("browser_height"), 200))   # Höhe der Filtertabellen
     browser.apply_table_state(settings.get("table"))                    # Spaltenbreiten, Sortierung
 
+    def on_table_changed(_w):
+        settings["table"] = browser.table_state()                       # gleich sichern, nicht erst beim Schließen
+        schedule_save()
+
+    browser.connect("table-changed", on_table_changed)
+
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     root.append(paned)
+    root.append(deck_revealer)
     root.append(Gtk.Separator())
     root.append(player)
     win.set_child(root)
@@ -493,7 +633,6 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
-
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)

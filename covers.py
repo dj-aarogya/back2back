@@ -10,6 +10,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib
 
 COVER_NAME = "cover.png"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _cache = {}        # Pfad -> (Änderungszeit, Textur)
 
@@ -33,6 +34,27 @@ def load_texture(path):
     return texture
 
 
+def save_cover_bytes(data, folder):
+    """Schreibt Bilddaten (png, jpg, webp …) als cover.png in `folder` und gibt den Pfad zurück.
+
+    Wirft OSError, wenn das Bild nicht lesbar ist oder nicht geschrieben werden kann."""
+    dest = os.path.join(folder, COVER_NAME)
+    tmp = dest + ".tmp"
+    if data.startswith(PNG_SIGNATURE):
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+    else:
+        try:
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+        except GLib.Error as err:
+            raise OSError(f"Bild nicht lesbar: {err.message}") from err
+        if not texture.save_to_png(tmp):
+            raise OSError("cover.png konnte nicht geschrieben werden.")
+    os.replace(tmp, dest)
+    _cache.pop(dest, None)
+    return dest
+
+
 def save_cover(source_path, track_path):
     """Schreibt das Bild source_path als cover.png in den Ordner der Audiodatei track_path.
 
@@ -54,3 +76,76 @@ def save_cover(source_path, track_path):
     os.replace(tmp, dest)
     _cache.pop(dest, None)
     return dest
+
+
+# ---------- Vorschaubilder für die Track-Tabelle ----------
+# Große Cover (mehrere tausend Pixel) wären als Textur sehr groß; die Tabelle bekommt deshalb
+# verkleinerte Kopien, die im Hintergrund geladen und begrenzt zwischengespeichert werden.
+import collections
+from concurrent.futures import ThreadPoolExecutor
+
+try:
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+except (ImportError, ValueError):
+    GdkPixbuf = None
+
+THUMB_SIZE = 192                 # längste Kante in Pixeln
+THUMB_LIMIT = 500                # so viele Vorschaubilder bleiben im Speicher
+
+_thumbs = collections.OrderedDict()      # Pfad -> (Änderungszeit, Textur)
+_pending = {}                            # Pfad -> Liste wartender Rückruffunktionen
+_pool = None
+
+
+def _store_thumb(path, mtime, texture):
+    _thumbs[path] = (mtime, texture)
+    _thumbs.move_to_end(path)
+    while len(_thumbs) > THUMB_LIMIT:
+        _thumbs.popitem(last=False)
+
+
+def request_thumbnail(path, callback):
+    """Ruft callback(textur_oder_None) im Hauptthread auf; sofort, wenn das Bild schon im
+    Zwischenspeicher liegt, sonst nach dem Laden im Hintergrund."""
+    global _pool
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        callback(None)
+        return
+    hit = _thumbs.get(path)
+    if hit and hit[0] == mtime:
+        _thumbs.move_to_end(path)
+        callback(hit[1])
+        return
+    if GdkPixbuf is None:                        # ohne GdkPixbuf: gleich im Hauptthread laden
+        texture = load_texture(path)
+        callback(texture)
+        return
+    if path in _pending:
+        _pending[path].append(callback)
+        return
+    _pending[path] = [callback]
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumbs")
+
+    def work():
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file_at_scale(path, THUMB_SIZE, THUMB_SIZE, True)
+        except GLib.Error:
+            return None
+
+    def finish(future):
+        pixbuf = future.result()
+
+        def deliver():
+            texture = Gdk.Texture.new_for_pixbuf(pixbuf) if pixbuf is not None else None
+            if texture is not None:
+                _store_thumb(path, mtime, texture)
+            for cb in _pending.pop(path, []):
+                cb(texture)
+            return False
+        GLib.idle_add(deliver)
+
+    _pool.submit(work).add_done_callback(finish)

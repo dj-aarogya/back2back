@@ -1,12 +1,15 @@
+import os
 import re
 
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gtk, Gio, Gdk, GObject, Graphene, Pango
+from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
+from coverstrip import CoverStrip, STRIP_WIDTH
+from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
-from models import Track, format_bpm
+from models import FORMATS, Track, format_bpm
 from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
@@ -48,6 +51,9 @@ def values_of(track, attr):
     if attr == "genre":
         return track.genre_list() or [""]
     if attr == "artist":
+        listed = track.artist_list()
+        if listed:                                   # gepflegte Künstlerliste hat Vorrang
+            return listed
         values = [track.artist]
         if track.album_artist and track.album_artist != track.artist:
             values.append(track.album_artist)
@@ -62,8 +68,10 @@ def values_of(track, attr):
 # und Formate stammen vom (ersten) Exemplar des Tracks.
 TRACK_COLUMNS = [
     ("position",       "#",               45,   _fmt_number,   "num"),
+    ("cover",          "Cover",           STRIP_WIDTH, None, None),
     ("favorite",       "★",               35,   _fmt_star,     "bool"),
-    ("number",         "Track",           55,   str,           "natural"),
+    ("disc",           "Disc",            50,   str,           "natural"),
+    ("number",         "Track-Nr.",       65,   str,           "natural"),
     ("title",          "Titel",           None, str,           "text"),
     ("artist",         "Artist",          None, str,           "text"),
     ("album_artist",   "Album-Interpret", 130,  str,           "text"),
@@ -80,6 +88,21 @@ TRACK_COLUMNS = [
     ("musical_key",    "Tonart",          65,   str,           "text"),
     ("duration",       "Dauer",           70,   _fmt_duration, "num"),
 ]
+
+
+# Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
+COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "★ Favorit", "number": "Track-Nr.",
+                      "compilation": "Compilation", "catalog_number": "Katalognummer"}
+ALWAYS_VISIBLE = {"title", "position"}
+
+
+def search_text(track):
+    """Alles, worin die Suche sucht (klein geschrieben): Track-Felder und Angaben der Exemplare."""
+    parts = [track.title, track.artist, track.artists, track.album_artist, track.album,
+             track.genre, track.label, track.catalog_number, track.musical_key, track.formats]
+    for copy in track.copies:
+        parts += [copy.label, copy.catalog_number, copy.merchant, copy.note, copy.location]
+    return " ".join(p for p in parts if p).casefold()
 
 
 def _compare(a, b):
@@ -172,8 +195,12 @@ class TrackBrowser(Gtk.Paned):
         "analyze-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
+        "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Tracks wurden hier geändert (z. B. Favorit), zum Speichern
         "tracks-edited":    (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Sortierung, Spaltenbreite oder -sichtbarkeit wurden geändert (zum Speichern)
+        "table-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, library):
@@ -184,6 +211,8 @@ class TrackBrowser(Gtk.Paned):
         self._indicator = DropIndicator()
         self._drag_ids = set()          # IDs der gerade gezogenen Tracks
         self._drag_text = ""
+        self._query = []                # Suchbegriffe (klein geschrieben), alle müssen vorkommen
+        self._scope = ""                # "" = aktuelle Ansicht filtern, sonst Source-Schlüssel für die Suche
 
         # ----- oben: Browser-Spalten -----
         top = Gtk.Box(homogeneous=True)
@@ -207,6 +236,8 @@ class TrackBrowser(Gtk.Paned):
             self._column_attrs[column] = spec[0]
             if spec[0] == "position":
                 self._pos_column = column
+            elif spec[0] == "cover":
+                self._cover_column = column
             self.view.append_column(column)
         self._reset_sort()
         self.view.connect("activate", self._on_activate)
@@ -217,9 +248,47 @@ class TrackBrowser(Gtk.Paned):
 
         self._setup_context_menu()
 
-        scroll = Gtk.ScrolledWindow(child=self.view)
+        # Suchzeile über der Tabelle
+        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text="Suchen … (Strg+F)")
+        self.search.connect("search-changed", self._on_search_changed)
+        self.search.connect("stop-search", self._on_stop_search)
+        self._scopes = [("", "Aktuelle Ansicht"), (LIBRARY, "Mediathek")]
+        self._scopes += [(key, label) for key, label in FORMATS] + [(GONE, "Abgegeben")]
+        self._scope_menu = Gtk.DropDown.new_from_strings([label for _k, label in self._scopes])
+        self._scope_menu.set_tooltip_text(
+            "Wo gesucht wird: in den angezeigten Tracks (filtert die Tabelle) oder in der ganzen "
+            "Mediathek bzw. nur in einer Source (Treffer erscheinen in einer Liste über der Tabelle)")
+        self._scope_menu.connect("notify::selected", self._on_scope_changed)
+        self._hits = Gtk.Label(xalign=1, css_classes=["dim-label"])
+        bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        bar.append(self.search)
+        bar.append(self._scope_menu)
+        bar.append(self._hits)
+
+        shortcut = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
+        shortcut.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Control>f"),
+            Gtk.CallbackAction.new(lambda *args: self.search.grab_focus() or True)))
+        shortcut.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Control>j"),
+            Gtk.CallbackAction.new(lambda *args: self._popup_column_menu(40, 30) or True)))
+        self.add_controller(shortcut)
+        self._setup_column_menu()
+        self._setup_foreign_drop()
+
+        scroll = Gtk.ScrolledWindow(child=self.view, vexpand=True)
+        table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.results = SearchResults()
+        self.results.connect("track-activated", lambda w, t: self.emit("track-activated", t))
+        self.results.connect("edit-requested", lambda w, tracks: self.emit("edit-requested", tracks))
+        self.results.connect("reveal-requested", lambda w, tracks: self._reveal_file(tracks))
+        self._results_revealer = Gtk.Revealer(child=self.results, reveal_child=False,
+                                              transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        table_box.append(bar)
+        table_box.append(self._results_revealer)
+        table_box.append(scroll)
         self.set_start_child(top)
-        self.set_end_child(scroll)
+        self.set_end_child(table_box)
         self.set_position(200)          # Höhe der Filtertabellen in Pixeln (siehe Einstellungen)
         self.set_resize_start_child(False)   # Filtertabellen behalten ihre Höhe beim Skalieren
         self.set_resize_end_child(True)      # die Track-Tabelle nimmt den Rest
@@ -236,6 +305,7 @@ class TrackBrowser(Gtk.Paned):
             for col in self.columns:
                 col.reset()
         self._refresh(0)
+        self._update_results()
 
     def _reset_sort(self):
         """Zurück zur Listenreihenfolge (aufsteigend nach "#")."""
@@ -248,20 +318,150 @@ class TrackBrowser(Gtk.Paned):
             col.reset()
         self._refresh(0)
 
+    def _source_tracks(self, key):
+        """Tracks einer festen Source (Mediathek, Format oder Abgegeben)."""
+        lib = self.library
+        if key == LIBRARY:
+            return list(lib.values())
+        if key == GONE:                          # Tracks mit verkauften/verschenkten/verlorenen Exemplaren
+            return [t for t in lib.values() if t.has_gone_copy()]
+        return [t for t in lib.values() if t.has_owned_copy(key)]
+
     def _tracks_for(self, item):
         lib = self.library
         if item.kind == "source" and item.key != PLAYLISTS:
-            if item.key == LIBRARY:
-                return list(lib.values())
-            if item.key == GONE:                 # Tracks mit verkauften/verschenkten/verlorenen Exemplaren
-                return [t for t in lib.values() if t.has_gone_copy()]
-            return [t for t in lib.values() if t.has_owned_copy(item.key)]
+            return self._source_tracks(item.key)
         # Playlist, Ordner, Datumsgruppe oder Source "Playlists": über Referenzen
         return [lib[i] for i in collect_ids(item) if i in lib]
 
+    # ---------- Spalten ein-/ausblenden ----------
+    def _setup_column_menu(self):
+        """Popover mit einem Haken je Spalte. Es bleibt offen, bis man „Fertig“ drückt oder
+        daneben klickt; Rechtsklick auf die Kopfzeile oder Strg+J öffnet es."""
+        self._column_checks = {}                 # Attribut -> Gtk.CheckButton
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                      margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
+        box.append(Gtk.Label(label="Spalten", xalign=0, margin_bottom=4,
+                             css_classes=["heading"]))
+        for column, attr in self._column_attrs.items():
+            if attr in ALWAYS_VISIBLE:
+                continue
+            check = Gtk.CheckButton(label=COLUMN_MENU_LABELS.get(attr) or column.get_title(),
+                                    active=True)
+            check.connect("toggled", lambda c, attr=attr: self.set_column_visible(
+                attr, c.get_active()))
+            self._column_checks[attr] = check
+            box.append(check)
+
+        show_all = Gtk.Button(label="Alle einblenden")
+        show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
+                                               for attr in self._column_checks])
+        done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
+        buttons = Gtk.Box(spacing=8, margin_top=8, homogeneous=True)
+        buttons.append(show_all)
+        buttons.append(done)
+        box.append(buttons)
+
+        popover = Gtk.Popover(child=box, has_arrow=False, halign=Gtk.Align.START)
+        popover.set_parent(self.view)
+        done.connect("clicked", lambda b: popover.popdown())
+        self._popovers["columns"] = popover
+
+        click = Gtk.GestureClick(button=3)
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", self._on_view_right_click)
+        self.view.add_controller(click)
+
+    def set_column_visible(self, attr, visible):
+        """Blendet eine Spalte der Track-Tabelle ein oder aus (die Titel-Spalte bleibt immer)."""
+        if attr in ALWAYS_VISIBLE:
+            return
+        for column, name in self._column_attrs.items():
+            if name == attr:
+                column.set_visible(visible)
+        check = self._column_checks.get(attr)
+        if check is not None and check.get_active() != visible:
+            check.set_active(visible)
+        if getattr(self, "_watching", False):
+            self.emit("table-changed")
+
+    def _on_view_right_click(self, gesture, n_press, x, y):
+        """Rechtsklick auf die Kopfzeile der Tabelle öffnet das Spaltenmenü."""
+        header = next((child for child in self._children(self.view)
+                       if not isinstance(child, Gtk.ListView)), None)
+        if header is None:
+            return
+        ok, bounds = header.compute_bounds(self.view)
+        if not ok or not bounds.origin.y <= y <= bounds.origin.y + bounds.size.height:
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self._popup_column_menu(x, y)
+
+    @staticmethod
+    def _children(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            yield child
+            child = child.get_next_sibling()
+
+    def _popup_column_menu(self, x, y):
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popup_at(self._popovers["columns"], rect)
+
+    # ---------- Suche ----------
+    def _global_results(self):
+        found = []
+        for track in self._source_tracks(self._scope):
+            text = search_text(track)
+            if all(word in text for word in self._query):
+                found.append(track)
+        return found
+
+    def _on_scope_changed(self, dropdown, _pspec):
+        self._scope = self._scopes[dropdown.get_selected()][0]
+        self._search_update()
+
+    def _on_search_changed(self, entry):
+        self._query = entry.get_text().casefold().split()
+        self._search_update()
+
+    def _search_update(self):
+        """Suchbegriff oder Bereich haben sich geändert."""
+        self._refresh(0)                  # filtert die Tabelle nur im Bereich "Aktuelle Ansicht"
+        self._update_results()
+
+    def _update_results(self):
+        """Ergebnisliste über der Tabelle: nur bei einer Suche in einer Source (nicht Ansicht)."""
+        if self._scope and self._query:
+            hits = self._global_results()
+            self.results.set_tracks(hits)
+            self._hits.set_label(f"{len(hits)} Treffer in {dict(self._scopes)[self._scope]}")
+            self._results_revealer.set_reveal_child(True)
+        else:
+            self.results.set_tracks([])
+            self._hits.set_label("")
+            self._results_revealer.set_reveal_child(False)
+
+    def _on_stop_search(self, entry):
+        """Escape: Suche leeren und zur Tabelle zurück."""
+        entry.set_text("")
+        self.view.grab_focus()
+
+    def _searched(self):
+        """Die Tracks des Kontexts, die zu allen Suchbegriffen passen."""
+        if not self._query or self._scope:                 # Filtern nur im Bereich "Aktuelle Ansicht"
+            return self._base
+        found = []
+        for track in self._base:
+            text = search_text(track)
+            if all(word in text for word in self._query):
+                found.append(track)
+        return found
+
     def _refresh(self, start):
         """Berechnet die Browser-Spalten ab Index `start` und die Track-Tabelle neu."""
-        tracks = self._base
+        tracks = self._searched()
         for i, col in enumerate(self.columns):
             attr = BROWSER_COLUMNS[i][0]
             if i >= start:
@@ -284,14 +484,20 @@ class TrackBrowser(Gtk.Paned):
             width = column.get_fixed_width()
             if width > 0:
                 widths[attr] = width
-        state = {"widths": widths}
+        hidden = [attr for attr, check in self._column_checks.items() if not check.get_active()]
+        columns = self.view.get_columns()
+        order = [self._column_attrs.get(columns.get_item(i)) for i in range(columns.get_n_items())]
+        state = {"widths": widths, "hidden": hidden, "order": [a for a in order if a]}
         sorter = self.view.get_sorter()
-        if sorter is not None and sorter.get_n_sort_columns() > 0:
-            attr = self._column_attrs.get(sorter.get_primary_sort_column())
-            if attr:
-                state["sort"] = {
-                    "column": attr,
-                    "descending": sorter.get_primary_sort_order() == Gtk.SortType.DESCENDING}
+        sorts = []                          # alle Sortierstufen, die primäre zuerst
+        if sorter is not None:
+            for i in range(sorter.get_n_sort_columns()):
+                column, order = sorter.get_nth_sort_column(i)
+                attr = self._column_attrs.get(column)
+                if attr:
+                    sorts.append({"column": attr, "descending": order == Gtk.SortType.DESCENDING})
+        if sorts:
+            state["sorts"] = sorts
         return state
 
     def apply_table_state(self, state):
@@ -299,22 +505,77 @@ class TrackBrowser(Gtk.Paned):
         if not isinstance(state, dict):
             return
         by_attr = {attr: column for column, attr in self._column_attrs.items()}
+        order = state.get("order")
+        if isinstance(order, list):
+            # gespeicherte Reihenfolge zuerst, Spalten ohne Eintrag (neue) hinten in Standardreihenfolge
+            wanted = [a for a in order if a in by_attr and a != "position"]
+            wanted += [a for a in by_attr if a not in wanted and a != "position"]
+            wanted.insert(0, "position")                  # "#" steht immer vorn
+            for index, attr in enumerate(wanted):
+                column = by_attr[attr]
+                self.view.remove_column(column)
+                self.view.insert_column(index, column)
+        hidden = state.get("hidden")
+        if isinstance(hidden, list):
+            for attr in self._column_checks:
+                self.set_column_visible(attr, attr not in hidden)
         for attr, width in (state.get("widths") or {}).items():
             if attr in by_attr and isinstance(width, int) and width > 0:
                 by_attr[attr].set_fixed_width(width)
-        sort = state.get("sort")
-        if isinstance(sort, dict) and sort.get("column") in by_attr:
-            order = Gtk.SortType.DESCENDING if sort.get("descending") else Gtk.SortType.ASCENDING
-            self.view.sort_by_column(by_attr[sort["column"]], order)
+        sorts = state.get("sorts")
+        if not isinstance(sorts, list):
+            sorts = [state["sort"]] if isinstance(state.get("sort"), dict) else []
+        # von der letzten Stufe zur primären: jede Wahl wird primär, die vorige rückt nach hinten
+        for sort in reversed(sorts):
+            if isinstance(sort, dict) and sort.get("column") in by_attr:
+                order = (Gtk.SortType.DESCENDING if sort.get("descending")
+                         else Gtk.SortType.ASCENDING)
+                self.view.sort_by_column(by_attr[sort["column"]], order)
+        self._watch_table_changes()
+
+    def _watch_table_changes(self):
+        """Meldet Änderungen von Sortierung und Spaltenbreiten (erst nach dem Wiederherstellen,
+        damit der Start nichts überschreibt)."""
+        if getattr(self, "_watching", False):
+            return
+        self._watching = True
+        sorter = self.view.get_sorter()
+        if sorter is not None:
+            sorter.connect("changed", lambda s, change: self.emit("table-changed"))
+        for column in self._column_attrs:
+            column.connect("notify::fixed-width", lambda c, p: self.emit("table-changed"))
+        self.view.get_columns().connect("items-changed", self._on_columns_changed)
+
+    def _on_columns_changed(self, model, position, removed, added):
+        self.emit("table-changed")
+        GLib.idle_add(self._keep_position_first)
+
+    def _keep_position_first(self):
+        """Die Spalte "#" bleibt vorn, auch wenn jemand eine andere davor zieht."""
+        columns = self.view.get_columns()
+        if columns.get_n_items() and self._column_attrs.get(columns.get_item(0)) != "position":
+            self.view.remove_column(self._pos_column)
+            self.view.insert_column(0, self._pos_column)
+        return GLib.SOURCE_REMOVE
 
     def shutdown(self):
         """Vor dem Schließen des Fensters aufrufen: hängt die Kontextmenüs ab."""
         for popover in self._popovers.values():
             popover.popdown()
             popover.unparent()
+        self.results.shutdown()
 
     # ---------- Track-Tabelle ----------
     def _make_column(self, attr, title, width, fmt, kind):
+        if attr == "cover":
+            factory = Gtk.SignalListItemFactory()
+            factory.connect("setup", self._on_cover_setup)
+            factory.connect("bind", lambda f, li: li.get_child().show_cover(
+                li.get_item().cover_path()))
+            factory.connect("unbind", lambda f, li: li.get_child().show_cover(""))
+            col = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True)
+            col.set_fixed_width(width)
+            return col
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._on_cell_setup)
         factory.connect("bind", self._on_cell_bind, attr, fmt)
@@ -338,28 +599,36 @@ class TrackBrowser(Gtk.Paned):
             col.set_expand(True)
         return col
 
+    def _on_cover_setup(self, factory, list_item):
+        strip = CoverStrip()
+        list_item.set_child(strip)
+        self._attach_row_controllers(strip, list_item)
+
     def _on_cell_setup(self, factory, list_item):
         label = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         list_item.set_child(label)
+        self._attach_row_controllers(label, list_item)
 
+    def _attach_row_controllers(self, widget, list_item):
+        """Ziehen, Ablegen (Umsortieren) und Rechtsklick gelten für jede Zelle der Zeile."""
         drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
         drag.set_button(Gdk.BUTTON_PRIMARY)         # die rechte Taste öffnet nur das Kontextmenü
         drag.connect("prepare", self._on_drag_prepare, list_item)
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-end", self._on_drag_end)
-        label.add_controller(drag)
+        widget.add_controller(drag)
 
         # Drop: Umsortieren innerhalb einer Playlist
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
         drop.connect("motion", self._on_cell_motion, list_item)
         drop.connect("leave", self._on_cell_leave, list_item)
         drop.connect("drop", self._on_cell_drop, list_item)
-        label.add_controller(drop)
+        widget.add_controller(drop)
 
         # Rechtsklick: Kontextmenü
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_cell_right_click, list_item)
-        label.add_controller(click)
+        widget.add_controller(click)
 
     def _on_cell_bind(self, factory, list_item, attr, fmt):
         track = list_item.get_item()
@@ -401,8 +670,9 @@ class TrackBrowser(Gtk.Paned):
         """Einfügelinie vor/hinter der Zeile, wenn hier umsortiert werden kann."""
         ctx = self.context
         row_track = list_item.get_item()
+        dragged = self._drag_ids or self.results.drag_ids      # eigene Tracks oder Suchtreffer
         if (ctx is None or ctx.kind != "playlist" or row_track is None or self._is_sorted()
-                or not self._drag_ids or row_track.id in self._drag_ids):
+                or not dragged or row_track.id in dragged):
             self._indicator.clear()
             return 0
         widget = target.get_widget()
@@ -442,8 +712,11 @@ class TrackBrowser(Gtk.Paned):
         return self._move_in_playlist(ctx, ids, row_track.id, after)
 
     def _move_in_playlist(self, playlist, ids, target_id, after):
+        """Verschiebt Tracks der Playlist vor/hinter target_id; Tracks, die noch nicht in der
+        Playlist sind (z. B. aus den Suchtreffern), werden dabei eingefügt."""
         wanted = set(ids)
         moving = [i for i in playlist.track_ids if i in wanted]   # relative Reihenfolge bleibt
+        moving += self._new_ids(playlist, ids)
         rest = [i for i in playlist.track_ids if i not in wanted]
         if not moving or target_id not in rest:
             return False
@@ -451,6 +724,43 @@ class TrackBrowser(Gtk.Paned):
         playlist.track_ids = rest[:pos] + moving + rest[pos:]
         self.show_item(playlist, keep_selection=True)
         self.emit("playlist-edited", playlist)
+        return True
+
+    def _new_ids(self, playlist, ids):
+        """Die IDs aus `ids`, die es gibt und die noch nicht in der Playlist stehen (ohne Doppelte)."""
+        have = set(playlist.track_ids)
+        new = []
+        for i in ids:
+            if i in self.library and i not in have and i not in new:
+                new.append(i)
+        return new
+
+    def _setup_foreign_drop(self):
+        """Suchtreffer lassen sich auch auf freie Fläche der Tabelle (oder bei Sortierung nach
+        einer Spalte auf beliebige Stelle) ziehen: sie werden ans Ende der Playlist gehängt."""
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop.connect("motion", self._on_view_motion)
+        drop.connect("drop", self._on_view_drop)
+        self.view.add_controller(drop)
+
+    def _on_view_motion(self, target, x, y):
+        ctx = self.context
+        if ctx is not None and ctx.kind == "playlist" and self.results.drag_ids:
+            return Gdk.DragAction.COPY
+        return 0
+
+    def _on_view_drop(self, target, value, x, y):
+        ctx = self.context
+        if (ctx is None or ctx.kind != "playlist" or not isinstance(value, str)
+                or not value.startswith(TRACK_DND_PREFIX)):
+            return False
+        ids = [int(s) for s in value[len(TRACK_DND_PREFIX):].split(",") if s]
+        new = self._new_ids(ctx, ids)
+        if not new:
+            return False
+        ctx.track_ids = ctx.track_ids + new
+        self.show_item(ctx, keep_selection=True)
+        self.emit("playlist-edited", ctx)
         return True
 
     # ---------- Entfernen / Löschen ----------
@@ -476,6 +786,28 @@ class TrackBrowser(Gtk.Paned):
     def _request_organize(self, tracks):
         if tracks:
             self.emit("organize-requested", tracks)
+
+    def _reveal_file(self, tracks):
+        """Zeigt die Audiodatei des ersten markierten Tracks im Dateimanager."""
+        track = next((t for t in tracks if t.path), None)
+        if track is None:
+            return
+        window = self.get_root()
+        if not os.path.exists(track.path):
+            dialog = Gtk.AlertDialog()
+            dialog.set_message("Datei nicht gefunden")
+            dialog.set_detail(track.path)
+            dialog.show(window)
+            return
+        file = Gio.File.new_for_path(track.path)
+        if hasattr(Gtk, "FileLauncher"):                    # GTK 4.10+: Ordner öffnen, Datei markieren
+            Gtk.FileLauncher.new(file).open_containing_folder(window, None, None, None)
+        else:
+            Gtk.show_uri(window, file.get_parent().get_uri(), Gdk.CURRENT_TIME)
+
+    def _request_artists(self, tracks):
+        if tracks:
+            self.emit("artists-requested", tracks)
 
     def _request_edit(self, tracks):
         if tracks:
@@ -506,7 +838,9 @@ class TrackBrowser(Gtk.Paned):
             ("edit", lambda a, p: self._request_edit(self._selected_tracks())),
             ("favorite", lambda a, p: self._toggle_favorite(self._selected_tracks())),
             ("analyze", lambda a, p: self._request_analyze(self._selected_tracks())),
+            ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
+            ("artists", lambda a, p: self._request_artists(self._selected_tracks())),
             ("remove", lambda a, p: self._remove_from_playlist(self._selected_tracks())),
             ("delete", lambda a, p: self._request_delete(self._selected_tracks())),
             ("unsort", lambda a, p: self._reset_sort()),
@@ -528,6 +862,8 @@ class TrackBrowser(Gtk.Paned):
         edit.append("Eigenschaften …", "tracks.edit")
         edit.append("Analyse und Cues …", "tracks.analyze")
         edit.append("Favorit ein/aus", "tracks.favorite")
+        edit.append("Künstler aus Artist ableiten …", "tracks.artists")
+        edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Datei neu einsortieren", "tracks.organize")
         menu.append_section(None, edit)
         remove = Gio.Menu()
@@ -564,7 +900,8 @@ class TrackBrowser(Gtk.Paned):
             return
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
-        in_playlist = self.context is not None and self.context.kind == "playlist"
+        ctx = self.context
+        in_playlist = ctx is not None and ctx.kind == "playlist"
         popup_at(self._popovers[in_playlist], rect)
 
     def _on_activate(self, view, position):

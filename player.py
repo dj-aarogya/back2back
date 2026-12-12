@@ -38,6 +38,10 @@ class PlayerBar(Gtk.Box):
         "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         # Lautstärke oder Stummschaltung wurden vom Nutzer geändert (zum Speichern)
         "settings-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # Ein anderer Track wurde geladen (self.track)
+        "track-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # Eine Schleife wurde gesetzt, geändert oder beendet (self.loop)
+        "loop-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, default_track=None):
@@ -50,6 +54,8 @@ class PlayerBar(Gtk.Box):
         self._tick_id = 0
         self._duration = 0.0                    # Sekunden
         self._pending_start = None              # Startposition (s), die nach dem Laden angefahren wird
+        self._loop = None                       # aktive Schleife: (Start, Ende) in Sekunden
+        self._loop_exit_from = None             # Ende einer eben beendeten Schleife (siehe clear_loop)
         self._volume = 80                       # 0-100 (Regler, wahrnehmungsnah umgerechnet)
         self._muted = False
         self._loading = False                   # unterdrückt Signale bei programmatischem Setzen
@@ -172,6 +178,7 @@ class PlayerBar(Gtk.Box):
         bus.connect("message::eos", self._on_eos)
         bus.connect("message::error", self._on_bus_error)
         bus.connect("message::async-done", self._on_async_done)
+        bus.connect("message::segment-done", self._on_segment_done)
         self._playbin = playbin
         self._apply_volume()
         return True
@@ -207,14 +214,92 @@ class PlayerBar(Gtk.Box):
         ok, position = self._playbin.query_position(Gst.Format.TIME)
         return position / Gst.SECOND if ok else 0.0
 
-    def seek(self, seconds):
-        """Springt zur Position (Sekunden), wenn gerade ein Titel geladen ist."""
-        if self._playbin is not None and self._mode != "stopped":
-            self._playbin.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                                      int(max(0.0, seconds) * Gst.SECOND))
+    @property
+    def duration(self):
+        return self._duration
 
-    def play_track(self, track, start=0.0):
-        """Spielt den Track ab, auf Wunsch ab `start` Sekunden."""
+    @property
+    def loop(self):
+        """Aktive Schleife als (Start, Ende) in Sekunden oder None."""
+        return self._loop
+
+    def seek(self, seconds):
+        """Springt zur Position (Sekunden), wenn gerade ein Titel geladen ist.
+
+        Ein Sprung innerhalb der aktiven Schleife behält sie, ein Sprung hinaus beendet sie."""
+        if self._playbin is None or self._mode == "stopped":
+            return
+        seconds = max(0.0, seconds)
+        if self._loop is not None:
+            start, end = self._loop
+            if start <= seconds < end:
+                self._segment_seek(seconds, end, flush=True)
+                return
+            self.clear_loop()
+        self._playbin.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                                  int(seconds * Gst.SECOND))
+
+    # ---------- Schleifen ----------
+    def _segment_seek(self, position, end, flush):
+        """Spielt ab `position` bis `end`; am Ende meldet GStreamer "Segment fertig" statt EOS."""
+        flags = Gst.SeekFlags.SEGMENT | Gst.SeekFlags.ACCURATE
+        if flush:
+            flags |= Gst.SeekFlags.FLUSH
+        self._playbin.seek(1.0, Gst.Format.TIME, flags, Gst.SeekType.SET,
+                           int(position * Gst.SECOND), Gst.SeekType.SET, int(end * Gst.SECOND))
+
+    def set_loop(self, start, end, from_position=None):
+        """Lässt start..end in einer Schleife laufen. Die Wiedergabe setzt bei `from_position`
+        (Standard: aktuelle Position) fort; liegt sie außerhalb, beginnt sie am Schleifenanfang."""
+        if (self._playbin is None or self._mode == "stopped" or end <= start + 0.005
+                or self.track is None):
+            return
+        position = self.position() if from_position is None else from_position
+        if not start <= position < end:
+            position = start
+        self._loop = (start, end)
+        self._loop_exit_from = None
+        self._segment_seek(position, end, flush=True)
+        self.emit("loop-changed")
+
+    def clear_loop(self):
+        """Beendet die Schleife; die Wiedergabe läuft an der aktuellen Stelle normal weiter."""
+        if self._loop is None:
+            return
+        end = self._loop[1]
+        self._loop = None
+        self._loop_exit_from = end
+        if self._playbin is not None and self._mode != "stopped":
+            # Nur das Ende der laufenden Schleife aufheben (Stopp = -1: bis zum Ende des Titels);
+            # ohne Flush, damit die Wiedergabe ohne Unterbrechung weiterläuft
+            ok = self._playbin.seek(1.0, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
+                                    Gst.SeekType.NONE, 0, Gst.SeekType.SET, -1)
+            if not ok:                                  # Rückfall: kurzer Sprung an dieselbe Stelle
+                self._playbin.seek(1.0, Gst.Format.TIME,
+                                   Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                                   Gst.SeekType.SET, int(self.position() * Gst.SECOND),
+                                   Gst.SeekType.SET, -1)
+        self.emit("loop-changed")
+
+    def _on_segment_done(self, bus, message):
+        """Ende der Schleife erreicht: ohne Flush zurück zum Anfang (nahtlos)."""
+        if message.src != self._playbin:
+            return
+        if self._loop is not None:
+            start, end = self._loop
+            self._segment_seek(start, end, flush=False)
+        elif self._loop_exit_from is not None:
+            # Die Schleife wurde genau am Segmentende beendet: ohne Pause hinter dem Ende weiterspielen
+            end, self._loop_exit_from = self._loop_exit_from, None
+            self._playbin.seek(1.0, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
+                               Gst.SeekType.SET, int(end * Gst.SECOND), Gst.SeekType.SET, -1)
+
+    def load_track(self, track, start=0.0):
+        """Lädt den Track pausiert (z. B. zum Bearbeiten), auf Wunsch an der Position `start`."""
+        self.play_track(track, start, play=False)
+
+    def play_track(self, track, start=0.0, play=True):
+        """Spielt den Track ab, auf Wunsch ab `start` Sekunden; mit play=False nur geladen."""
         path = track.path
         if not path or not os.path.isfile(path):
             self.emit("error", "Keine Audiodatei gefunden:\n" + (path or "(kein Pfad hinterlegt)"))
@@ -223,6 +308,9 @@ class PlayerBar(Gtk.Box):
             return
         self._playbin.set_state(Gst.State.NULL)
         self._playbin.set_property("uri", GLib.filename_to_uri(os.path.abspath(path), None))
+        changed = track is not self.track
+        self._loop = None
+        self._loop_exit_from = None
         self.track = track
         self.title.set_label(f"{track.artist} – {track.title}" if track.artist else track.title)
         texture = covers.load_texture(track.cover_path())      # cover.png neben der Audiodatei
@@ -234,12 +322,16 @@ class PlayerBar(Gtk.Box):
         self.scale.set_value(0)
         self.elapsed.set_label("0:00")
         self._pending_start = start if start > 0.05 else None
-        # Mit Startposition erst pausiert laden; _on_async_done fährt sie an und startet dann
+        # Mit Startposition (oder nur geladen) erst pausiert; _on_async_done fährt die Position
+        # an und startet dann, falls abgespielt werden soll
         self._playbin.set_state(
-            Gst.State.PAUSED if self._pending_start is not None else Gst.State.PLAYING)
-        self._mode = "playing"
+            Gst.State.PAUSED if (self._pending_start is not None or not play) else Gst.State.PLAYING)
+        self._mode = "playing" if play else "paused"
         self._start_ticks()
         self._update_ui()
+        if changed:
+            self.emit("track-changed")
+        self.emit("loop-changed")
 
     def toggle(self):
         """Abspielen / Pause. Ohne geladenen Titel wird der markierte (sonst erste) gespielt."""
@@ -262,10 +354,14 @@ class PlayerBar(Gtk.Box):
             return
         self._playbin.set_state(Gst.State.NULL)
         self._pending_start = None
+        had_loop, self._loop = self._loop is not None, None
+        self._loop_exit_from = None
         self._mode = "stopped"
         self.scale.set_value(0)
         self.elapsed.set_label("0:00")
         self._update_ui()
+        if had_loop:
+            self.emit("loop-changed")
 
     def shutdown(self):
         """Beim Schließen des Fensters aufrufen."""
@@ -277,9 +373,7 @@ class PlayerBar(Gtk.Box):
     def _on_change_value(self, scale, scroll_type, value):
         if self._playbin is not None and self._mode != "stopped":
             value = max(0.0, min(value, self._duration or value))
-            self._playbin.seek_simple(
-                Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                int(value * Gst.SECOND))
+            self.seek(value)
             self.elapsed.set_label(fmt_time(value))
         return False                            # Regler darf den Wert übernehmen
 

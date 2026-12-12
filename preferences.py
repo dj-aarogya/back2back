@@ -2,22 +2,79 @@ import os
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, Gio, GLib
 
+import externalsync as ex
+import shortcuts
+from deck import LOOP_SIZES
+from models import FORMATS
 from trackeditor import _wrap_dialog
+
+MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
+TABS = ("general", "sync", "deck", "shortcuts", "advanced")
+
+
+def _loop_label(beats):
+    return {0.125: "1/8", 0.25: "1/4", 0.5: "1/2"}.get(beats, f"{beats:g}")
+
+
+def _note(text):
+    label = Gtk.Label(label=text, xalign=0, wrap=True)
+    label.add_css_class("dim-label")
+    return label
+
+
+def _page(*children):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14, margin_bottom=14,
+                  margin_start=14, margin_end=14)
+    for child in children:
+        box.append(child)
+    return Gtk.ScrolledWindow(child=box, vexpand=True, min_content_height=420,
+                              hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+
+def _heading(text):
+    label = Gtk.Label(label=text, xalign=0, margin_top=6)
+    label.add_css_class("heading")
+    return label
 
 
 class PreferencesWindow(Gtk.Window):
-    """Einstellungen: Basis-Pfad der Mediathek-Ordnerstruktur und Kopieren beim Import.
+    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Tastenkürzel, Erweitert.
 
-    Beim Sichern wird on_apply({"library_folder": …, "copy_on_import": …}) aufgerufen.
+    Beim Sichern wird on_apply(values) mit allen Werten (Schlüssel der Einstellungen) aufgerufen.
+    Die Kürzel gelten schon beim Ändern und werden bei Abbrechen zurückgesetzt.
     """
 
-    def __init__(self, parent, settings, on_apply):
+    def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder=""):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
-        self.set_default_size(620, -1)
+        self.set_default_size(760, 640)
         self._on_apply = on_apply
+        self._manager = manager
+        self._backup_folder = backup_folder
+        self._saved = False
+        self._shortcuts_before = manager.snapshot() if manager else None
+        self.connect("close-request", self._on_close_request)
 
+        pages = [self._general_page(settings), self._sync_page(settings), self._deck_page(settings)]
+        labels = ["Allgemein", "Abgleich", "Deck"]
+        if manager is not None:
+            pages.append(shortcuts.ShortcutPanel(manager))
+            labels.append("Tastenkürzel")
+        pages.append(self._advanced_page(settings))
+        labels.append("Erweitert")
+
+        notebook = Gtk.Notebook()
+        for page, text in zip(pages, labels):
+            notebook.append_page(page, Gtk.Label(label=text))
+        wanted = {"general": "Allgemein", "sync": "Abgleich", "deck": "Deck",
+                  "shortcuts": "Tastenkürzel", "advanced": "Erweitert"}.get(tab, "Allgemein")
+        if wanted in labels:
+            notebook.set_current_page(labels.index(wanted))
+        _wrap_dialog(self, notebook, self._on_ok)
+
+    # ---------- Reiter ----------
+    def _general_page(self, settings):
         self._folder = Gtk.Entry(hexpand=True, activates_default=True,
                                  text=settings.get("library_folder", "") or "",
                                  placeholder_text="z. B. /home/name/Musik")
@@ -30,7 +87,6 @@ class PreferencesWindow(Gtk.Window):
         self._copy = Gtk.CheckButton(
             label="Beim Import Dateien in diese Ordnerstruktur kopieren",
             active=bool(settings.get("copy_on_import", False)))
-
         self._reorganize = Gtk.CheckButton(
             label="Dateien neu einsortieren, wenn sich Titel, Artist, Album, Album-Interpret, "
                   "Compilation oder Track-Nr. ändern",
@@ -40,10 +96,13 @@ class PreferencesWindow(Gtk.Window):
             label="Basis-Pfad/Artist/Album/Track-Nr. - Titel.endung\n"
                   "Compilations: Basis-Pfad/Compilations/Album/Track-Nr. - Titel.endung\n"
                   "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt, "
-                  "wenn keine Track-Nr. gesetzt ist. Die Originale bleiben unverändert; eine "
+                  "wenn keine Track-Nr. gesetzt ist; bei gesetzter Disc-Nr. heißt es „Disc-Track - “ "
+                  "(z. B. 2-05 - Titel). Die Originale bleiben unverändert; eine "
                   "cover.png neben der Quelle wird mitkopiert. Neu einsortiert werden nur Dateien "
                   "unter dem Basis-Pfad; der Eintrag „Datei neu einsortieren“ im Rechtsklick-Menü "
-                  "der Tracks stößt das auch von Hand an.",
+                  "der Tracks stößt das auch von Hand an. Löschst du einen Track aus der Mediathek, "
+                  "wird seine beim Import kopierte Datei in den Papierkorb gelegt; nur eingebundene "
+                  "Dateien bleiben unberührt.",
             xalign=0, wrap=True)
         info.add_css_class("dim-label")
 
@@ -54,7 +113,111 @@ class PreferencesWindow(Gtk.Window):
         grid.attach(self._reorganize, 1, 2, 1, 1)
         grid.attach(info, 1, 3, 1, 1)
 
-        _wrap_dialog(self, grid, self._on_ok)
+        # Import
+        keys = [key for key, _label in FORMATS]
+        self._formats = Gtk.DropDown.new_from_strings([label for _key, label in FORMATS])
+        current = settings.get("default_format", "file")
+        self._formats.set_selected(keys.index(current) if current in keys else keys.index("file"))
+        self._format_keys = keys
+        self._save_covers = Gtk.CheckButton(
+            label="Eingebettete Cover beim Import als cover.png neben die Datei speichern",
+            active=bool(settings.get("save_covers", True)))
+        import_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        import_grid.attach(Gtk.Label(label="Standardformat", xalign=1), 0, 0, 1, 1)
+        import_grid.attach(self._formats, 1, 0, 1, 1)
+        import_grid.attach(_note("gilt, wenn weder der Tag „Composer“ ein Format nennt noch "
+                                 "eine Source geöffnet ist"), 2, 0, 1, 1)
+        import_grid.attach(self._save_covers, 1, 1, 2, 1)
+
+        # Sicherungen
+        self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
+        self._backup_keep.set_value(float(settings.get("backup_keep", 10)))
+        open_backups = Gtk.Button(label="Ordner öffnen", sensitive=bool(self._backup_folder))
+        open_backups.connect("clicked", self._on_open_backups)
+        backup_row = Gtk.Box(spacing=8)
+        backup_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
+        backup_row.append(self._backup_keep)
+        backup_row.append(open_backups)
+
+        return _page(grid, _heading("Import"), import_grid, _heading("Sicherungen"),
+                     _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
+                     backup_row)
+
+    def _sync_page(self, settings):
+        modes = settings.get("sync_itunes_modes")
+        modes = modes if isinstance(modes, dict) else {}
+        self._mode_boxes = {}
+        grid = Gtk.Grid(row_spacing=4, column_spacing=12)
+        for row, (name, text, _t) in enumerate(ex.TAG_FIELDS):
+            choice = Gtk.DropDown.new_from_strings(MODE_LABELS)
+            mode = modes.get(name, "fill")
+            choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
+            grid.attach(Gtk.Label(label=text, xalign=0, hexpand=True), 0, row, 1, 1)
+            grid.attach(choice, 1, row, 1, 1)
+            self._mode_boxes[name] = choice
+        self._it_added = Gtk.CheckButton(label="Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
+                                         active=bool(settings.get("sync_itunes_added", True)))
+        self._it_playlists = Gtk.CheckButton(label="Übrige Playlists als Ordner „iTunes-Import“ anlegen",
+                                             active=bool(settings.get("sync_itunes_playlists", True)))
+
+        rb = settings.get("sync_rekordbox")
+        rb = rb if isinstance(rb, dict) else {}
+        self._rb = {}
+        rb_boxes = []
+        for name, text, default in (
+                ("bpm", "BPM (Rekordbox gewinnt)", True), ("key", "Tonart (Rekordbox gewinnt)", True),
+                ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
+                ("replace", "Vorhandene Raster und Cues ersetzen", False)):
+            self._rb[name] = Gtk.CheckButton(label=text, active=bool(rb.get(name, default)))
+            rb_boxes.append(self._rb[name])
+        self._mp3_ms = Gtk.SpinButton.new_with_range(-500, 500, 1)
+        self._mp3_ms.set_value(float(settings.get("rekordbox_mp3_ms", -50)))
+        ms_row = Gtk.Box(spacing=8)
+        ms_row.append(Gtk.Label(label="Zeitkorrektur für MP3-Dateien (ms)"))
+        ms_row.append(self._mp3_ms)
+
+        return _page(
+            _note("Vorgaben für den Abgleich-Dialog; dort lässt sich jeder Wert noch ändern."),
+            _heading("iTunes: bei Abweichungen"), grid, self._it_added, self._it_playlists,
+            _heading("Rekordbox"), *rb_boxes, ms_row)
+
+    def _deck_page(self, settings):
+        self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
+                                     active=bool(settings.get("deck_snap", True)))
+        self._loop_sizes = Gtk.DropDown.new_from_strings([_loop_label(b) for b in LOOP_SIZES])
+        beats = settings.get("deck_loop_beats", 4)
+        try:
+            beats = float(beats)
+        except (TypeError, ValueError):
+            beats = 4.0
+        self._loop_sizes.set_selected(min(range(len(LOOP_SIZES)), key=lambda i: abs(LOOP_SIZES[i] - beats)))
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label="Länge der Auto-Loop beim Start (Beats)"))
+        row.append(self._loop_sizes)
+        return _page(self._snap, row,
+                     _note("Die Tastenkürzel (auch Cue- und Hot-Cue-Tasten) stehen im Reiter „Tastenkürzel“."))
+
+    def _advanced_page(self, settings):
+        self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
+                                        top_margin=6, bottom_margin=6, left_margin=6, right_margin=6)
+        self._exceptions.get_buffer().set_text("\n".join(
+            str(x) for x in settings.get("artist_exceptions", []) if str(x).strip()))
+        frame = Gtk.Frame(child=Gtk.ScrolledWindow(child=self._exceptions, min_content_height=160))
+        return _page(
+            _heading("Künstler-Ausnahmen"),
+            _note("Namen mit „&“, „/“ oder „and“, die beim Ableiten der Künstlerliste nicht geteilt "
+                  "werden, einer pro Zeile (zusätzlich zu bereits vorgegebenen, z. B. Simon & Garfunkel)."),
+            frame)
+
+    # ---------- Aktionen ----------
+    def _on_close_request(self, _window):
+        if not self._saved and self._manager is not None:      # Abbrechen: Kürzel zurücksetzen
+            self._manager.restore(self._shortcuts_before)
+        return False
+
+    def _on_open_backups(self, _button):
+        if self._backup_folder and os.path.isdir(self._backup_folder):
+            Gtk.FileLauncher.new(Gio.File.new_for_path(self._backup_folder)).launch(self, None, lambda *_a: None)
 
     def _on_browse(self, _button):
         dialog = Gtk.FileDialog(title="Basis-Pfad wählen")
@@ -76,6 +239,22 @@ class PreferencesWindow(Gtk.Window):
         if self._copy.get_active() and not folder:
             self._folder.add_css_class("error")         # Kopieren braucht einen Basis-Pfad
             return
+        buffer = self._exceptions.get_buffer()
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+        self._saved = True
         self.close()
-        self._on_apply({"library_folder": folder, "copy_on_import": self._copy.get_active(),
-                        "reorganize": self._reorganize.get_active()})
+        self._on_apply({
+            "library_folder": folder, "copy_on_import": self._copy.get_active(),
+            "reorganize": self._reorganize.get_active(),
+            "default_format": self._format_keys[self._formats.get_selected()],
+            "save_covers": self._save_covers.get_active(),
+            "backup_keep": int(self._backup_keep.get_value()),
+            "sync_itunes_modes": {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
+            "sync_itunes_added": self._it_added.get_active(),
+            "sync_itunes_playlists": self._it_playlists.get_active(),
+            "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
+            "rekordbox_mp3_ms": self._mp3_ms.get_value(),
+            "deck_snap": self._snap.get_active(),
+            "deck_loop_beats": LOOP_SIZES[self._loop_sizes.get_selected()],
+            "artist_exceptions": [line.strip() for line in text.splitlines() if line.strip()],
+        })

@@ -10,7 +10,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 import covers
 from autolists import normalize_date
 from models import (Copy, FORMATS, FORMAT_LABELS, STATUSES, STATUS_LABELS, format_bpm,
-                    normalize_genres)
+                    normalize_genres, parse_genres)
 
 # Art: text, genres, int, float, bool, date, path oder choice (dann mit choices = [(Schlüssel, Beschriftung)])
 Field = namedtuple("Field", "name label kind single_only choices", defaults=(False, None))
@@ -19,6 +19,7 @@ TRACK_FIELDS = [
     Field("title",        "Titel",           "text",   True),
     Field("artist",       "Artist",          "text"),
     Field("album_artist", "Album-Interpret", "text"),
+    Field("artists",      "Künstler (einzeln)", "artists"),
     Field("album",        "Album",           "text"),
     Field("genre",        "Genre",           "genres"),
     Field("number",       "Track-Nr.",       "text",   True),
@@ -50,6 +51,9 @@ COPY_FIELDS = [
 HINTS = {
     "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
+    "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
+               "Die Artist-Tabelle ordnet den Track jedem dieser Künstler zu; ist das Feld leer, "
+               "gilt der Artist.",
     "number": "Auch Text ist möglich, z. B. A2",
     "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
@@ -72,6 +76,87 @@ def copy_summary(copy):
     if copy.price is not None:
         parts.append(f"{_money(copy.price)} €")
     return " · ".join(parts)
+
+
+class ArtistTable(Gtk.Box):
+    """Tabelle der einzelnen Künstler: ein Name je Zeile, Hinzufügen, Entfernen, Verschieben.
+    get_text() liefert die Namen mit Semikolon getrennt (wie das Feld `artists`)."""
+
+    def __init__(self, names):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=110, has_frame=True,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=False)
+        self.append(scroll)
+
+        buttons = Gtk.Box(spacing=6)
+        for label, tip, handler in (("+", "Künstler hinzufügen", self._on_add),
+                                    ("−", "Ausgewählten entfernen", self._on_remove),
+                                    ("↑", "Nach oben", lambda b: self._move(-1)),
+                                    ("↓", "Nach unten", lambda b: self._move(1))):
+            button = Gtk.Button(label=label, tooltip_text=tip)
+            button.connect("clicked", handler)
+            buttons.append(button)
+        self.append(buttons)
+        self._fill(names)
+
+    def _fill(self, names, select=None):
+        while (row := self._list.get_row_at_index(0)) is not None:
+            self._list.remove(row)
+        for name in names:
+            self._add_row(name)
+        if select is not None:
+            row = self._list.get_row_at_index(select)
+            if row is not None:
+                self._list.select_row(row)
+
+    def _add_row(self, name=""):
+        entry = Gtk.Entry(text=name, hexpand=True, has_frame=False,
+                          placeholder_text="Name des Künstlers")
+        row = Gtk.ListBoxRow(child=entry)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", lambda c, row=row: self._list.select_row(row))
+        entry.add_controller(focus)
+        self._list.append(row)
+        return row, entry
+
+    def _names(self):
+        rows = []
+        index = 0
+        while (row := self._list.get_row_at_index(index)) is not None:
+            rows.append(row.get_child().get_text())
+            index += 1
+        return rows
+
+    def get_text(self):
+        return "; ".join(name.strip() for name in self._names() if name.strip())
+
+    def _on_add(self, _button):
+        row, entry = self._add_row()
+        self._list.select_row(row)
+        entry.grab_focus()
+
+    def _on_remove(self, _button):
+        row = self._list.get_selected_row()
+        if row is None:
+            return
+        index = row.get_index()
+        self._list.remove(row)
+        remaining = self._list.get_row_at_index(min(index, len(self._names()) - 1))
+        if remaining is not None:
+            self._list.select_row(remaining)
+
+    def _move(self, step):
+        row = self._list.get_selected_row()
+        if row is None:
+            return
+        names = self._names()
+        index = row.get_index()
+        target = index + step
+        if not 0 <= target < len(names):
+            return
+        names[index], names[target] = names[target], names[index]
+        self._fill(names, select=target)
 
 
 class FieldForm(Gtk.Grid):
@@ -110,6 +195,9 @@ class FieldForm(Gtk.Grid):
                 self._choices[field.name] = choices
                 widget = Gtk.DropDown.new_from_strings([lbl for _, lbl in choices])
                 widget.set_selected([k for k, _ in choices].index(initial))
+            elif field.kind == "artists" and not mixed:
+                initial = self._to_text(field.kind, value)
+                widget = ArtistTable(parse_genres(initial))
             elif field.kind == "bool":
                 widget = Gtk.CheckButton(halign=Gtk.Align.START)
                 if mixed:
@@ -137,7 +225,10 @@ class FieldForm(Gtk.Grid):
                     holder.append(widget)
                     holder.append(browse)
 
-            self.attach(Gtk.Label(label=field.label, xalign=1), 0, row, 1, 1)
+            caption = Gtk.Label(label=field.label, xalign=1)
+            if isinstance(widget, ArtistTable):
+                caption.set_valign(Gtk.Align.START)
+            self.attach(caption, 0, row, 1, 1)
             self.attach(holder or widget, 1, row, 1, 1)
             self._fields.append((field, widget, initial))
             row += 1
@@ -163,7 +254,7 @@ class FieldForm(Gtk.Grid):
         if kind == "date":
             normalized = normalize_date(text)
             return None if normalized is None else (normalized, normalized)
-        if kind == "genres":
+        if kind in ("genres", "artists"):
             normalized = normalize_genres(text)
             return normalized, normalized
         if kind == "bpm":

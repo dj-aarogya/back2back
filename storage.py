@@ -14,11 +14,12 @@ from sourcelist import PLAYLISTS
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
-                "album_artist", "compilation", "favorite", "origin")
+                "album_artist", "artists", "disc", "compilation", "favorite", "origin",
+                "itunes_id", "rekordbox_id")
 
 
 def default_path():
-    folder = os.path.join(GLib.get_user_data_dir(), "back2back")
+    folder = os.path.join(GLib.get_user_data_dir(), "mediathek")
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, "library.json")
 

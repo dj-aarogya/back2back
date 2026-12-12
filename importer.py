@@ -19,14 +19,18 @@ Optional werden die Dateien in eine Ordnerstruktur kopiert (und bei späteren Ä
 Felder in ORGANIZE_FIELDS dort neu einsortiert, siehe organize_tracks):
     Basis/Artist/Album/Track-Nr. - Titel.endung
     Basis/Compilations/Album/Track-Nr. - Titel.endung      (bei Compilations)
-"Track-Nr. - " entfällt, wenn keine Track-Nr. gesetzt ist. Als Artist dient der Album-Interpret,
+"Track-Nr. - " entfällt, wenn keine Track-Nr. gesetzt ist; bei gesetzter Disc-Nr. heißt es
+"Disc-Track - " (z. B. "2-05 - Titel"). Als Artist dient der Album-Interpret,
 sonst der Artist.
 """
+import base64
 import datetime
 import filecmp
 import os
 import shutil
+from collections import namedtuple
 
+import artistnames
 from models import Copy, Track, normalize_genres
 from autolists import normalize_date
 
@@ -40,6 +44,17 @@ FORMAT_ALIASES = {
 
 AUDIO_SUFFIXES = ("mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "aif", "aiff", "wma")
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+FRONT_COVER = 3                      # Bildtyp "Cover (vorne)" in ID3 und FLAC
+
+# AIFF und WAV tragen reine ID3-Tags (ohne die "easy"-Schlüssel): Schlüssel -> ID3-Frame
+_ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
+               "tracknumber": "TRCK", "composer": "TCOM", "composersort": "TSOC",
+               "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
+               "discnumber": "TPOS"}
+
+ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers")
+
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
 COPY_KEYS = ("label", "catalog_number", "date_released")
 
@@ -47,7 +62,7 @@ COMPILATIONS_FOLDER = "Compilations"
 TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahlen); 0 = aus
 
 # Änderungen an diesen Feldern eines Tracks verändern seinen Zielpfad
-ORGANIZE_FIELDS = ("title", "artist", "album", "album_artist", "compilation", "number")
+ORGANIZE_FIELDS = ("title", "artist", "album", "album_artist", "compilation", "number", "disc")
 
 _id3_keys_registered = False
 
@@ -65,9 +80,41 @@ def _register_id3_keys():
     from mutagen.easyid3 import EasyID3
     EasyID3.RegisterTextKey("grouping", "TIT1")
     EasyID3.RegisterTextKey("initialkey", "TKEY")
+    EasyID3.RegisterTXXXKey("artists", "ARTISTS")      # Mehrfachfeld von Picard u. a.
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
     _id3_keys_registered = True
+
+
+def _id3_values(tags, key):
+    """Werte eines "easy"-Schlüssels aus einem reinen ID3-Tag (AIFF, WAV)."""
+    if key == "genre":
+        return [g for frame in tags.getall("TCON") for g in frame.genres]
+    if key == "comment":
+        return [t for frame in tags.getall("COMM") for t in frame.text]
+    if key == "artists":
+        return [str(t) for frame in tags.getall("TXXX:ARTISTS") for t in frame.text]
+    if key == "date":
+        frames = tags.getall("TDRC") or tags.getall("TYER")
+        return [str(t) for frame in frames for t in frame.text]
+    frame_id = _ID3_FRAMES.get(key)
+    if frame_id is None:
+        return []
+    return [str(t) for frame in tags.getall(frame_id) for t in frame.text]
+
+
+def _value_reader(audio):
+    """Funktion Schlüssel -> Liste von Texten für jedes Tag-Format. MP3 (EasyID3), m4a und
+    Ogg/FLAC liefern "easy"-Schlüssel selbst, AIFF und WAV nur rohes ID3."""
+    from mutagen.id3 import ID3
+    tags = getattr(audio, "tags", None)
+    if isinstance(tags, ID3):
+        return lambda key: _id3_values(tags, key)
+
+    def easy(key):
+        raw = audio.get(key)
+        return list(raw) if raw else []
+    return easy
 
 
 def read_tags(path):
@@ -91,9 +138,10 @@ def read_tags(path):
     if audio is None:
         return props, True
 
+    reader = _value_reader(audio)
+
     def values(key):
-        raw = audio.get(key)
-        return [str(v).strip() for v in raw if str(v).strip()] if raw else []
+        return [text for text in (str(v).strip() for v in reader(key)) if text]
 
     def first(key):
         found = values(key)
@@ -105,6 +153,10 @@ def read_tags(path):
         if text:
             props[prop] = text
 
+    artists = normalize_genres("; ".join(values("artists")))   # ARTISTS-Tag: ein Wert je Künstler
+    if artists:
+        props["artists"] = artists
+
     genre = normalize_genres("; ".join(values("genre")))   # mehrere Werte oder Semikolon-Liste
     if genre:
         props["genre"] = genre
@@ -112,6 +164,10 @@ def read_tags(path):
     number = first("tracknumber").split("/")[0].strip()    # "3/12" -> "3", auch "A2"
     if number:
         props["number"] = number
+
+    disc = first("discnumber").split("/")[0].strip()       # "1/2" -> "1"
+    if disc:
+        props["disc"] = disc
 
     if first("compilation").casefold() in ("1", "true", "yes", "ja"):
         props["compilation"] = True
@@ -154,17 +210,88 @@ def _is_audio(name):
     return os.path.splitext(name)[1].lstrip(".").lower() in AUDIO_SUFFIXES
 
 
+def _is_hidden(name):
+    """Versteckte Dateien und Ordner (".name", z. B. macOS-"._datei.mp3") und __MACOSX."""
+    return name.startswith(".") or name == "__MACOSX"
+
+
 def collect_audio_files(paths):
-    """Dateien und Ordner (rekursiv) -> Liste der enthaltenen Audiodateien in fester Reihenfolge."""
+    """Dateien und Ordner (rekursiv) -> Liste der enthaltenen Audiodateien in fester Reihenfolge.
+    Versteckte Dateien und Ordner werden übersprungen."""
     found = []
     for path in paths:
         if os.path.isdir(path):
             for folder, dirs, files in os.walk(path):
-                dirs.sort()
-                found.extend(os.path.join(folder, name) for name in sorted(files) if _is_audio(name))
-        elif _is_audio(path):
+                dirs[:] = sorted(d for d in dirs if not _is_hidden(d))
+                found.extend(os.path.join(folder, name) for name in sorted(files)
+                             if _is_audio(name) and not _is_hidden(name))
+        elif _is_audio(path) and not _is_hidden(os.path.basename(path)):
             found.append(path)
     return found
+
+
+# ---------- Cover aus den Tags ----------
+def read_cover(path):
+    """Eingebettetes Titelbild (Bytes) aus einer Audiodatei oder None.
+
+    Liest ID3 (MP3, AIFF, WAV: APIC), MP4/M4A (covr), FLAC (Bilder) und Ogg Vorbis/Opus
+    (metadata_block_picture). Bevorzugt das Cover vorne, sonst das erste Bild."""
+    try:
+        import mutagen
+        from mutagen.id3 import ID3
+        audio = mutagen.File(path)
+    except ImportError:
+        return None
+    except Exception:                 # defekte oder nicht lesbare Datei
+        return None
+    if audio is None:
+        return None
+
+    pictures = []                     # (Bildtyp, Bytes)
+    tags = getattr(audio, "tags", None)
+    if getattr(audio, "pictures", None):                               # FLAC
+        pictures = [(p.type, p.data) for p in audio.pictures]
+    elif isinstance(tags, ID3):                                        # MP3, AIFF, WAV
+        pictures = [(f.type, f.data) for f in tags.getall("APIC")]
+    elif tags is not None and "covr" in tags:                          # MP4/M4A
+        pictures = [(FRONT_COVER, bytes(c)) for c in tags["covr"]]
+    elif tags is not None and tags.get("metadata_block_picture"):      # Ogg Vorbis/Opus
+        try:
+            from mutagen.flac import Picture
+            pictures = [(p.type, p.data) for p in
+                        (Picture(base64.b64decode(b)) for b in tags["metadata_block_picture"])]
+        except (ImportError, ValueError):
+            return None
+    if not pictures:
+        return None
+    for kind, data in pictures:
+        if kind == FRONT_COVER and data:
+            return bytes(data)
+    return bytes(pictures[0][1]) or None
+
+
+def save_embedded_cover(data, folder):
+    """Legt die Bilddaten als cover.png in `folder` ab, falls dort noch keines liegt.
+    Gibt True zurück, wenn ein Cover geschrieben wurde."""
+    dest = os.path.join(folder, "cover.png")
+    if os.path.exists(dest):
+        return False
+    try:
+        import covers                 # konvertiert jpg usw. in PNG (braucht GTK)
+        covers.save_cover_bytes(data, folder)
+        return True
+    except (ImportError, ValueError):
+        if not data.startswith(PNG_SIGNATURE):       # ohne GTK lässt sich nur PNG ablegen
+            return False
+        try:
+            with open(dest + ".tmp", "wb") as fh:
+                fh.write(data)
+            os.replace(dest + ".tmp", dest)
+            return True
+        except OSError:
+            return False
+    except OSError:
+        return False
 
 
 # ---------- Kopieren in die Ordnerstruktur ----------
@@ -185,6 +312,9 @@ def destination_path(base, track, suffix, fallback_title):
     number = track.number.strip()
     if number and TRACK_NUMBER_PADDING and number.isdigit():
         number = number.zfill(TRACK_NUMBER_PADDING)
+    disc = track.disc.strip()
+    if disc and number:                           # mehrere Discs: "Disc-Track - Titel", z. B. "2-05 - Titel"
+        number = f"{disc}-{number}"
     name = f"{sanitize(number, '')} - {title}" if number else title
     return os.path.join(base, top, album, name + suffix)
 
@@ -298,7 +428,8 @@ def organize_tracks(tracks, base):
 
 
 # ---------- Import ----------
-def import_paths(paths, library, default_format="file", library_folder=""):
+def import_paths(paths, library, default_format="file", library_folder="",
+                 artist_exceptions=artistnames.DEFAULT_EXCEPTIONS, save_covers=True):
     """Legt Tracks für die Dateien an (noch nicht in `library` eingetragen).
 
     `default_format` ist das Format des Exemplars, wenn weder Composer noch Sort Composer eines
@@ -306,8 +437,15 @@ def import_paths(paths, library, default_format="file", library_folder=""):
     gelesen werden konnten); der Track zeigt dann auf die Kopie, `origin` merkt sich die Quelle.
     Bereits bekannte Pfade (auch Ursprungspfade) werden nicht neu angelegt.
 
-    Gibt (alle Tracks zu den Pfaden in Reihenfolge, davon neu angelegte, mutagen_vorhanden,
-    Liste von Fehlermeldungen) zurück.
+    Die Künstlerliste (`artists`) kommt aus dem ARTISTS-Tag, sonst aus Artist, Album-Interpret und
+    Titel (siehe artistnames; mehrdeutige Trenner wie "&" nur bei bereits bekannten Künstlern).
+
+    Fehlt im Ordner der Datei (nach dem Kopieren: im Zielordner) eine cover.png, wird das in den
+    Tags eingebettete Titelbild dort als cover.png abgelegt.
+
+    Gibt ein ImportResult zurück: tracks (alle Tracks zu den Pfaden in Reihenfolge), new (davon neu
+    angelegte), have_tags (mutagen vorhanden), problems (Fehlermeldungen), covers (Anzahl neu
+    geschriebener Cover).
     """
     known = {}
     for t in library.values():
@@ -316,8 +454,9 @@ def import_paths(paths, library, default_format="file", library_folder=""):
                 known.setdefault(p, t)
     next_id = max(library, default=0) + 1
     today = datetime.date.today().isoformat()
+    known_names = artistnames.known_artists(library.values())
 
-    tracks, new, problems, have_tags = [], [], [], True
+    tracks, new, problems, have_tags, covers = [], [], [], True, 0
     for path in paths:
         if path in known:
             tracks.append(known[path])
@@ -332,7 +471,16 @@ def import_paths(paths, library, default_format="file", library_folder=""):
         for name, value in first_copy.items():
             setattr(copies[0], name, value)
 
+        if not props.get("artists"):
+            names = artistnames.derive_artists(
+                props.get("artist", ""), props.get("title", ""), props.get("album_artist", ""),
+                props.get("compilation", False), ambiguous="bekannt", known=known_names,
+                exceptions=artist_exceptions)
+            if names:
+                props["artists"] = "; ".join(names)
+
         track = Track(next_id, path=path, date_added=today, copies=copies, **props)
+        known_names.update(track.artist_list())
         if library_folder and ok:
             try:
                 dest = copy_into_library(path, track, library_folder)
@@ -342,16 +490,89 @@ def import_paths(paths, library, default_format="file", library_folder=""):
                 if dest != path:
                     track.origin = path
                     track.path = dest
+        if ok and save_covers:                       # Cover aus den Tags, falls noch keines da ist
+            cover = read_cover(path) if not os.path.exists(
+                os.path.join(os.path.dirname(track.path), "cover.png")) else None
+            if cover and save_embedded_cover(cover, os.path.dirname(track.path)):
+                covers += 1
         new.append(track)
         tracks.append(track)
         known[path] = track
         next_id += 1
-    return tracks, new, have_tags, problems
+    return ImportResult(tracks, new, have_tags, problems, covers)
 
-def import_library(librarypath, library, default_format="file", library_folder=""):
-    """ read paths of the tracks contained in the iTunes-Library.xml and import them """
-    paths = [];
-    tracks, new, have_tags, problems = import_paths(paths)
-    """ read playlists from iTunes-Library and import them  """
-    playlists = []
-    return tracks, new, have_tags, playlists, problems
+
+# ---------- Löschen kopierter Dateien ----------
+def managed_paths(tracks, library, base):
+    """Dateien, die mit `tracks` aus der Mediathek verschwinden dürfen.
+
+    Das sind nur Dateien, die beim Import unter `base` kopiert wurden (der Track kennt seinen
+    Ursprungspfad in `origin`), dort noch liegen und von keinem anderen Track in `library`
+    benutzt werden. Dateien, die an ihrem Ort referenziert werden, gehören nie dazu."""
+    if not base:
+        return []
+    leaving = {id(t) for t in tracks}
+    in_use = {t.path for t in library.values() if id(t) not in leaving and t.path}
+    paths = []
+    for track in tracks:
+        path = track.path
+        if (track.origin and path and _inside(path, base) and os.path.isfile(path)
+                and path not in in_use and path not in paths):
+            paths.append(path)
+    return paths
+
+
+def _delete_file(path):
+    """Legt die Datei in den Papierkorb; geht das nicht, wird sie gelöscht. Gibt "trash" oder
+    "removed" zurück. Wirft OSError."""
+    try:
+        from gi.repository import Gio, GLib
+        try:
+            Gio.File.new_for_path(path).trash(None)
+            return "trash"
+        except GLib.Error:                        # z. B. Laufwerk ohne Papierkorb
+            pass
+    except (ImportError, ValueError):
+        pass
+    os.remove(path)
+    return "removed"
+
+
+def _prune_after_delete(folder, base):
+    """Entfernt den Ordner der gelöschten Datei, wenn nichts außer einer cover.png übrig ist
+    (diese wird mit gelöscht), und danach leere Elternordner bis hinauf zum Basis-Pfad."""
+    base = os.path.abspath(base)
+    folder = os.path.abspath(folder)
+    try:
+        while folder != base and _inside(folder, base):
+            names = os.listdir(folder)
+            if names == ["cover.png"]:
+                os.remove(os.path.join(folder, "cover.png"))
+                names = []
+            if names:
+                break
+            os.rmdir(folder)
+            folder = os.path.dirname(folder)
+    except OSError:
+        pass
+
+
+def delete_files(paths, base):
+    """Löscht die Dateien (siehe managed_paths) und räumt leere Ordner auf.
+
+    Gibt (Anzahl in den Papierkorb, Anzahl endgültig gelöscht, Liste von Fehlermeldungen) zurück."""
+    trashed, removed, problems = 0, 0, []
+    for path in paths:
+        if not _inside(path, base):                     # Sicherheitsnetz: nie außerhalb des Basis-Pfads
+            continue
+        try:
+            how = _delete_file(path)
+        except OSError as err:
+            problems.append(f"{os.path.basename(path)}: {err}")
+            continue
+        if how == "trash":
+            trashed += 1
+        else:
+            removed += 1
+        _prune_after_delete(os.path.dirname(path), base)
+    return trashed, removed, problems

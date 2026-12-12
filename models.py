@@ -22,8 +22,10 @@ STATUS_LABELS = dict(STATUSES)
 
 
 HOT_CUE_COUNT = 8
-HOT_CUE_COLORS = ["#e5484d", "#f76b15", "#ffc53d", "#46a758", "#12a594", "#3e63dd", "#8e4ec6", "#d6409f"]
-MEMORY_CUE_COLOR = "#c8c8c8"
+MEMORY_CUE_COUNT = 8
+# Hot Cues in verschiedenen Farben, aber ohne Rot: Rot gehört den Memory-Cues
+HOT_CUE_COLORS = ["#f76b15", "#ffc53d", "#46a758", "#12a594", "#3e63dd", "#8e4ec6", "#d6409f", "#6cc6ff"]
+MEMORY_CUE_COLOR = "#ff2d2d"
 
 GENRE_SEPARATOR = ";"
 
@@ -62,6 +64,7 @@ class Cue:
     end: Optional[float] = None          # Ende, nur bei Loops
     name: str = ""
     color: str = ""                      # "#rrggbb"; leer = Standardfarbe
+    auto: bool = False                   # nur Loops: startet von selbst, wenn die Wiedergabe den Anfang erreicht
 
     @classmethod
     def from_dict(cls, data):
@@ -105,15 +108,19 @@ class Track(GObject.Object):
     album = GObject.Property(type=str, default="")
     genre = GObject.Property(type=str, default="")             # mehrere mit Semikolon getrennt
     album_artist = GObject.Property(type=str, default="")      # Album-Interpret
+    artists = GObject.Property(type=str, default="")           # einzelne Künstler, mit Semikolon getrennt
     compilation = GObject.Property(type=bool, default=False)
     favorite = GObject.Property(type=bool, default=False)
     number = GObject.Property(type=str, default="")            # Track-Nr., auch z. B. "A2"
+    disc = GObject.Property(type=str, default="")              # Disc-Nr. (bei mehreren Discs)
     duration = GObject.Property(type=int, default=0)           # Sekunden
     path = GObject.Property(type=str, default="")              # Audiodatei
     date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart
+    itunes_id = GObject.Property(type=str, default="")         # Kennung in iTunes (Persistent ID)
+    rekordbox_id = GObject.Property(type=str, default="")      # Kennung in Rekordbox (TrackID)
 
     # abgeleitet, nicht gespeichert (für Tabelle und Browser; update_summary() füllt sie)
     formats = GObject.Property(type=str, default="")           # Formate der Exemplare im Besitz
@@ -136,6 +143,10 @@ class Track(GObject.Object):
     # ---------- Genres und Cover ----------
     def genre_list(self):
         return parse_genres(self.genre)
+
+    def artist_list(self):
+        """Einzelne Künstler ("Reemco Beekwilder; Tarkno"); leer, wenn nicht gepflegt."""
+        return parse_genres(self.artists)
 
     def cover_path(self):
         """cover.png im Ordner der Audiodatei, sonst ""."""

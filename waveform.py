@@ -1,12 +1,14 @@
 """Wellenform-Anzeige mit Beat-Raster, Cue-Punkten und Abspielposition.
 
 Zwei Darstellungen: "Übersicht" zeigt den ganzen Track (Klick/Ziehen springt dorthin), "Detail" zeigt
-einen Ausschnitt um die Abspielposition (Ziehen verschiebt, Klick springt).
+einen Ausschnitt um die Abspielposition. Detail: Ziehen mit links verschiebt die Wellenform,
+ein einfacher Linksklick springt einen Beat (mit Umschalt: einen Takt) zurück bzw. vor, je
+nachdem ob er links oder rechts der Abspielposition liegt, Rechtsklick setzt die Position dorthin.
 Zum Zeichnen wird Cairo benutzt (Debian/Mint: sudo apt install python3-gi-cairo).
 """
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GObject
+from gi.repository import Gdk, Gtk, GObject
 
 import numpy as np
 
@@ -20,6 +22,7 @@ except ImportError as err:
     raise ImportError("Für die Wellenform wird python3-gi-cairo (Cairo) benötigt.") from err
 
 # Farben der drei Bänder: tief, mittel, hoch
+PLAYHEAD_COLOR = (0.0, 0.9, 1.0)          # Cyan: hebt sich von Wellenform, Raster und Cues ab
 BAND_COLORS = ((0.16, 0.48, 0.98), (0.98, 0.62, 0.12), (0.96, 0.96, 0.96))
 BAND_SCALE = (1.0, 0.75, 0.5)         # gestaffelte Höhen, damit alle Bänder sichtbar bleiben
 
@@ -30,9 +33,10 @@ def hex_rgb(color, default=MEMORY_CUE_COLOR):
 
 
 def cue_color(cue):
-    if cue.color:
-        return hex_rgb(cue.color)
-    return hex_rgb(HOT_CUE_COLORS[cue.slot] if 0 <= cue.slot < len(HOT_CUE_COLORS) else MEMORY_CUE_COLOR)
+    """Memory-Cues sind rot, Hot Cues haben je Slot ihre Farbe (gespeicherte Farben gelten nicht)."""
+    if 0 <= cue.slot < len(HOT_CUE_COLORS):
+        return hex_rgb(HOT_CUE_COLORS[cue.slot])
+    return hex_rgb(MEMORY_CUE_COLOR)
 
 
 def cue_letter(cue):
@@ -43,6 +47,10 @@ class WaveformView(Gtk.DrawingArea):
     __gsignals__ = {
         # Nutzer will an diese Stelle (Sekunden) springen
         "seek-requested": (GObject.SignalFlags.RUN_FIRST, None, (float,)),
+        # Linksklick im Detail: Richtung (-1/+1) und ob ein ganzer Takt statt eines Beats gemeint ist
+        "step-requested": (GObject.SignalFlags.RUN_FIRST, None, (int, bool)),
+        # Ziehen der Wellenform beginnt (True) bzw. endet (False); die Wiedergabe soll dabei ruhen
+        "scrub-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
     }
 
     def __init__(self, detail=False, window=8.0, height=100):
@@ -55,8 +63,12 @@ class WaveformView(Gtk.DrawingArea):
         self.cues = []
         self.position = 0.0
         self.view_range = None           # Übersicht: (von, bis) des Detailausschnitts
+        self.active_loop = None          # laufende Schleife: (Start, Ende) in Sekunden
         self.message = "Keine Wellenform"
         self._drag_start = 0.0
+        self._scrubbing = False          # Wellenform wird gerade mit der Maus verschoben
+        self._scrub_origin = 0.0         # Position (Sekunden) und Mausversatz beim Beginn des Ziehens
+        self._scrub_dx = 0.0
         self.set_draw_func(self._draw)
 
         drag = Gtk.GestureDrag()
@@ -64,6 +76,10 @@ class WaveformView(Gtk.DrawingArea):
         drag.connect("drag-update", self._on_drag_update)
         drag.connect("drag-end", self._on_drag_end)
         self.add_controller(drag)
+
+        right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)     # einmalig, wiederholt sich nicht
+        right.connect("pressed", self._on_right_click)
+        self.add_controller(right)
 
     # ---------- Daten ----------
     def set_data(self, waveform, duration):
@@ -80,8 +96,15 @@ class WaveformView(Gtk.DrawingArea):
         self.queue_draw()
 
     def set_position(self, seconds):
+        if self._scrubbing:              # beim Ziehen bestimmt die Maus die Position
+            return
         if seconds != self.position:
             self.position = seconds
+            self.queue_draw()
+
+    def set_active_loop(self, loop):
+        if loop != self.active_loop:
+            self.active_loop = loop
             self.queue_draw()
 
     def set_window(self, seconds):
@@ -97,6 +120,7 @@ class WaveformView(Gtk.DrawingArea):
 
     def _on_drag_begin(self, gesture, x, y):
         self._drag_start = x
+        self._scrubbing = False
         if not self.detail and self.duration > 0:
             self.emit("seek-requested", self._time_at(x))
 
@@ -104,14 +128,35 @@ class WaveformView(Gtk.DrawingArea):
         if self.duration <= 0:
             return
         if self.detail:                                   # Ziehen verschiebt die Wellenform
+            if not self._scrubbing:
+                if abs(dx) < 4:                           # noch ein Klick: nichts verändern
+                    return
+                self._scrubbing = True                    # ab hier ruht die Wiedergabe
+                self._scrub_origin, self._scrub_dx = self.position, dx
+                self.emit("scrub-changed", True)
             width = max(1, self.get_width())
-            self.emit("seek-requested", self.position - dx / width * self.window)
+            target = self._scrub_origin - (dx - self._scrub_dx) / width * self.window
+            self.position = max(0.0, min(target, self.duration))
+            self.queue_draw()
+            self.emit("seek-requested", self.position)
         else:
             self.emit("seek-requested", self._time_at(self._drag_start + dx))
 
     def _on_drag_end(self, gesture, dx, dy):
-        if self.detail and abs(dx) < 4 and self.duration > 0:     # einfacher Klick: dorthin springen
-            self.emit("seek-requested", self._time_at(self._drag_start))
+        """Einfacher Linksklick im Detail: links der Abspielposition zurück, rechts davon vor."""
+        if self._scrubbing:
+            self._scrubbing = False
+            self.emit("scrub-changed", False)
+            return
+        if self.detail and abs(dx) < 4 and abs(dy) < 4 and self.duration > 0:
+            direction = -1 if self._drag_start < self.get_width() / 2 else 1
+            bar = bool(gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK)
+            self.emit("step-requested", direction, bar)
+
+    def _on_right_click(self, gesture, n_press, x, y):
+        """Rechtsklick: Abspielposition an diese Stelle setzen (einmal pro Klick)."""
+        if self.duration > 0:
+            self.emit("seek-requested", self._time_at(x))
 
     # ---------- Zeichnen ----------
     def _columns(self, t0, t1, width):
@@ -193,6 +238,20 @@ class WaveformView(Gtk.DrawingArea):
 
     def _draw_cues(self, cr, t0, t1, width, height):
         per_second = width / (t1 - t0)
+        loop = self.active_loop
+        if loop and loop[1] > t0 and loop[0] < t1:                  # laufende Schleife
+            x0 = max(0.0, (loop[0] - t0) * per_second)
+            x1 = min(float(width), (loop[1] - t0) * per_second)
+            cr.set_source_rgba(0.2, 0.9, 0.4, 0.26)
+            cr.rectangle(x0, 0, x1 - x0, height)
+            cr.fill()
+            cr.set_source_rgba(0.2, 0.9, 0.4, 0.95)
+            cr.set_line_width(2.0)
+            for edge in (loop[0], loop[1]):
+                if t0 <= edge <= t1:
+                    cr.move_to((edge - t0) * per_second, 0)
+                    cr.line_to((edge - t0) * per_second, height)
+            cr.stroke()
         cr.set_font_size(10)
         cr.select_font_face("Sans", 0, 1)
         for cue in self.cues:
@@ -228,8 +287,14 @@ class WaveformView(Gtk.DrawingArea):
                 cr.set_line_width(1.0)
                 cr.rectangle(v0 + 0.5, 0.5, max(1.0, v1 - v0), height - 1)
                 cr.stroke()
-        cr.set_source_rgba(1, 1, 1, 1)
-        cr.set_line_width(1.5)
+        cr.set_source_rgba(*PLAYHEAD_COLOR, 1)
+        cr.set_line_width(2.0)
         cr.move_to(x, 0)
         cr.line_to(x, height)
         cr.stroke()
+        for top, direction in ((0, 1), (height, -1)):               # Dreiecke an beiden Enden
+            cr.move_to(x - 6, top)
+            cr.line_to(x + 6, top)
+            cr.line_to(x, top + 8 * direction)
+            cr.close_path()
+            cr.fill()
