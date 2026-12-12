@@ -231,8 +231,7 @@ class PreferencesWindow(Gtk.Window):
             _heading("Namen der Farbmarkierungen"),
             _note("Eigene Namen erscheinen in der Tabelle, im Kontextmenü und im Bearbeiten-Dialog und "
                   "werden beim Stick-Export in die Farbtabelle geschrieben. Ein leeres Feld steht für den "
-                  "Standardnamen. Rekordbox gibt eigene Namen im XML nicht mit aus; sie lassen sich darum "
-                  "nicht abgleichen."),
+                  "Standardnamen."),
             grid)
 
     def _advanced_page(self, settings):
