@@ -1,0 +1,121 @@
+"""Gemeinsame Hilfen für Drag & Drop und Darstellung (CSS, Drag-Karte, Drop-Markierung)."""
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gtk, Gdk, GLib, Pango
+
+ACCENT = "#3584e4"
+
+CSS = f"""
+/* Das Theme zeichnet Drop-Ziele von sich aus mit einem Rahmen (:drop(active)), hier also um
+   die Zelle bzw. den Eintrag unter dem Zeiger. Abgeschaltet, weil unten eigene Markierungen
+   (Einfügelinie) genutzt werden. Muss vor den eigenen Regeln stehen, damit diese gewinnen. */
+*:drop(active) {{ box-shadow: none; outline: none; }}
+
+/* Drop-Markierungen: Einfügelinie davor/dahinter bzw. Rahmen für "hinein" */
+.drop-before {{ box-shadow: inset 0 2px 0 0 {ACCENT}; }}
+.drop-after  {{ box-shadow: inset 0 -2px 0 0 {ACCENT}; }}
+.drop-into   {{ background-color: alpha({ACCENT}, 0.25);
+               box-shadow: inset 0 0 0 2px {ACCENT}; border-radius: 6px; }}
+.file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
+
+/* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
+.source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
+.source-toggle:hover {{ opacity: 1; }}
+
+/* Platzhalter-Karte am Mauszeiger während eines Drags */
+.drag-card   {{ padding: 4px 10px; border-radius: 6px; }}
+
+/* Textmarkierung beim Umbenennen: sichtbar auch in markierten Zeilen und im dunklen Theme */
+.navigation-sidebar text selection {{
+    color: inherit;
+    background-color: alpha(currentColor, 0.35);
+}}
+"""
+
+_installed = False
+
+
+def install_css():
+    """Registriert die Stile einmalig für die ganze Anwendung (nach dem Start aufrufen)."""
+    global _installed
+    if _installed:
+        return
+    provider = Gtk.CssProvider()
+    try:
+        provider.load_from_string(CSS)                  # GTK >= 4.12
+    except AttributeError:
+        provider.load_from_data(CSS.encode("utf-8"))
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _installed = True
+
+
+def set_drag_card(drag, text, icon_name="audio-x-generic-symbolic"):
+    """Setzt eine kleine Karte (Icon + Text) als Drag-Symbol. Aufruf im Signal "drag-begin"."""
+    card = Gtk.Box(spacing=6)
+    card.add_css_class("osd")
+    card.add_css_class("drag-card")
+    card.append(Gtk.Image.new_from_icon_name(icon_name))
+    card.append(Gtk.Label(label=text, ellipsize=Pango.EllipsizeMode.END, max_width_chars=30))
+    Gtk.DragIcon.get_for_drag(drag).set_child(card)
+    drag.set_hotspot(10, 10)            # Zeiger liegt knapp innerhalb der linken oberen Ecke
+
+
+def make_popover(parent, menu):
+    """Legt ein Kontextmenü-Popover an, das dauerhaft an parent hängt.
+
+    Pro Menü ein eigenes Popover und es nie mit set_menu_model umbestücken: ein umbestücktes
+    Popover behält die Größe des vorigen Menüs und schneidet längere ab. Ständig neu angelegte
+    und wieder abgehängte Popover führen dagegen zu GTK-Warnungen ("Broken accounting of
+    active state"). Vor dem Schließen des Fensters mit unparent() abhängen.
+    """
+    popover = Gtk.PopoverMenu.new_from_model(menu)
+    popover.set_parent(parent)
+    popover.set_has_arrow(False)
+    popover.set_halign(Gtk.Align.START)
+    return popover
+
+
+def popup_at(popover, rect):
+    """Zeigt das Popover an der Stelle rect (Gdk.Rectangle in Koordinaten seines Elternwidgets).
+
+    Der Aufruf erfolgt erst im Leerlauf, also nachdem GTK die Mausereignisse des Klicks (Auswahl,
+    Fokus, Gesten der Liste) fertig verarbeitet hat. Öffnet man das Popover mitten im Ereignis,
+    kann GTK den "aktiv"-Zustand von Widgets nicht sauber verbuchen ("Broken accounting of
+    active state").
+    """
+    def show():
+        popover.set_pointing_to(rect)
+        popover.popup()
+        return GLib.SOURCE_REMOVE
+
+    GLib.idle_add(show)
+
+
+def row_of(widget):
+    """Die Listenzeile (CSS-Knoten "row") zu einem Widget darin, sonst das Widget selbst."""
+    w = widget
+    while w is not None and w.get_css_name() != "row":
+        w = w.get_parent()
+    return widget if w is None else w
+
+
+class DropIndicator:
+    """Merkt sich, welches Widget gerade eine Drop-Markierung (CSS-Klasse) trägt."""
+
+    def __init__(self):
+        self._widget = None
+        self._css = None
+
+    def show(self, widget, css):
+        if widget is self._widget and css == self._css:
+            return
+        self.clear()
+        widget.add_css_class(css)
+        self._widget, self._css = widget, css
+
+    def clear(self):
+        if self._widget is not None:
+            self._widget.remove_css_class(self._css)
+        self._widget = self._css = None

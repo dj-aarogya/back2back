@@ -1,0 +1,505 @@
+import dataclasses
+import math
+import os
+from collections import namedtuple
+
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, Gdk, Gio, GLib
+
+import covers
+from autolists import normalize_date
+from models import (Copy, FORMATS, FORMAT_LABELS, STATUSES, STATUS_LABELS, format_bpm,
+                    normalize_genres)
+
+# Art: text, genres, int, float, bool, date, path oder choice (dann mit choices = [(Schlüssel, Beschriftung)])
+Field = namedtuple("Field", "name label kind single_only choices", defaults=(False, None))
+
+TRACK_FIELDS = [
+    Field("title",        "Titel",           "text",   True),
+    Field("artist",       "Artist",          "text"),
+    Field("album_artist", "Album-Interpret", "text"),
+    Field("album",        "Album",           "text"),
+    Field("genre",        "Genre",           "genres"),
+    Field("number",       "Track-Nr.",       "text",   True),
+    Field("bpm",          "BPM",             "bpm"),
+    Field("musical_key",  "Tonart",          "text"),
+    Field("compilation",  "Compilation",     "bool"),
+    Field("favorite",     "Favorit",         "bool"),
+    Field("date_added",   "Hinzugefügt",     "date"),
+    Field("path",         "Audiodatei",      "path",   True),
+]
+
+COPY_FIELDS = [
+    Field("format",           "Format",            "choice", False, FORMATS),
+    Field("status",           "Status",            "choice", False, STATUSES),
+    Field("date_purchased",   "Kaufdatum",         "date"),
+    Field("price",            "Preis (€)",         "float"),
+    Field("merchant",         "Händler",           "text"),
+    Field("media_condition",  "Zustand Tonträger", "text"),
+    Field("sleeve_condition", "Zustand Hülle",     "text"),
+    Field("sale_value",       "Verkaufswert (€)",  "float"),
+    Field("date_gone",        "Abgangsdatum",      "date"),
+    Field("label",            "Label",             "text"),
+    Field("catalog_number",   "Katalognummer",     "text"),
+    Field("date_released",    "Erschienen",        "date"),
+    Field("location",         "Standort",          "text"),
+    Field("note",             "Notiz",             "text"),
+]
+
+HINTS = {
+    "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
+    "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
+    "number": "Auch Text ist möglich, z. B. A2",
+    "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
+    "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
+    "date_gone": "Wann verkauft oder abgegeben (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
+}
+
+IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff")
+
+
+def _money(value):
+    return "" if value is None else f"{value:.2f}".replace(".", ",")
+
+
+def copy_summary(copy):
+    """Eine Zeile für die Exemplarliste, z. B. "Vinyl · Im Besitz · 2022-11-05 · 25,00 €"."""
+    parts = [FORMAT_LABELS.get(copy.format, copy.format),
+             STATUS_LABELS.get(copy.status, copy.status)]
+    if copy.date_purchased:
+        parts.append(copy.date_purchased)
+    if copy.price is not None:
+        parts.append(f"{_money(copy.price)} €")
+    return " · ".join(parts)
+
+
+class FieldForm(Gtk.Grid):
+    """Formular für die Felder eines oder mehrerer gleichartiger Objekte (Tracks oder Exemplare).
+
+    Bei mehreren Objekten zeigen Felder mit unterschiedlichen Werten "(mehrere Werte)" bzw. einen
+    unbestimmten Haken; collect() liefert nur die Felder, die der Nutzer geändert hat. Felder mit
+    single_only gibt es nur bei einem einzelnen Objekt.
+    """
+
+    def __init__(self, fields, objs, window):
+        super().__init__(row_spacing=8, column_spacing=12, hexpand=True)
+        self._window = window                # Elternfenster für die Dateiauswahl
+        self._fields = []                    # (Field, Widget, Ausgangswert)
+        self._choices = {}                   # Feldname -> [(Schlüssel, Beschriftung)]
+        multi = len(objs) > 1
+
+        row = 0
+        for field in fields:
+            if field.single_only and multi:
+                continue
+            values = {getattr(o, field.name) for o in objs}
+            mixed = len(values) > 1
+            value = None if mixed else next(iter(values))
+            holder = None
+
+            if field.kind == "choice":
+                choices = list(field.choices)
+                if mixed:
+                    choices.insert(0, (None, "(unverändert)"))      # None = nicht ändern
+                    initial = None
+                else:
+                    if value not in [k for k, _ in choices]:
+                        choices.insert(0, (value, value or "(keine)"))
+                    initial = value
+                self._choices[field.name] = choices
+                widget = Gtk.DropDown.new_from_strings([lbl for _, lbl in choices])
+                widget.set_selected([k for k, _ in choices].index(initial))
+            elif field.kind == "bool":
+                widget = Gtk.CheckButton(halign=Gtk.Align.START)
+                if mixed:
+                    widget.set_inconsistent(True)                   # unbestimmt = nicht ändern
+                    initial = None
+                else:
+                    widget.set_active(bool(value))
+                    initial = bool(value)
+                widget.connect("toggled", lambda w: w.set_inconsistent(False))
+            else:
+                widget = Gtk.Entry(hexpand=True, activates_default=True, width_chars=32)
+                if mixed:
+                    initial = ""
+                    widget.set_placeholder_text("(mehrere Werte)")
+                else:
+                    initial = self._to_text(field.kind, value)
+                    widget.set_text(initial)
+                hint = HINTS.get(field.name) or HINTS.get(field.kind)
+                if hint:
+                    widget.set_tooltip_text(hint)
+                if field.kind == "path":
+                    browse = Gtk.Button(label="…", tooltip_text="Datei wählen")
+                    browse.connect("clicked", self._on_browse, widget)
+                    holder = Gtk.Box(spacing=6)
+                    holder.append(widget)
+                    holder.append(browse)
+
+            self.attach(Gtk.Label(label=field.label, xalign=1), 0, row, 1, 1)
+            self.attach(holder or widget, 1, row, 1, 1)
+            self._fields.append((field, widget, initial))
+            row += 1
+
+    # ---------- Umwandlung Text <-> Wert ----------
+    @staticmethod
+    def _to_text(kind, value):
+        if value is None:
+            return ""
+        if kind == "int":
+            return str(value) if value else ""
+        if kind == "float":
+            return _money(value)
+        if kind == "bpm":
+            return format_bpm(value)
+        return str(value)
+
+    @staticmethod
+    def _parse(kind, text):
+        """(Wert, kanonischer Text) oder None bei ungültiger Eingabe."""
+        if not text:
+            return {"int": 0, "bpm": 0.0, "float": None}.get(kind, ""), ""
+        if kind == "date":
+            normalized = normalize_date(text)
+            return None if normalized is None else (normalized, normalized)
+        if kind == "genres":
+            normalized = normalize_genres(text)
+            return normalized, normalized
+        if kind == "bpm":
+            try:
+                number = float(text.replace(",", "."))
+            except ValueError:
+                return None
+            if not math.isfinite(number) or not 0 < number <= 400:
+                return None
+            number = round(number, 2)
+            return number, format_bpm(number)
+        if kind == "int":
+            if not (text.isascii() and text.isdigit()):
+                return None
+            number = int(text)
+            return number, (str(number) if number else "")
+        if kind == "float":
+            try:
+                number = float(text.replace(",", "."))
+            except ValueError:
+                return None
+            if not math.isfinite(number) or number < 0:
+                return None
+            return number, _money(number)
+        return text, text
+
+    # ---------- Auswerten ----------
+    def collect(self):
+        """Gibt (geänderte Felder als dict, alle Eingaben gültig?) zurück."""
+        changes, valid = {}, True
+        for field, widget, initial in self._fields:
+            if field.kind == "choice":
+                value = self._choices[field.name][widget.get_selected()][0]
+                if value != initial:
+                    changes[field.name] = value
+                continue
+            if field.kind == "bool":
+                if widget.get_inconsistent():                       # unberührt gelassen
+                    continue
+                if widget.get_active() != initial:
+                    changes[field.name] = widget.get_active()
+                continue
+
+            text = widget.get_text().strip()
+            widget.remove_css_class("error")
+            parsed = self._parse(field.kind, text)
+            if parsed is None or (field.kind == "path" and text and text != initial
+                                  and not os.path.isfile(text)):
+                widget.add_css_class("error")
+                valid = False
+                continue
+            value, canonical = parsed
+            if canonical != initial:
+                changes[field.name] = value
+        return changes, valid
+
+    def _on_browse(self, button, entry):
+        dialog = Gtk.FileDialog(title="Audiodatei wählen")
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:                  # abgebrochen
+                return
+            path = gfile.get_path()
+            if path:
+                entry.set_text(path)
+
+        dialog.open(self._window, None, done)
+
+
+def _wrap_dialog(window, content, on_ok):
+    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster."""
+    cancel = Gtk.Button(label="Abbrechen")
+    cancel.connect("clicked", lambda b: window.close())
+    ok = Gtk.Button(label="Sichern")
+    ok.add_css_class("suggested-action")
+    ok.connect("clicked", lambda b: on_ok())
+    buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    buttons.append(cancel)
+    buttons.append(ok)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                  margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+    box.append(content)
+    box.append(buttons)
+    window.set_child(box)
+    window.set_default_widget(ok)
+
+    keys = Gtk.EventControllerKey()
+
+    def on_key(controller, keyval, keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            window.close()
+            return True
+        return False
+
+    keys.connect("key-pressed", on_key)
+    window.add_controller(keys)
+
+
+def _show_error(window, message, detail=""):
+    dialog = Gtk.AlertDialog()
+    dialog.set_message(message)
+    dialog.set_detail(detail)
+    dialog.set_buttons(["OK"])
+    dialog.show(window)
+
+
+class CopyEditor(Gtk.Window):
+    """Bearbeitet ein einzelnes Exemplar. on_apply(changes) bekommt die geänderten Felder."""
+
+    def __init__(self, parent, copy, on_apply, title="Exemplar"):
+        super().__init__(title=title, transient_for=parent, modal=True)
+        self.set_default_size(640, -1)
+        self._on_apply = on_apply
+        self._form = FieldForm(COPY_FIELDS, [copy], self)
+        scroll = Gtk.ScrolledWindow(child=self._form, propagate_natural_height=True,
+                                    max_content_height=560,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        _wrap_dialog(self, scroll, self._on_ok)
+
+    def _on_ok(self):
+        changes, valid = self._form.collect()
+        if not valid:
+            return
+        self.close()
+        self._on_apply(changes)
+
+
+class TrackEditor(Gtk.Window):
+    """Bearbeitet einen oder mehrere Tracks.
+
+    Ein Track: Reiter "Track" (mit Cover) und "Exemplare" (Liste mit Hinzufügen/Bearbeiten/
+    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Erstes Exemplar"; Änderungen
+    dort gelten für das erste Exemplar jedes Tracks. Beim Sichern wird on_apply(changes) aufgerufen
+    (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "primary_copy"; bei neuen
+    Tracks auch leer). Ein neu gewähltes Cover wird beim Sichern als cover.png in den Ordner der
+    Audiodatei geschrieben.
+    """
+
+    def __init__(self, parent, tracks, on_apply, title=None):
+        multi = len(tracks) > 1
+        if title is None:
+            title = f"{len(tracks)} Tracks bearbeiten" if multi else "Eigenschaften"
+        super().__init__(title=title, transient_for=parent, modal=True)
+        self.set_default_size(700, -1)
+        self._tracks = tracks
+        self._multi = multi
+        self._on_apply = on_apply
+        self._new_cover = None               # Quelle eines neu gewählten Covers
+
+        self._form = FieldForm(TRACK_FIELDS, tracks, self)
+        notebook = Gtk.Notebook()
+        if multi:
+            notebook.append_page(self._form, Gtk.Label(label="Track"))
+        else:
+            page = Gtk.Box(spacing=16)
+            page.append(self._form)
+            page.append(self._build_cover_box(tracks[0]))
+            notebook.append_page(page, Gtk.Label(label="Track"))
+
+        if multi:
+            primaries = [t.primary_copy() or Copy() for t in tracks]
+            self._copy_form = FieldForm(COPY_FIELDS, primaries, self)
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            page.append(Gtk.Label(
+                label="Änderungen gelten für das erste Exemplar jedes Tracks.",
+                xalign=0, wrap=True))
+            page.append(Gtk.ScrolledWindow(child=self._copy_form, propagate_natural_height=True,
+                                           max_content_height=480))
+            notebook.append_page(page, Gtk.Label(label="Erstes Exemplar"))
+        else:
+            self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
+            notebook.append_page(self._build_copies_page(), Gtk.Label(label="Exemplare"))
+
+        _wrap_dialog(self, notebook, self._on_ok)
+
+    # ---------- Cover (ein Track) ----------
+    def _build_cover_box(self, track):
+        self._cover = Gtk.Image(pixel_size=180)
+        self._show_cover(covers.load_texture(track.cover_path()))
+
+        choose = Gtk.Button(label="Cover wählen …")
+        choose.connect("clicked", lambda b: self._choose_cover())
+        hint = Gtk.Label(label="wird als cover.png im Ordner\nder Audiodatei gespeichert",
+                         wrap=True, justify=Gtk.Justification.CENTER)
+        hint.add_css_class("dim-label")
+        if not track.path:
+            choose.set_sensitive(False)
+            choose.set_tooltip_text("Der Track hat keine Audiodatei")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START)
+        for widget in (self._cover, choose, hint):
+            box.append(widget)
+        return box
+
+    def _show_cover(self, texture):
+        if texture is not None:
+            self._cover.set_from_paintable(texture)
+        else:
+            self._cover.set_from_icon_name("audio-x-generic-symbolic")
+
+    def _choose_cover(self):
+        dialog = Gtk.FileDialog(title="Cover wählen")
+        images = Gtk.FileFilter(name="Bilder")
+        for suffix in IMAGE_SUFFIXES:
+            images.add_suffix(suffix)
+        filters = Gio.ListStore(item_type=Gtk.FileFilter)
+        filters.append(images)
+        dialog.set_filters(filters)
+        dialog.set_default_filter(images)
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:                  # abgebrochen
+                return
+            path = gfile.get_path()
+            texture = covers.load_texture(path)
+            if path and texture is not None:
+                self._new_cover = path
+                self._show_cover(texture)
+            else:
+                _show_error(self, "Bild nicht lesbar", path or "")
+
+        dialog.open(self, None, done)
+
+    # ---------- Exemplarliste (ein Track) ----------
+    def _build_copies_page(self):
+        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self._list.connect("row-activated", lambda lb, row: self._edit_copy())
+        scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=150,
+                                    min_content_width=420, vexpand=True)
+
+        buttons = Gtk.Box(spacing=8)
+        for label, callback in (("Hinzufügen …", self._add_copy), ("Bearbeiten …", self._edit_copy),
+                                ("Entfernen", self._remove_copy)):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", lambda b, cb=callback: cb())
+            buttons.append(button)
+        for icon, tip, delta in (("go-up-symbolic", "Nach oben", -1),
+                                 ("go-down-symbolic", "Nach unten", 1)):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tip)
+            button.connect("clicked", lambda b, d=delta: self._move_copy(d))
+            buttons.append(button)
+
+        hint = Gtk.Label(label="Das erste Exemplar im Besitz bestimmt Label, Katalognummer "
+                               "und Datum in der Tabelle.", xalign=0, wrap=True)
+        hint.add_css_class("dim-label")
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.append(scroll)
+        page.append(buttons)
+        page.append(hint)
+        self._refresh_copies()
+        return page
+
+    def _refresh_copies(self, select=None):
+        child = self._list.get_first_child()
+        while child is not None:
+            following = child.get_next_sibling()
+            self._list.remove(child)
+            child = following
+        for copy in self._copies:
+            label = Gtk.Label(label=copy_summary(copy), xalign=0,
+                              margin_top=6, margin_bottom=6, margin_start=8, margin_end=8)
+            self._list.append(label)
+        if select is not None and 0 <= select < len(self._copies):
+            self._list.select_row(self._list.get_row_at_index(select))
+
+    def _selected_index(self):
+        row = self._list.get_selected_row()
+        return None if row is None else row.get_index()
+
+    def _add_copy(self):
+        copy = Copy()
+
+        def apply(changes):
+            for name, value in changes.items():
+                setattr(copy, name, value)
+            self._copies.append(copy)
+            self._refresh_copies(select=len(self._copies) - 1)
+
+        CopyEditor(self, copy, apply, title="Neues Exemplar").present()
+
+    def _edit_copy(self):
+        index = self._selected_index()
+        if index is None:
+            return
+        copy = self._copies[index]
+
+        def apply(changes):
+            for name, value in changes.items():
+                setattr(copy, name, value)
+            self._refresh_copies(select=index)
+
+        CopyEditor(self, copy, apply).present()
+
+    def _remove_copy(self):
+        index = self._selected_index()
+        if index is not None:
+            del self._copies[index]
+            self._refresh_copies(select=min(index, len(self._copies) - 1))
+
+    def _move_copy(self, delta):
+        index = self._selected_index()
+        if index is None:
+            return
+        target = index + delta
+        if 0 <= target < len(self._copies):
+            self._copies[index], self._copies[target] = self._copies[target], self._copies[index]
+            self._refresh_copies(select=target)
+
+    # ---------- Sichern ----------
+    def _on_ok(self):
+        changes, valid = self._form.collect()
+        if self._multi:
+            copy_changes, copy_valid = self._copy_form.collect()
+            valid = valid and copy_valid
+        if not valid:
+            return
+
+        if self._multi:
+            if copy_changes:
+                changes["primary_copy"] = copy_changes
+        else:
+            if self._copies != self._tracks[0].copies:
+                changes["copies"] = self._copies
+            if self._new_cover:
+                # Pfad der Audiodatei: ein im selben Dialog geänderter Pfad gilt schon
+                track_path = changes.get("path", self._tracks[0].path)
+                try:
+                    covers.save_cover(self._new_cover, track_path)
+                except OSError as err:
+                    _show_error(self, "Cover konnte nicht gespeichert werden", str(err))
+                    return
+        self.close()
+        self._on_apply(changes)

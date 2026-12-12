@@ -1,0 +1,805 @@
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
+
+from autolists import MONTHS, build_date_tree
+from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
+
+LIBRARY = "library"
+PLAYLISTS = "playlists"
+GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exemplare
+TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
+
+# Feste Sources: (key, Titel, Icon-Name)
+SOURCES = [
+    (LIBRARY,     "Mediathek", "folder-music-symbolic"),
+    ("vinyl",     "Vinyl",     "media-optical-symbolic"),
+    ("file",      "File",      "audio-x-generic-symbolic"),
+    ("cd",        "CD",        "media-optical-cd-audio-symbolic"),
+    ("cassette",  "Cassette",  "media-tape-symbolic"),
+    (GONE,        "Abgegeben", "emblem-shared-symbolic"),
+    (PLAYLISTS,   "Playlists", "view-list-symbolic"),
+]
+
+SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
+
+# Gruppen unter "Abgegeben": (Status des Exemplars, Titel)
+GONE_GROUPS = (("sold", "Verkauft"), ("other", "Andere"))
+
+class Item(GObject.Object):
+    """Ein Eintrag der Source-List.
+
+    kind: "source"   feste Source (hat Kinder)
+          "folder"   Playlist-Ordner (hat Kinder, vom Nutzer angelegt)
+          "playlist" Playlist (track_ids = Referenzen auf Tracks)
+          "group"    abgeleiteter Datumsordner (Jahr, Monat; hat Kinder)
+          "entry"    abgeleitetes Blatt (Tag oder "Ohne Datum")
+    """
+    title = GObject.Property(type=str)
+    icon = GObject.Property(type=str, default="")
+
+    def __init__(self, title, icon="", key=None, kind="entry", track_ids=None):
+        super().__init__(title=title, icon=icon or "")
+        self.key = key                      # Key der zugehörigen Source
+        self.kind = kind
+        self.parent_item = None
+        self.track_ids = list(track_ids or [])
+        self.children = (Gio.ListStore(item_type=Item)
+                         if kind in ("source", "folder", "group") else None)
+        self._last_title = title
+
+    @property
+    def is_source(self):
+        return self.kind == "source"
+
+    @property
+    def renamable(self):
+        """Nur vom Nutzer angelegte Items lassen sich umbenennen, verschieben und löschen."""
+        return self.kind in ("playlist", "folder")
+
+
+def collect_ids(item):
+    """Alle Track-IDs eines Items inkl. aller Nachfahren (ohne Duplikate, Reihenfolge bleibt)."""
+    ids, seen = [], set()
+
+    def walk(node):
+        for tid in node.track_ids:
+            if tid not in seen:
+                seen.add(tid)
+                ids.append(tid)
+        if node.children is not None:
+            for i in range(node.children.get_n_items()):
+                walk(node.children.get_item(i))
+
+    walk(item)
+    return ids
+
+
+def is_inside(node, ancestor):
+    """True, wenn node gleich ancestor ist oder darunter liegt."""
+    while node is not None:
+        if node is ancestor:
+            return True
+        node = node.parent_item
+    return False
+
+
+class SourceList(Gtk.ListView):
+    __gsignals__ = {
+        "item-selected":     (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "item-renamed":      (GObject.SignalFlags.RUN_FIRST, None, (object, str)),
+        "item-removed":      (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Tracks wurden per Drag & Drop in eine Playlist gelegt
+        "playlist-changed":  (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Struktur der Playlists hat sich geändert (neu, verschoben)
+        "structure-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+    }
+
+    def __init__(self, sources=SOURCES):
+        super().__init__()
+        self._bound = {}       # list_item -> (bindings, row, handler_id, editable)
+        self._editors = {}     # item -> EditableLabel
+        self._ctx_item = None  # Ziel des Kontextmenüs
+        self._drag_item = None     # gerade gezogene Playlist/Ordner
+        self._indicator = DropIndicator()
+        self._quiet = False    # unterdrückt item-selected (beim Neuaufbau der Datumsgruppen)
+
+        self.root = Gio.ListStore(item_type=Item)
+        self.sources = {}
+        for key, title, icon in sources:
+            src = Item(title, icon, key=key, kind="source")
+            self.root.append(src)
+            self.sources[key] = src
+
+        self.tree = Gtk.TreeListModel.new(
+            self.root, False, False,         # passthrough=False, autoexpand=False
+            lambda item: item.children,      # None bei Playlists/Blättern -> keine Kinder
+        )
+        # Nur die Sources aufklappen (rückwärts, damit sich Positionen nicht verschieben)
+        for pos in reversed(range(self.tree.get_n_items())):
+            self.tree.get_row(pos).set_expanded(True)
+
+        self.selection = Gtk.SingleSelection(model=self.tree)
+        self.selection.set_autoselect(False)
+        self.selection.set_can_unselect(True)
+        self.selection.connect("notify::selected-item", self._on_selected)
+
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", self._on_setup)
+        factory.connect("bind", self._on_bind)
+        factory.connect("unbind", self._on_unbind)
+
+        self.set_model(self.selection)
+        self.set_factory(factory)
+        self.add_css_class("navigation-sidebar")
+
+        self._setup_context_menu()
+
+    # ---------- Zeilen-Widgets ----------
+    def _on_setup(self, factory, list_item):
+        box = Gtk.Box(spacing=8)
+        box.append(Gtk.Image())
+
+        label = Gtk.Label(xalign=0, hexpand=True)       # Sources und abgeleitete Einträge
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        box.append(label)
+
+        editable = Gtk.EditableLabel(hexpand=True)      # Playlists und Ordner
+        # Klicks gehen an die Zeile, nur im Bearbeitungsmodus nimmt das Label sie an
+        editable.set_can_target(False)
+        editable.connect("notify::editing",
+                         lambda e, _p: e.set_can_target(e.get_editing()))
+        box.append(editable)
+
+        # Nur bei Sources: rechtsbündiger Text "Ausblenden"/"Einblenden" statt Dreieck,
+        # erscheint erst beim Darüberfahren mit der Maus
+        toggle = Gtk.Button(has_frame=False, focus_on_click=False, visible=False,
+                            halign=Gtk.Align.END, valign=Gtk.Align.CENTER)
+        toggle.add_css_class("source-toggle")
+        toggle.connect("clicked", self._on_toggle_clicked, list_item)
+        box.append(toggle)
+
+        expander = Gtk.TreeExpander()
+        expander.set_child(box)
+        list_item.set_child(expander)
+
+        hover = Gtk.EventControllerMotion()
+        hover.connect("notify::contains-pointer", self._on_hover, list_item)
+        expander.add_controller(hover)
+
+        # Rechtsklick -> Kontextmenü
+        click = Gtk.GestureClick(button=3)
+        click.connect("pressed", self._on_right_click, list_item)
+        expander.add_controller(click)
+
+        # Doppelklick -> Umbenennen
+        dbl = Gtk.GestureClick(button=1)
+        dbl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        dbl.connect("pressed", self._on_double_click, list_item)
+        expander.add_controller(dbl)
+
+        # Drag (Playlists/Ordner umsortieren)
+        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        drag.set_button(Gdk.BUTTON_PRIMARY)         # die rechte Taste öffnet nur das Kontextmenü
+        drag.connect("prepare", self._on_drag_prepare, list_item)
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-end", self._on_drag_end)
+        expander.add_controller(drag)
+
+        # Drop 1: Playlists/Ordner (Item)
+        drop = Gtk.DropTarget.new(Item, Gdk.DragAction.MOVE)
+        drop.connect("motion", self._on_motion_item, list_item)
+        drop.connect("leave", self._on_drop_leave, list_item)
+        drop.connect("drop", self._on_drop, list_item)
+        expander.add_controller(drop)
+
+        # Drop 2: Tracks aus der Track-Tabelle (Text mit Präfix)
+        drop_tracks = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop_tracks.connect("motion", self._on_motion_tracks, list_item)
+        drop_tracks.connect("leave", self._on_drop_leave, list_item)
+        drop_tracks.connect("drop", self._on_drop_tracks, list_item)
+        expander.add_controller(drop_tracks)
+
+    @staticmethod
+    def _parts(expander):
+        box = expander.get_child()
+        image = box.get_first_child()
+        label = image.get_next_sibling()
+        editable = label.get_next_sibling()
+        return image, label, editable
+
+    def _on_bind(self, factory, list_item):
+        row = list_item.get_item()          # Gtk.TreeListRow
+        item = row.get_item()
+        expander = list_item.get_child()
+        image, label, editable = self._parts(expander)
+        bindings, handler_id = [], None
+
+        expander.set_list_row(row)
+        expander.set_hide_expander(item.is_source)      # GTK >= 4.10
+        list_item.set_selectable(True)
+        list_item.set_activatable(True)
+
+        toggle = self._toggle_of(expander)
+        toggle.set_visible(False)                       # wird erst beim Hover eingeblendet
+
+        use_label = not item.renamable
+        label.set_visible(use_label)
+        editable.set_visible(not use_label)
+        editable.set_can_target(editable.get_editing())
+
+        if use_label:
+            label.set_label(item.title)
+            if item.is_source:
+                label.add_css_class("heading")
+                self._update_toggle(toggle, row)
+                handler_id = row.connect("notify::expanded", self._on_source_expanded, list_item)
+            else:
+                label.remove_css_class("heading")
+        else:
+            bindings.append(item.bind_property(
+                "title", editable, "text",
+                GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.BIDIRECTIONAL,
+            ))
+            self._editors[item] = editable
+
+        if item.icon:
+            image.set_from_icon_name(item.icon)
+            image.set_visible(True)
+        else:
+            image.set_visible(False)
+
+        self._bound[list_item] = (bindings, row, handler_id, editable)
+
+    def _on_unbind(self, factory, list_item):
+        bindings, row, handler_id, editable = self._bound.pop(
+            list_item, ([], None, None, None))
+        for b in bindings:
+            b.unbind()
+        if row is not None:
+            if handler_id is not None:
+                row.disconnect(handler_id)
+            item = row.get_item()
+            if self._editors.get(item) is editable:
+                del self._editors[item]
+
+    @staticmethod
+    def _toggle_of(expander):
+        return expander.get_child().get_last_child()
+
+    @staticmethod
+    def _update_toggle(toggle, row):
+        toggle.set_label("Ausblenden" if row.get_expanded() else "Einblenden")
+
+    def _on_source_expanded(self, row, _pspec, list_item):
+        self._update_toggle(self._toggle_of(list_item.get_child()), row)
+
+    def _on_toggle_clicked(self, _button, list_item):
+        row = list_item.get_item()
+        if row is not None:
+            row.set_expanded(not row.get_expanded())
+
+    def _on_hover(self, controller, _pspec, list_item):
+        """Zeigt bei Sources den Text "Ausblenden"/"Einblenden", solange die Maus darüber steht."""
+        row = list_item.get_item()
+        if row is not None and row.get_item().is_source:
+            self._toggle_of(list_item.get_child()).set_visible(controller.get_property("contains-pointer"))
+
+    def collapsed_sources(self):
+        """Schlüssel der Sources, die gerade eingeklappt sind (zum Speichern)."""
+        keys = []
+        for key, source in self.sources.items():
+            _, row = self._find_row(source)
+            if row is not None and not row.get_expanded():
+                keys.append(key)
+        return keys
+
+    def set_collapsed(self, keys):
+        """Klappt die genannten Sources ein (Gegenstück zu collapsed_sources)."""
+        for key in keys:
+            source = self.sources.get(key)
+            if source is None:
+                continue
+            _, row = self._find_row(source)
+            if row is not None:
+                row.set_expanded(False)
+
+    # ---------- Hilfen ----------
+    def _find_row(self, item):
+        for pos in range(self.tree.get_n_items()):
+            row = self.tree.get_row(pos)
+            if row.get_item() is item:
+                return pos, row
+        return None, None
+
+    def _reveal(self, item):
+        """Klappt alle Vorfahren eines Items auf, damit seine Zeile existiert."""
+        chain = []
+        p = item.parent_item
+        while p is not None:
+            chain.append(p)
+            p = p.parent_item
+        for anc in reversed(chain):
+            _, row = self._find_row(anc)
+            if row is not None and not row.get_expanded():
+                row.set_expanded(True)
+
+    def _start_rename(self, item):
+        def start():
+            editor = self._editors.get(item)
+            if editor is not None and not editor.get_editing():
+                editor.start_editing()
+            return GLib.SOURCE_REMOVE
+        # etwas warten, bis Popover/Zeile ihren Fokus abgegeben haben
+        GLib.timeout_add(100, start)
+
+    def shutdown(self):
+        """Vor dem Schließen des Fensters aufrufen: hängt die Kontextmenüs ab."""
+        for popover in self._popovers.values():
+            popover.popdown()
+            popover.unparent()
+
+    def selected_item(self):
+        row = self.selection.get_selected_item()
+        return None if row is None else row.get_item()
+
+    # ---------- Kontextmenü ----------
+    def _setup_context_menu(self):
+        group = Gio.SimpleActionGroup()
+        actions = (
+            ("rename", lambda a, p: self._on_rename()),
+            ("delete", lambda a, p: self._on_delete()),
+            ("new-playlist", lambda a, p: self._on_new("playlist")),
+            ("new-folder", lambda a, p: self._on_new("folder")),
+            ("snapshot", lambda a, p: self._on_snapshot()),
+        )
+        for name, cb in actions:
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", cb)
+            group.add_action(action)
+        self.insert_action_group("src", group)
+
+        def section(*entries):
+            m = Gio.Menu()
+            for label, action in entries:
+                m.append(label, action)
+            return m
+
+        new = section(("Neue Playlist", "src.new-playlist"),
+                      ("Neuer Ordner", "src.new-folder"))
+        edit = section(("Umbenennen", "src.rename"), ("Löschen", "src.delete"))
+        derived = section(("Als Playlist sichern", "src.snapshot"))
+        folder = Gio.Menu()
+        folder.append_section(None, new)
+        folder.append_section(None, edit)
+        # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
+        self._popovers = {key: make_popover(self, menu)
+                          for key, menu in (("new", new), ("edit", edit), ("folder", folder),
+                                            ("derived", derived))}
+
+
+    def _menu_for(self, item):
+        """Schlüssel des Kontextmenüs für dieses Item oder None."""
+        if item.kind == "source":
+            return "new" if item.key == PLAYLISTS else None
+        if item.kind == "folder":
+            return "folder"
+        if item.kind == "playlist":
+            return "edit"
+        return "derived"                 # automatisch verwaltete Gruppen und Listen
+
+    def _on_right_click(self, gesture, n_press, x, y, list_item):
+        row = list_item.get_item()
+        if row is None:
+            return
+        item = row.get_item()
+        menu = self._menu_for(item)
+        if menu is None:
+            return
+        self._ctx_item = item
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
+
+        ok, pt = gesture.get_widget().compute_point(self, Graphene.Point().init(x, y))
+        if not ok:
+            return
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
+        popup_at(self._popovers[menu], rect)
+
+    def _on_rename(self):
+        if self._ctx_item is not None:
+            self._start_rename(self._ctx_item)
+
+    def _on_delete(self):
+        if self._ctx_item is not None:
+            self.remove_item(self._ctx_item)
+
+    @staticmethod
+    def _snapshot_title(item):
+        """Name für die gesicherte Playlist aus dem Pfad des Eintrags, z. B. "Favoriten – Datum – 2024"
+        oder "Vinyl – 2022 – 11 November"."""
+        parts = []
+        node = item
+        while node is not None and not node.is_source:
+            parts.append(node.title)
+            node = node.parent_item
+        parts.reverse()
+        if node is not None and node.key != PLAYLISTS:
+            parts.insert(0, node.title)
+        return " – ".join(parts)
+
+    def _on_snapshot(self):
+        """Übernimmt den aktuellen Inhalt eines automatisch verwalteten Eintrags (samt allem
+        darunter) in eine neue, frei bearbeitbare Playlist."""
+        item = self._ctx_item
+        if item is None:
+            return
+        ids = collect_ids(item)
+        if not ids:
+            return
+        playlists = self.sources[PLAYLISTS].children
+        taken = {playlists.get_item(i).title for i in range(playlists.get_n_items())}
+        base = self._snapshot_title(item)
+        title, n = base, 2
+        while title in taken:
+            title = f"{base} ({n})"
+            n += 1
+
+        playlist = self.add_playlist(title, track_ids=ids)
+        self._reveal(playlist)
+        pos, _ = self._find_row(playlist)
+        if pos is not None:
+            self.selection.set_selected(pos)
+        self._start_rename(playlist)                # Name gleich anpassbar
+        self.emit("structure-changed")
+
+    def _on_new(self, kind):
+        parent = self._ctx_item
+        if parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder"):
+            return
+        if kind == "folder":
+            item = self.add_folder("Neuer Ordner", parent=parent)
+        else:
+            item = self.add_playlist("Neue Playlist", parent=parent)
+
+        if parent.kind == "folder":                 # zugeklappten Ordner öffnen
+            _, prow = self._find_row(parent)
+            if prow is not None:
+                prow.set_expanded(True)
+        pos, _ = self._find_row(item)
+        if pos is not None:
+            self.selection.set_selected(pos)
+        self._start_rename(item)
+        self.emit("structure-changed")
+
+    # ---------- Doppelklick -> Umbenennen ----------
+    def _on_double_click(self, gesture, n_press, x, y, list_item):
+        if n_press != 2:
+            return
+        row = list_item.get_item()
+        if row is None:
+            return
+        if row.get_item().is_source:                 # Doppelklick auf eine Source: ein-/ausklappen
+            row.set_expanded(not row.get_expanded())
+            return
+        if not row.get_item().renamable:
+            return
+        _image, _label, editable = self._parts(list_item.get_child())
+
+        def start():
+            if not editable.get_editing():
+                editable.start_editing()
+            return GLib.SOURCE_REMOVE
+
+        # erst nach dem Klick-Handling des ListView starten,
+        # sonst nimmt die Zeile dem Label direkt wieder den Fokus
+        GLib.idle_add(start)
+
+    # ---------- Drag & Drop ----------
+    def _on_drag_prepare(self, source, x, y, list_item):
+        row = list_item.get_item()
+        if row is None:
+            return None
+        item = row.get_item()
+        if not item.renamable:
+            return None
+        self._drag_item = item
+        return Gdk.ContentProvider.new_for_value(GObject.Value(Item, item))
+
+    def _on_drag_begin(self, source, drag):
+        item = self._drag_item
+        if item is not None:
+            set_drag_card(drag, item.title, item.icon or "folder-symbolic")
+
+    def _on_drag_end(self, source, drag, delete_data):
+        self._drag_item = None
+        self._indicator.clear()
+
+    @staticmethod
+    def _zone_for(item, y, height):
+        """Wohin führt ein Drop auf diese Zeile? "before", "after" oder "into"."""
+        if item.is_source:
+            return "into"
+        frac = y / height if height else 0.5
+        if item.kind == "folder":              # Ordner: Randbereiche = daneben, Mitte = hinein
+            return "before" if frac < 0.25 else "after" if frac > 0.75 else "into"
+        return "before" if frac < 0.5 else "after"
+
+    @staticmethod
+    def _can_move(node, target, zone):
+        if target is node or target.key != PLAYLISTS or is_inside(target, node):
+            return False
+        if target.kind in ("group", "entry"):       # automatisch verwaltete Ordner nehmen nichts auf
+            return False
+        return zone != "into" or target.kind in ("source", "folder")
+
+    def _on_motion_item(self, target, x, y, list_item):
+        """Zeigt beim Ziehen einer Playlist/eines Ordners, wo sie landen würden."""
+        row = list_item.get_item()
+        node = self._drag_item
+        if row is None or node is None:
+            self._indicator.clear()
+            return 0
+        widget = target.get_widget()
+        zone = self._zone_for(row.get_item(), y, widget.get_height())
+        if not self._can_move(node, row.get_item(), zone):
+            self._indicator.clear()
+            return 0
+        self._indicator.show(row_of(widget), f"drop-{zone}")
+        return Gdk.DragAction.MOVE
+
+    def _on_motion_tracks(self, target, x, y, list_item):
+        """Tracks lassen sich nur auf Playlists ablegen."""
+        row = list_item.get_item()
+        if row is None or row.get_item().kind != "playlist":
+            self._indicator.clear()
+            return 0
+        self._indicator.show(row_of(target.get_widget()), "drop-into")
+        return Gdk.DragAction.COPY
+
+    def _on_drop_leave(self, target, list_item):
+        self._indicator.clear()
+
+    def _on_drop(self, target, dragged, x, y, list_item):
+        """Playlist/Ordner davor, dahinter oder in einen Ordner/die Source 'Playlists' ziehen."""
+        self._indicator.clear()
+        row = list_item.get_item()
+        if row is None or not isinstance(dragged, Item) or not dragged.renamable:
+            return False
+        tgt = row.get_item()
+        zone = self._zone_for(tgt, y, target.get_widget().get_height())
+        if not self._can_move(dragged, tgt, zone):
+            return False
+        if self._move_node(dragged, tgt, zone):
+            self.emit("structure-changed")
+            return True
+        return False
+
+    def _move_node(self, node, target, zone):
+        old_store = node.parent_item.children
+        found, pos_d = old_store.find(node)
+        if not found:
+            return False
+
+        if zone == "into":                            # in Container, ans Ende
+            new_parent, pos_t = target, None
+        else:                                         # neben das Ziel
+            new_parent = target.parent_item
+            found, pos_t = new_parent.children.find(target)
+            if not found:
+                return False
+
+        old_store.remove(pos_d)
+        if pos_t is None:
+            new_parent.children.append(node)
+        else:
+            if old_store is new_parent.children and pos_d < pos_t:
+                pos_t -= 1                            # Ziel ist durch das Entfernen aufgerückt
+            new_parent.children.insert(pos_t + (1 if zone == "after" else 0), node)
+        node.parent_item = new_parent
+        return True
+
+    def _on_drop_tracks(self, target, value, x, y, list_item):
+        """Tracks aus der Tabelle auf eine Playlist ziehen."""
+        self._indicator.clear()
+        row = list_item.get_item()
+        if row is None or not isinstance(value, str) or not value.startswith(TRACK_DND_PREFIX):
+            return False
+        tgt = row.get_item()
+        if tgt.kind != "playlist":
+            return False
+        ids = [int(s) for s in value[len(TRACK_DND_PREFIX):].split(",") if s]
+        self.add_tracks(tgt, ids)
+        return True
+
+    # ---------- API: Playlists ----------
+    def add_item(self, source_key, title, icon="", track_ids=None,
+                 parent=None, kind="entry"):
+        parent = parent or self.sources[source_key]
+        item = Item(title, icon, key=source_key, kind=kind, track_ids=track_ids)
+        item.parent_item = parent
+        item.connect("notify::title", self._on_title_notify)
+        parent.children.append(item)
+        return item
+
+    def add_playlist(self, title, track_ids=None, parent=None):
+        return self.add_item(PLAYLISTS, title, icon="view-list-symbolic",
+                             track_ids=track_ids, parent=parent, kind="playlist")
+
+    def add_folder(self, title, parent=None):
+        return self.add_item(PLAYLISTS, title, icon="folder-symbolic",
+                             parent=parent, kind="folder")
+
+    def add_tracks(self, playlist, track_ids):
+        """Fügt Track-Referenzen an eine Playlist an (ohne Duplikate)."""
+        new = [i for i in track_ids if i not in playlist.track_ids]
+        if new:
+            playlist.track_ids.extend(new)
+            self.emit("playlist-changed", playlist)
+
+    def remove_item(self, item):
+        if not item.renamable or item.parent_item is None:
+            return
+        store = item.parent_item.children
+        found, pos = store.find(item)
+        if found:
+            store.remove(pos)
+            self.emit("item-removed", item)
+
+    def clear_source(self, source_key):
+        self.sources[source_key].children.remove_all()
+
+    def remove_track_refs(self, ids):
+        """Entfernt Track-Referenzen aus allen Items (z. B. nach dem Löschen aus der Mediathek)."""
+        ids = set(ids)
+
+        def walk(node):
+            if node.track_ids:
+                node.track_ids = [i for i in node.track_ids if i not in ids]
+            if node.children is not None:
+                for i in range(node.children.get_n_items()):
+                    walk(node.children.get_item(i))
+
+        for src in self.sources.values():
+            walk(src)
+
+    # ---------- API: abgeleitete Datumsgruppen ----------
+    def _add_node(self, parent, title, kind, icon="", track_ids=None):
+        node = Item(title, icon, key=parent.key, kind=kind, track_ids=track_ids)
+        node.parent_item = parent
+        parent.children.append(node)
+        return node
+
+    def _add_specs(self, parent, specs, leaf_icon=""):
+        """Legt Ordner und Listen nach Spec-Beschreibung (siehe autolists) unter parent an."""
+        for spec in specs:
+            if spec.children is None:
+                self._add_node(parent, spec.title, "entry", leaf_icon, track_ids=spec.ids)
+            else:
+                node = self._add_node(parent, spec.title, "group", "folder-symbolic")
+                self._add_specs(node, spec.children, leaf_icon)
+
+    def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=()):
+        """Baut die abgeleiteten Gruppen unter den Sources neu auf.
+
+        owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
+        gone:         Iterable von (status, track_id) für verkaufte/verschenkte/verlorene Exemplare
+        date_sources: Schlüssel der Sources, die eine Struktur Jahr > Monat > Tag bekommen
+        library_specs:  Jahre unter "Mediathek" (autolists.time_nodes)
+        favorite_specs: Inhalt des automatischen Ordners "Favoriten" unter "Playlists"
+                        (autolists.favorites_nodes); der Ordner steht ganz oben
+        Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum". Die Auswahl in der
+        Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
+        """
+        selected = self.selected_item()
+        path = None
+        if selected is not None and selected.kind in ("group", "entry"):
+            path = self._path_of(selected)
+
+        rows = {}
+        for key, date_text, tid in owned:
+            rows.setdefault(key, []).append((date_text, tid))
+        gone_ids = {}
+        for status, tid in gone:
+            ids = gone_ids.setdefault(status, [])
+            if tid not in ids:
+                ids.append(tid)
+
+        self._quiet = True
+        try:
+            for key in date_sources:
+                src = self.sources.get(key)
+                if src is None:
+                    continue
+                src.children.remove_all()
+                tree, rest = build_date_tree(rows.get(key, []))
+
+                for year in sorted(tree, reverse=True):               # neueste zuerst
+                    y = tree[year]
+                    y_item = self._add_node(src, str(year), "group", "folder-symbolic")
+                    for month in sorted(y["months"], reverse=True):
+                        m = y["months"][month]
+                        m_item = self._add_node(
+                            y_item, f"{month:02d} {MONTHS[month - 1]}", "group")
+                        for day in sorted(m["days"], reverse=True):
+                            self._add_node(m_item, f"{day:02d}", "entry",
+                                           track_ids=m["days"][day])
+                        if m["rest"]:
+                            self._add_node(m_item, "Ohne Tag", "entry", track_ids=m["rest"])
+                    if y["rest"]:
+                        self._add_node(y_item, "Ohne Monat", "entry", track_ids=y["rest"])
+                if rest:
+                    self._add_node(src, "Ohne Datum", "entry", track_ids=rest)
+
+            gone_src = self.sources.get(GONE)
+            if gone_src is not None:
+                gone_src.children.remove_all()
+                for status, title in GONE_GROUPS:
+                    if gone_ids.get(status):
+                        self._add_node(gone_src, title, "entry", track_ids=gone_ids[status])
+
+            library_src = self.sources.get(LIBRARY)
+            if library_src is not None:
+                library_src.children.remove_all()
+                self._add_specs(library_src, library_specs)
+
+            playlists = self.sources.get(PLAYLISTS)
+            if playlists is not None:
+                store = playlists.children
+                for i in reversed(range(store.get_n_items())):
+                    if store.get_item(i).kind in ("group", "entry"):    # abgeleitete Knoten
+                        store.remove(i)
+                if favorite_specs:
+                    top = Item("Favoriten", "starred-symbolic", key=PLAYLISTS, kind="group")
+                    top.parent_item = playlists
+                    store.insert(0, top)
+                    self._add_specs(top, favorite_specs, "view-list-symbolic")
+
+            if path is not None:
+                self._restore_selection(path)
+        finally:
+            self._quiet = False
+
+    @staticmethod
+    def _path_of(item):
+        titles = []
+        while item is not None and not item.is_source:
+            titles.append(item.title)
+            item = item.parent_item
+        return (item.key if item is not None else None, tuple(reversed(titles)))
+
+    def _restore_selection(self, path):
+        key, titles = path
+        node = self.sources.get(key)
+        if node is None:
+            return
+        for title in titles:                 # so tief wie möglich folgen
+            nxt = None
+            if node.children is not None:
+                for i in range(node.children.get_n_items()):
+                    child = node.children.get_item(i)
+                    if child.title == title:
+                        nxt = child
+                        break
+            if nxt is None:
+                break
+            node = nxt
+        self._reveal(node)
+        pos, _ = self._find_row(node)
+        if pos is not None:
+            self.selection.set_selected(pos)
+
+    # ---------- Signale ----------
+    def _on_title_notify(self, item, _pspec):
+        if item.title != item._last_title:          # Duplikat-Notifies filtern
+            item._last_title = item.title
+            self.emit("item-renamed", item, item.title)
+
+    def _on_selected(self, selection, _pspec):
+        if self._quiet:
+            return
+        row = selection.get_selected_item()
+        if row is None:
+            return
+        self.emit("item-selected", row.get_item())

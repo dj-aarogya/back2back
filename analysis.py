@@ -1,0 +1,350 @@
+"""Audioanalyse: Wellenform, Tempo und Beat-Raster.
+
+Benötigt numpy (Debian/Mint: sudo apt install python3-numpy) und zum Dekodieren GStreamer.
+Gerechnet wird mit 22 kHz Mono und 100 Bildern pro Sekunde (ein Bild = 10 ms).
+
+Ablauf: decode_mono() -> analyze_samples() liefert Wellenform, Onset-Verlauf und ein konstantes
+Raster (Tempo plus Zeit des ersten Beats). dynamic_beats() verfolgt auf Wunsch die einzelnen
+Beats, wenn das Tempo schwankt.
+"""
+import hashlib
+import os
+
+import numpy as np
+
+SR = 22000                 # Abtastrate der Analyse
+HOP = 220                  # Schrittweite in Samples: 100 Bilder pro Sekunde
+FPS = SR / HOP
+NFFT = 1024
+
+# Frequenzbereiche als FFT-Bin-Grenzen (Bin = SR / NFFT = 21,5 Hz): tief, mittel, hoch
+BANDS = ((1, 12), (12, 140), (140, NFFT // 2 + 1))
+BAND_FLUX_WEIGHTS = (1.5, 1.0, 0.5)         # Tiefen (Bassdrum) zählen für das Tempo am meisten
+# Zeitversatz zwischen dem Maximum des Onset-Verlaufs und dem tatsächlichen Einsatz (Sekunden);
+# mit synthetischen Klicks ausgemessen (siehe Tests)
+ONSET_DELAY = -0.0085
+LOW_PHASE_MIN_QUALITY = 2.0   # ab dieser Schärfe bestimmen die Bässe die Lage der Beats
+
+
+# ---------- Dekodieren ----------
+def decode_mono(path, rate=SR, progress=None):
+    """Dekodiert eine Audiodatei mit GStreamer zu Mono-float32 mit der Abtastrate `rate`.
+
+    progress(sekunden) wird gelegentlich aufgerufen. Wirft RuntimeError, wenn GStreamer fehlt oder
+    die Datei nicht gelesen werden kann.
+    """
+    try:
+        import gi
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+    except (ImportError, ValueError) as err:
+        raise RuntimeError("GStreamer ist nicht installiert (gir1.2-gstreamer-1.0).") from err
+    Gst.init(None)
+
+    uri = Gst.filename_to_uri(os.path.abspath(path)) if hasattr(Gst, "filename_to_uri") else None
+    if uri is None:
+        from gi.repository import GLib
+        uri = GLib.filename_to_uri(os.path.abspath(path), None)
+    pipeline = Gst.parse_launch(
+        f'uridecodebin uri="{uri}" ! audioconvert ! audioresample ! '
+        f'audio/x-raw,format=F32LE,channels=1,rate={rate} ! appsink name=sink sync=false')
+    sink = pipeline.get_by_name("sink")
+    pipeline.set_state(Gst.State.PLAYING)
+
+    chunks, total = [], 0
+    try:
+        while True:
+            sample = sink.emit("pull-sample")
+            if sample is None:                       # Ende des Streams oder Fehler
+                break
+            buffer = sample.get_buffer()
+            ok, info = buffer.map(Gst.MapFlags.READ)
+            if ok:
+                chunks.append(np.frombuffer(bytes(info.data), dtype=np.float32).copy())
+                buffer.unmap(info)
+                total += len(chunks[-1])
+                if progress and len(chunks) % 200 == 0:
+                    progress(total / rate)
+        bus = pipeline.get_bus()
+        message = bus.pop_filtered(Gst.MessageType.ERROR)
+        if message is not None and not chunks:
+            raise RuntimeError(message.parse_error()[0].message)
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+    if not chunks:
+        raise RuntimeError("Die Datei enthält kein lesbares Audio.")
+    return np.concatenate(chunks)
+
+
+# ---------- Spektrum, Wellenform, Onset-Verlauf ----------
+def spectral_features(samples):
+    """Gibt (onset, onset_low, bands) zurück.
+
+    onset:     Verlauf der Einsätze (positive Änderung des Spektrums, gewichtet nach Bändern),
+               ein Wert pro Bild
+    onset_low: dasselbe nur für die tiefen Frequenzen (Bassdrum)
+    bands:     Form (Bilder, 3) mit der Lautstärke je Band (tief, mittel, hoch)
+    """
+    window = np.hanning(NFFT).astype(np.float32)
+    padded = np.pad(samples.astype(np.float32), (NFFT // 2, NFFT // 2))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, NFFT)[::HOP]
+    n = len(frames)
+    onset = np.zeros(n, dtype=np.float32)
+    onset_low = np.zeros(n, dtype=np.float32)
+    bands = np.zeros((n, len(BANDS)), dtype=np.float32)
+    prev = None
+    chunk = 2048
+    for start in range(0, n, chunk):
+        block = np.asarray(frames[start:start + chunk]) * window
+        mag = np.abs(np.fft.rfft(block, axis=1)).astype(np.float32) * (4.0 / NFFT)
+        logmag = np.log1p(mag * 50.0)
+        diff = np.empty_like(logmag)
+        diff[0] = logmag[0] - prev if prev is not None else 0.0
+        diff[1:] = logmag[1:] - logmag[:-1]
+        prev = logmag[-1]
+        np.maximum(diff, 0.0, out=diff)
+        for b, ((lo, hi), weight) in enumerate(zip(BANDS, BAND_FLUX_WEIGHTS)):
+            onset[start:start + len(block)] += weight * diff[:, lo:hi].sum(axis=1)
+            bands[start:start + len(block), b] = np.sqrt((mag[:, lo:hi] ** 2).sum(axis=1))
+        onset_low[start:start + len(block)] = diff[:, BANDS[0][0]:BANDS[0][1]].sum(axis=1)
+    return onset, onset_low, bands
+
+
+def make_waveform(samples, bands):
+    """Wellenform als uint8-Feld (Bilder, 4): Spitzenwert, tief, mittel, hoch (je 0 bis 255)."""
+    n = len(bands)
+    peaks = np.abs(samples).astype(np.float32)
+    peaks = np.pad(peaks, (HOP // 2, n * HOP))[:n * HOP].reshape(n, HOP).max(axis=1)
+    data = np.empty((n, 4), dtype=np.float32)
+    data[:, 0] = peaks
+    data[:, 1:] = np.sqrt(bands)                    # Wurzel: leise Anteile werden sichtbarer
+    for c in range(4):
+        scale = np.percentile(data[:, c], 99.5) if n else 1.0
+        data[:, c] = np.clip(data[:, c] / (scale or 1.0), 0.0, 1.0)
+    return (data * 255.0).astype(np.uint8)
+
+
+def prepare_onset(onset, fps=FPS):
+    """Zieht den lokalen Mittelwert ab (Fenster 1 s) und schneidet Negatives ab."""
+    win = max(3, int(fps))
+    kernel = np.ones(win, dtype=np.float32) / win
+    local_mean = np.convolve(onset, kernel, mode="same")
+    env = np.maximum(onset - local_mean, 0.0)
+    return env
+
+
+# ---------- Tempo und Raster ----------
+def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0):
+    """Grobes Tempo (BPM) aus der Autokorrelation des Onset-Verlaufs."""
+    x = env - env.mean()
+    n = len(x)
+    spectrum = np.fft.rfft(x, 2 * n)
+    ac = np.fft.irfft(spectrum * np.conj(spectrum))[:n]
+    if ac[0] <= 0:
+        return 120.0
+    ac = ac / ac[0]
+
+    lag_min = max(2, int(fps * 60.0 / bpm_max))
+    lag_max = min(n // 2, int(fps * 60.0 / bpm_min) + 1)
+    lags = np.arange(lag_min, lag_max)
+    score = ac[lags].copy()
+    for multiple, weight in ((2, 0.5), (3, 0.33), (4, 0.25)):      # Vielfache stützen den Takt
+        idx = lags * multiple
+        ok = idx < n
+        score[ok] += weight * ac[idx[ok]]
+    bpm_of_lag = 60.0 * fps / lags
+    score *= np.exp(-0.5 * (np.log2(bpm_of_lag / 120.0) / 1.0) ** 2)   # Vorliebe um 120 BPM
+
+    k = int(np.argmax(score))
+    lag = float(lags[k])
+    if 0 < k < len(lags) - 1:                                       # Spitze verfeinern
+        a, b, c = score[k - 1], score[k], score[k + 1]
+        denom = a - 2 * b + c
+        if denom != 0:
+            lag += 0.5 * (a - c) / denom
+    return 60.0 * fps / lag
+
+
+def _fold(env_up, bpm, fps_up):
+    """Faltet den Verlauf auf eine Beat-Länge und gibt (Histogramm, Länge in Bildern) zurück."""
+    period = 60.0 * fps_up / bpm
+    bins = int(round(period))
+    pos = np.arange(len(env_up)) % period
+    idx = np.minimum((pos / period * bins).astype(np.int64), bins - 1)
+    hist = np.bincount(idx, weights=env_up, minlength=bins)
+    kernel = np.array([1, 2, 3, 2, 1], dtype=np.float64)
+    kernel /= kernel.sum()
+    padded = np.concatenate([hist[-2:], hist, hist[:2]])             # zyklisch glätten
+    smooth = np.convolve(padded, kernel, mode="valid")
+    return smooth, period
+
+
+def refine_grid(env, bpm0, env_low=None, fps=FPS, upsample=4):
+    """Feintuning von Tempo und Phase des konstanten Rasters.
+
+    Sucht das Tempo (um bpm0 herum), bei dem die Einsätze am besten auf ein gleichmäßiges
+    Raster fallen. Die Phase (wo die Beats liegen) bestimmt, wenn möglich, der Verlauf der
+    tiefen Frequenzen: Bassdrums liegen auf dem Beat, Hi-Hats oft dazwischen.
+    Gibt (bpm, Zeit des ersten Beats in Sekunden, Güte, Bässe_verwendet) zurück.
+    """
+    n = len(env)
+    grid = np.arange(n * upsample) / upsample
+    env_up = np.interp(grid, np.arange(n), env)
+    fps_up = fps * upsample
+
+    def score(bpm):
+        smooth, period = _fold(env_up, bpm, fps_up)
+        k = int(np.argmax(smooth))
+        return smooth[k], k, period, smooth
+
+    best = (-1.0, bpm0)
+    for bpm in np.arange(bpm0 * 0.97, bpm0 * 1.03, 0.05):             # grob
+        value = score(bpm)[0]
+        if value > best[0]:
+            best = (value, bpm)
+    centre = best[1]
+    for bpm in np.arange(centre - 0.06, centre + 0.0601, 0.002):      # fein
+        value = score(bpm)[0]
+        if value > best[0]:
+            best = (value, bpm)
+
+    value, k, period, smooth = score(best[1])
+    quality = float(value / (smooth.mean() or 1.0))
+    low_used = False
+    if env_low is not None:
+        low_up = np.interp(grid, np.arange(n), env_low)
+        smooth_low, _ = _fold(low_up, best[1], fps_up)
+        if smooth_low.max() / (smooth_low.mean() or 1.0) >= LOW_PHASE_MIN_QUALITY:
+            smooth, k = smooth_low, int(np.argmax(smooth_low))
+            low_used = True
+    phase = (k + 0.5) / len(smooth) * period / fps_up                 # Sekunden
+    return float(best[1]), phase, quality, low_used
+
+
+def analyze_samples(samples, bpm_range=(70.0, 180.0)):
+    """Komplette Analyse: Wellenform, Onset-Verlauf und konstantes Raster.
+
+    Gibt ein dict zurück: duration, waveform (uint8, Bilder x 4), bpm, offset (Zeit des ersten
+    Beats, Sekunden), quality sowie beat_env, den Onset-Verlauf für dynamic_beats(): der der
+    tiefen Frequenzen, wenn diese die Lage der Beats bestimmt haben, sonst der gesamte.
+    """
+    onset, onset_low, bands = spectral_features(samples)
+    env = prepare_onset(onset)
+    env_low = prepare_onset(onset_low)
+    coarse = estimate_tempo(env, bpm_min=bpm_range[0], bpm_max=bpm_range[1])
+    bpm, phase, quality, low_used = refine_grid(env, coarse, env_low=env_low)
+    period = 60.0 / bpm
+    offset = (phase - ONSET_DELAY) % period
+    return {"duration": len(samples) / SR, "waveform": make_waveform(samples, bands),
+            "beat_env": env_low if low_used else env, "bpm": bpm, "offset": offset,
+            "quality": quality}
+
+
+# ---------- Dynamisches Raster ----------
+def dynamic_beats(env, bpm, fps=FPS, tightness=60.0):
+    """Verfolgt die einzelnen Beats (Programmierung nach Ellis) und gibt ihre Zeiten zurück.
+
+    `tightness` bestimmt, wie streng sich die Abstände am Tempo `bpm` orientieren (größer = starrer).
+    """
+    local = env / (float(env.std()) or 1.0)
+    local = np.convolve(local, [0.25, 0.5, 0.25], mode="same")
+    n = len(local)
+    period = 60.0 * fps / bpm
+    wmin, wmax = int(round(period / 2)), int(round(2 * period))
+    win = np.arange(wmin, wmax + 1)
+    cost = -tightness * np.log(win / period) ** 2
+
+    pad = wmax
+    cum = np.zeros(n + pad)
+    back = np.full(n, -1, dtype=np.int64)
+    for i in range(n):
+        j = pad + i
+        cand = cum[j - win] + cost
+        k = int(np.argmax(cand))
+        best = cand[k]
+        if best > 0:
+            cum[j] = local[i] + best
+            back[i] = i - win[k]
+        else:                                        # neuer Anfang der Kette
+            cum[j] = local[i]
+    last = int(np.argmax(cum[pad:]))
+    frames = []
+    while last >= 0:
+        frames.append(last)
+        last = int(back[last])
+    frames.reverse()
+
+    times = []
+    for f in frames:                                  # Spitze auf Zehntelbild genau
+        offset = 0.0
+        if 0 < f < n - 1:
+            a, b, c = env[f - 1], env[f], env[f + 1]
+            denom = a - 2 * b + c
+            if denom != 0:
+                offset = float(np.clip(0.5 * (a - c) / denom, -1.0, 1.0))
+        times.append((f + offset) / fps - ONSET_DELAY)
+    return times
+
+
+def extend_beats(beats, duration):
+    """Setzt eine Beat-Liste vor dem ersten und nach dem letzten Beat im mittleren Abstand fort."""
+    if len(beats) < 2:
+        return beats
+    intervals = sorted(b - a for a, b in zip(beats, beats[1:]))
+    median = intervals[len(intervals) // 2]
+    result = list(beats)
+    t = result[0] - median
+    while t >= 0:
+        result.insert(0, t)
+        t -= median
+    t = result[-1] + median
+    while t <= duration:
+        result.append(t)
+        t += median
+    return result
+
+
+def fit_constant(beats):
+    """Bestes konstantes Raster zu einer Beat-Liste: (bpm, offset, größte Abweichung in Sekunden)."""
+    idx = np.arange(len(beats))
+    slope, intercept = np.polyfit(idx, beats, 1)
+    deviation = float(np.max(np.abs(np.asarray(beats) - (intercept + slope * idx))))
+    return 60.0 / float(slope), float(intercept), deviation
+
+
+# ---------- Zwischenspeicher für Wellenformen ----------
+def cache_dir():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    folder = os.path.join(base, "mediathek", "waveforms")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _cache_file(path):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    key = f"{os.path.abspath(path)}|{stat.st_mtime_ns}|{stat.st_size}"
+    return os.path.join(cache_dir(), hashlib.sha1(key.encode("utf-8")).hexdigest() + ".npz")
+
+
+def load_cached_waveform(path):
+    """(Wellenform, Dauer) aus dem Zwischenspeicher oder None."""
+    file = _cache_file(path)
+    if file and os.path.isfile(file):
+        try:
+            with np.load(file) as data:
+                return data["waveform"], float(data["duration"])
+        except (OSError, ValueError, KeyError):
+            return None
+    return None
+
+
+def save_cached_waveform(path, waveform, duration):
+    file = _cache_file(path)
+    if file:
+        try:
+            np.savez_compressed(file, waveform=waveform, duration=duration)
+        except OSError:
+            pass

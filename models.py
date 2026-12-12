@@ -1,0 +1,223 @@
+"""Datenmodell.
+
+Track  = eine Aufnahme, die auf eine Audiodatei verweist (Titel, Artist, Album, Genre, BPM, Tonart …).
+Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label …). Ein Track kann
+         mehrere Exemplare haben, z. B. LP und CD, oder zwei gleiche LPs. Ist ein Exemplar verkauft,
+         verschenkt oder verloren (status), bleibt der Track samt Datei in der Mediathek.
+"""
+import dataclasses
+import os
+from dataclasses import dataclass
+from typing import Optional
+
+from gi.repository import GObject
+
+import beatgrid
+
+# (Schlüssel, Beschriftung)
+FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Cassette")]
+STATUSES = [("owned", "Im Besitz"), ("sold", "Verkauft"), ("other", "Andere")]
+FORMAT_LABELS = dict(FORMATS)
+STATUS_LABELS = dict(STATUSES)
+
+
+HOT_CUE_COUNT = 8
+HOT_CUE_COLORS = ["#e5484d", "#f76b15", "#ffc53d", "#46a758", "#12a594", "#3e63dd", "#8e4ec6", "#d6409f"]
+MEMORY_CUE_COLOR = "#c8c8c8"
+
+GENRE_SEPARATOR = ";"
+
+
+def format_bpm(value):
+    """128.0 -> "128", 127.5 -> "127,5", 0 -> "" (höchstens zwei Nachkommastellen, deutsches Komma)."""
+    if not value:
+        return ""
+    return ("%.2f" % value).rstrip("0").rstrip(".").replace(".", ",")
+
+
+def parse_genres(text):
+    """"Electronic; Ambient" -> ["Electronic", "Ambient"]. Getrennt wird bei Semikolon; leere
+    Einträge und Doppelte (ohne Beachtung der Groß-/Kleinschreibung) entfallen. Der erste
+    Eintrag gilt per Konvention als Hauptgenre."""
+    genres, seen = [], set()
+    for part in (text or "").split(GENRE_SEPARATOR):
+        genre = part.strip()
+        if genre and genre.casefold() not in seen:
+            seen.add(genre.casefold())
+            genres.append(genre)
+    return genres
+
+
+def normalize_genres(text):
+    """Kanonische Schreibweise: "Electronic;Ambient ; electronic" -> "Electronic; Ambient"."""
+    return (GENRE_SEPARATOR + " ").join(parse_genres(text))
+
+
+@dataclass
+class Cue:
+    """Cue-Punkt oder Loop eines Tracks (Zeiten in Sekunden)."""
+    kind: str = "cue"                    # "cue" oder "loop"
+    slot: int = -1                       # 0 bis 7 = Hot Cue A bis H, -1 = Memory-Cue
+    start: float = 0.0
+    end: Optional[float] = None          # Ende, nur bei Loops
+    name: str = ""
+    color: str = ""                      # "#rrggbb"; leer = Standardfarbe
+
+    @classmethod
+    def from_dict(cls, data):
+        known = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def to_dict(self):
+        return dataclasses.asdict(self)
+
+
+@dataclass
+class Copy:
+    format: str = "file"                 # Format = Quelle: vinyl, file, cd, cassette
+    status: str = "owned"                # owned, sold, other (verschenkt, verloren …)
+    date_purchased: str = ""             # JJJJ, JJJJ-MM oder JJJJ-MM-TT
+    price: Optional[float] = None        # Kaufpreis
+    merchant: str = ""                   # Händler
+    media_condition: str = ""            # Zustand des Tonträgers (z. B. Goldmine: NM, VG+)
+    sleeve_condition: str = ""           # Zustand der Hülle
+    sale_value: Optional[float] = None   # Verkaufswert
+    date_gone: str = ""                  # Datum von Verkauf/Verschenken/Verlust
+    label: str = ""                      # Label dieser Pressung
+    catalog_number: str = ""             # Katalognummer
+    date_released: str = ""              # Erscheinungsdatum dieser Ausgabe
+    location: str = ""                   # Standort (Regal, Kiste …)
+    note: str = ""
+
+    @classmethod
+    def from_dict(cls, data):
+        known = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def to_dict(self):
+        return dataclasses.asdict(self)
+
+
+class Track(GObject.Object):
+    # gespeicherte Eigenschaften
+    title = GObject.Property(type=str, default="")
+    artist = GObject.Property(type=str, default="")
+    album = GObject.Property(type=str, default="")
+    genre = GObject.Property(type=str, default="")             # mehrere mit Semikolon getrennt
+    album_artist = GObject.Property(type=str, default="")      # Album-Interpret
+    compilation = GObject.Property(type=bool, default=False)
+    favorite = GObject.Property(type=bool, default=False)
+    number = GObject.Property(type=str, default="")            # Track-Nr., auch z. B. "A2"
+    duration = GObject.Property(type=int, default=0)           # Sekunden
+    path = GObject.Property(type=str, default="")              # Audiodatei
+    date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
+    origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
+    bpm = GObject.Property(type=float, default=0.0)
+    musical_key = GObject.Property(type=str, default="")       # Tonart
+
+    # abgeleitet, nicht gespeichert (für Tabelle und Browser; update_summary() füllt sie)
+    formats = GObject.Property(type=str, default="")           # Formate der Exemplare im Besitz
+    label = GObject.Property(type=str, default="")             # vom ersten Exemplar
+    catalog_number = GObject.Property(type=str, default="")
+    date_purchased = GObject.Property(type=str, default="")
+    date_released = GObject.Property(type=str, default="")
+    position = GObject.Property(type=int, default=0)           # Position in der angezeigten Liste
+
+    def __init__(self, track_id, **props):
+        super().__init__()
+        self.id = track_id
+        self.copies = list(props.pop("copies", []))
+        self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
+        self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops
+        for name, value in props.items():
+            setattr(self, name, value)
+        self.update_summary()
+
+    # ---------- Genres und Cover ----------
+    def genre_list(self):
+        return parse_genres(self.genre)
+
+    def cover_path(self):
+        """cover.png im Ordner der Audiodatei, sonst ""."""
+        if not self.path:
+            return ""
+        candidate = os.path.join(os.path.dirname(self.path), "cover.png")
+        return candidate if os.path.isfile(candidate) else ""
+
+    def acquisition_dates(self):
+        """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (bei File-Exemplaren ohne
+        Kaufdatum das Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks."""
+        dates = []
+        for copy in self.copies:
+            if copy.status == "owned":
+                date = copy.date_purchased or (self.date_added if copy.format == "file" else "")
+                if date and date not in dates:
+                    dates.append(date)
+        if not dates and self.date_added:
+            dates.append(self.date_added)
+        return dates
+
+    # ---------- Exemplare ----------
+    def primary_copy(self):
+        """Das erste Exemplar im Besitz, sonst das erste überhaupt."""
+        for copy in self.copies:
+            if copy.status == "owned":
+                return copy
+        return self.copies[0] if self.copies else None
+
+    def has_owned_copy(self, fmt):
+        return any(c.status == "owned" and c.format == fmt for c in self.copies)
+
+    def has_gone_copy(self):
+        return any(c.status != "owned" for c in self.copies)
+
+    def update_summary(self):
+        """Aktualisiert die abgeleiteten Eigenschaften nach Änderungen an den Exemplaren."""
+        formats = []
+        for copy in self.copies:
+            if copy.status == "owned" and copy.format not in formats:
+                formats.append(copy.format)
+        if formats:
+            self.formats = ", ".join(FORMAT_LABELS.get(f, f) for f in formats)
+        else:
+            self.formats = "(abgegeben)" if self.copies else ""
+
+        primary = self.primary_copy()
+        self.label = primary.label if primary else ""
+        self.catalog_number = primary.catalog_number if primary else ""
+        self.date_purchased = primary.date_purchased if primary else ""
+        self.date_released = primary.date_released if primary else ""
+
+    def apply_changes(self, changes):
+        """Übernimmt Änderungen aus dem Editor.
+
+        Gewöhnliche Schlüssel sind Eigenschaften des Tracks. "grid" und "cues" kommen aus dem
+        Analysefenster (Raster bzw. Cue-Liste ersetzen). "copies" ersetzt die Liste der
+        Exemplare. "primary_copy" (dict) ändert das erste Exemplar (und legt eines an, falls
+        der Track noch keines hat).
+        """
+        changes = dict(changes)
+        copies = changes.pop("copies", None)
+        copy_changes = changes.pop("primary_copy", None)
+        grid_given = "grid" in changes
+        if grid_given:                                 # aus dem Analysefenster
+            self.grid = changes.pop("grid")
+            if self.grid:
+                changes["bpm"] = round(self.grid["bpm"], 2)
+        if "cues" in changes:
+            self.cues = changes.pop("cues")
+        for name, value in changes.items():
+            setattr(self, name, value)
+        if "bpm" in changes and not grid_given and self.grid and not beatgrid.is_dynamic(self.grid):
+            if changes["bpm"] > 0:                     # von Hand geändertes Tempo gilt auch im Raster
+                self.grid["bpm"] = changes["bpm"]
+        if copies is not None:
+            self.copies = copies
+        if copy_changes:
+            copy = self.primary_copy()
+            if copy is None:
+                copy = Copy()
+                self.copies.append(copy)
+            for name, value in copy_changes.items():
+                setattr(copy, name, value)
+        self.update_summary()
