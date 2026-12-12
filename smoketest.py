@@ -13,7 +13,15 @@ from gi.repository import GLib
 
 FLAG = "--smoke-test"
 DELAY_S = 8
-DECODERS = ("mp3", "flac", "wav", "aiff", "aac")
+# je Format: Elemente, von denen mindestens eines vorhanden sein muss (Decoder bzw. Demuxer)
+DECODERS = {
+    "mp3": ("mpg123audiodec", "avdec_mp3", "mfmp3dec"),
+    "flac": ("flacdec", "avdec_flac"),
+    "wav": ("wavparse",),
+    "aiff": ("aiffparse", "avdemux_aiff"),
+    "aac/m4a": ("faad", "fdkaacdec", "avdec_aac", "mfaacdec"),
+    "m4a-Container": ("qtdemux",),
+}
 
 
 def requested(argv):
@@ -64,14 +72,9 @@ class SmokeTest:
         for element in ("playbin", "uridecodebin", "audioconvert", "audioresample", "appsink",
                         "autoaudiosink"):
             self._log(f"Element {element}", Gst.ElementFactory.find(element) is not None)
-        registry = Gst.Registry.get()
-        decoders = [f.get_name() for f in registry.get_feature_list(Gst.ElementFactory)
-                    if "Decoder" in (f.get_metadata("klass") or "") and
-                    "Audio" in (f.get_metadata("klass") or "")]
-        for kind in DECODERS:
-            found = [d for d in decoders if kind in d]
-            self._log(f"Decoder für {kind}: {', '.join(found[:3]) or 'keiner'}",
-                      bool(found) or kind in ("wav", "aiff"))      # wav/aiff brauchen nur Parser
+        for kind, names in DECODERS.items():
+            found = [n for n in names if Gst.ElementFactory.find(n) is not None]
+            self._log(f"{kind}: {', '.join(found) or 'nichts gefunden'}", bool(found))
 
     def _labels(self):
         import labelrender as lr
