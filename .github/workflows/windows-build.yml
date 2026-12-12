@@ -1,0 +1,116 @@
+name: Windows-Build
+
+# Baut Back2Back für Windows (MSYS2 UCRT64 + PyInstaller), startet die EXE zum Selbsttest und lädt
+# das ZIP als Artefakt hoch. Bei einem Tag „v…“ (z. B. v0.1.0-beta.1) entsteht zusätzlich ein
+# (Vorab-)Release mit dem ZIP.
+on:
+  push:
+    branches: [labeldruck]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-python-cairo
+            mingw-w64-ucrt-x86_64-python-numpy
+            mingw-w64-ucrt-x86_64-python-mutagen
+            mingw-w64-ucrt-x86_64-python-pyserial
+            mingw-w64-ucrt-x86_64-pyinstaller
+            mingw-w64-ucrt-x86_64-pyinstaller-hooks-contrib
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+
+      - name: Version bestimmen
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="beta-$(date +%Y%m%d)-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Version: $version"
+
+      - name: Python-Module prüfen
+        run: |
+          python --version
+          python -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Gst', '1.0'); from gi.repository import Gtk, Gst; import cairo, numpy, mutagen, serial; print('Gtk', Gtk.get_major_version(), Gtk.get_minor_version(), 'Gst', Gst.version_string())"
+          python -m py_compile *.py
+
+      - name: PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/windows/back2back.spec
+          printf '%s\n' "$VERSION" > dist/Back2Back/VERSION.txt
+          cp packaging/windows/LIESMICH.txt dist/Back2Back/
+          du -sh dist/Back2Back
+
+      - name: Selbsttest der EXE
+        shell: pwsh
+        run: |
+          $env:GSK_RENDERER = "cairo"
+          $smoke = Join-Path $pwd "smoke"
+          $p = Start-Process -FilePath "dist\Back2Back\Back2Back-Debug.exe" `
+               -ArgumentList "--smoke-test", "`"$smoke`"" -PassThru -NoNewWindow `
+               -RedirectStandardError "smoke-stderr.txt"
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Error "Zeitüberschreitung beim Selbsttest" }
+          Get-Content smoke-stderr.txt -ErrorAction SilentlyContinue | Select-Object -Last 40
+          if (Test-Path "$smoke\smoke-test.txt") { Get-Content "$smoke\smoke-test.txt" }
+          else { Write-Error "Kein Bericht vom Selbsttest" }
+          if ($p.ExitCode -ne 0) { Write-Error "Selbsttest fehlgeschlagen (Exit-Code $($p.ExitCode))" }
+
+      - name: ZIP packen
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\Back2Back -DestinationPath "Back2Back-windows-$env:VERSION.zip"
+          Get-Item "Back2Back-windows-$env:VERSION.zip" | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Back2Back-windows-${{ env.VERSION }}
+          path: Back2Back-windows-${{ env.VERSION }}.zip
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selbsttest-${{ env.VERSION }}
+          path: |
+            smoke/
+            smoke-stderr.txt
+          if-no-files-found: ignore
+
+      - name: Beta-Release anlegen
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Back2Back ${{ env.VERSION }} (Windows)
+          prerelease: true
+          files: Back2Back-windows-${{ env.VERSION }}.zip
+          body: |
+            Beta-Version für Windows 10/11 (64 Bit).
+
+            ZIP entpacken und `Back2Back.exe` starten. Bei Problemen `Back2Back-Debug.exe`
+            starten – das Konsolenfenster zeigt Fehlermeldungen. Details in LIESMICH.txt.

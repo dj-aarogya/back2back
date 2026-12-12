@@ -1,6 +1,7 @@
 import datetime
 import os
 import shutil
+import sys
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -14,6 +15,7 @@ import shortcuts
 import storage
 import syncdialog
 import exportdialog
+import smoketest
 import labelprint
 from deck import Deck
 from deckcontrols import DeckControls
@@ -650,4 +652,8 @@ def on_activate(app):
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)
+if smoketest.requested(sys.argv):                               # Selbsttest des gebauten Programms
+    smoke = smoketest.SmokeTest(sys.argv)
+    smoke.install(app)
+    sys.exit(smoke.finish(app.run([sys.argv[0]])))
 app.run()
