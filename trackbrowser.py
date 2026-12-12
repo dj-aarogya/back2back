@@ -6,7 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
-from coverstrip import CoverStrip, STRIP_WIDTH
+from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
@@ -124,6 +124,19 @@ def search_text(track):
     return " ".join(p for p in parts if p).casefold()
 
 
+# Mindesthöhen: die Filtertabellen zeigen immer ihre Kopfzeile und FILTER_MIN_ROWS Zeilen ("Alle" und
+# zwei Werte), die Track-Tabelle ihre Kopfzeile und TABLE_MIN_ROWS Zeilen
+FILTER_MIN_ROWS = 3
+TABLE_MIN_ROWS = 3
+ROW_PADDING = 16                    # Innenabstand einer Tabellenzeile über der Schrifthöhe (Pixel)
+
+
+def row_height():
+    """Ungefähre Höhe einer Tabellenzeile: Schrifthöhe plus Innenabstand."""
+    _minimum, natural, _b, _b2 = Gtk.Label(label="Ag").measure(Gtk.Orientation.VERTICAL, -1)
+    return natural + ROW_PADDING
+
+
 def _compare(a, b):
     return (a > b) - (a < b)
 
@@ -160,6 +173,7 @@ class BrowserColumn(Gtk.ScrolledWindow):
         view = Gtk.ColumnView(model=self.selection)
         view.append_column(Gtk.ColumnViewColumn(title=title, factory=factory, expand=True))
         self.set_child(view)
+        self.set_min_content_height((FILTER_MIN_ROWS + 1) * row_height())   # + Kopfzeile
 
         self.selection.connect("selection-changed", self._on_sel)
 
@@ -279,7 +293,17 @@ class TrackBrowser(Gtk.Paned):
             "Mediathek bzw. nur in einer Source (Treffer erscheinen in einer Liste über der Tabelle)")
         self._scope_menu.connect("notify::selected", self._on_scope_changed)
         self._hits = Gtk.Label(xalign=1, css_classes=["dim-label"])
+        # Filtertabellen ein-/ausklappen
+        self._filter_label = Gtk.Label(label="Filter")
+        toggle_box = Gtk.Box(spacing=4)
+        self._filter_arrow = Gtk.Image(icon_name="pan-up-symbolic")
+        toggle_box.append(self._filter_arrow)
+        toggle_box.append(self._filter_label)
+        self.filter_toggle = Gtk.ToggleButton(child=toggle_box, active=True,
+                                              tooltip_text="Filtertabellen ein-/ausklappen")
+        self.filter_toggle.connect("toggled", self._on_filter_toggled)
         bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        bar.append(self.filter_toggle)
         bar.append(self.search)
         bar.append(self._scope_menu)
         bar.append(self._hits)
@@ -295,7 +319,9 @@ class TrackBrowser(Gtk.Paned):
         self._setup_column_menu()
         self._setup_foreign_drop()
 
-        scroll = Gtk.ScrolledWindow(child=self.view, vexpand=True)
+        scroll = Gtk.ScrolledWindow(child=self.view, vexpand=True,
+                                    min_content_height=row_height() + TABLE_MIN_ROWS
+                                    * max(row_height(), STRIP_HEIGHT + ROW_PADDING))   # Zeilen mit Cover
         table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.results = SearchResults()
         self.results.connect("track-activated", lambda w, t: self.emit("track-activated", t))
@@ -306,12 +332,45 @@ class TrackBrowser(Gtk.Paned):
         table_box.append(bar)
         table_box.append(self._results_revealer)
         table_box.append(scroll)
+        self._filters = top
         self.set_start_child(top)
         self.set_end_child(table_box)
         self.set_position(200)          # Höhe der Filtertabellen in Pixeln (siehe Einstellungen)
         self.set_resize_start_child(False)   # Filtertabellen behalten ihre Höhe beim Skalieren
         self.set_resize_end_child(True)      # die Track-Tabelle nimmt den Rest
-        self.set_shrink_start_child(False)
+        self.set_shrink_start_child(False)   # Mindesthöhen beider Tabellen gelten (siehe *_MIN_ROWS)
+        self.set_shrink_end_child(False)
+
+    # ---------- Filtertabellen ein-/ausklappen ----------
+    @property
+    def filters_visible(self):
+        return self.filter_toggle.get_active()
+
+    def set_filters_visible(self, visible):
+        self.filter_toggle.set_active(bool(visible))
+        self._on_filter_toggled(self.filter_toggle)
+
+    def _on_filter_toggled(self, button):
+        visible = button.get_active()
+        self._filters.set_visible(visible)
+        self._filter_arrow.set_from_icon_name("pan-up-symbolic" if visible else "pan-down-symbolic")
+        self._update_filter_hint()
+        self.emit("table-changed")                  # zum Sichern der Einstellung
+
+    def _update_filter_hint(self):
+        """Eingeklappt mit aktiver Auswahl: zeigt, dass die Tabelle gefiltert ist."""
+        if not hasattr(self, "filter_toggle"):          # noch im Aufbau
+            return
+        active = [(BROWSER_COLUMNS[i][1], col.selected_value) for i, col in enumerate(self.columns)
+                  if col.selected_value is not None]
+        if self.filter_toggle.get_active() or not active:
+            self._filter_label.set_markup("Filter")
+            self.filter_toggle.set_tooltip_text("Filtertabellen ein-/ausklappen")
+        else:
+            self._filter_label.set_markup(f"<b>Filter ({len(active)})</b>")
+            self.filter_toggle.set_tooltip_text(
+                "Filter aktiv: " + ", ".join(f"{name} = {value or '(Unbekannt)'}" for name, value in active)
+                + "\nKlicken zum Ausklappen")
 
     # ---------- Inhalt ----------
     def show_item(self, item, keep_selection=False):
@@ -491,6 +550,7 @@ class TrackBrowser(Gtk.Paned):
                 tracks = [t for t in tracks
                           if wanted in {v.casefold() for v in values_of(t, attr)}]
         self.track_store.splice(0, self.track_store.get_n_items(), tracks)
+        self._update_filter_hint()
 
     def _on_browser_changed(self, col, index):
         self._refresh(index + 1)

@@ -156,6 +156,7 @@ def on_activate(app):
         settings["collapsed_sources"] = sl.collapsed_sources()
         settings["sidebar_width"] = paned.get_position()
         settings["browser_height"] = browser.get_position()
+        settings["browser_filters"] = browser.filters_visible
         settings["table"] = browser.table_state()
 
     def on_close(_win):
@@ -586,10 +587,12 @@ def on_activate(app):
     paned.set_shrink_start_child(False)
     paned.set_vexpand(True)
     browser.set_position(as_int(settings.get("browser_height"), 200))   # Höhe der Filtertabellen
+    browser.set_filters_visible(settings.get("browser_filters", True))  # ein- oder ausgeklappt
     browser.apply_table_state(settings.get("table"))                    # Spaltenbreiten, Sortierung
 
     def on_table_changed(_w):
         settings["table"] = browser.table_state()                       # gleich sichern, nicht erst beim Schließen
+        settings["browser_filters"] = browser.filters_visible
         schedule_save()
 
     browser.connect("table-changed", on_table_changed)

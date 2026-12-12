@@ -32,6 +32,10 @@ def fmt_time(seconds):
     return f"{s // 60}:{s % 60:02d}"
 
 
+TITLE_CHARS = 28                  # Breite der Titelanzeige in Zeichen, wenn genug Platz ist
+TITLE_MIN_CHARS = 10              # so schmal darf sie bei Platzmangel werden
+SCALE_MIN_WIDTH = 200             # Mindestbreite des Positionsbalkens in Pixeln (samt Rändern)
+
 class PlayerBar(Gtk.Box):
     """Leiste mit Abspielen/Pause, Stopp, Titelanzeige, Positionsregler und Zeit."""
     __gsignals__ = {
@@ -68,13 +72,16 @@ class PlayerBar(Gtk.Box):
         self.stop_button.connect("clicked", lambda b: self.stop())
 
         self.cover = Gtk.Image(pixel_size=44, icon_name="audio-x-generic-symbolic")
-        self.title = Gtk.Label(label="Kein Titel", xalign=0, width_chars=28,
-                               max_width_chars=28, ellipsize=Pango.EllipsizeMode.END)
+        # Titel: bis zu TITLE_CHARS Zeichen breit, bei Platzmangel bis TITLE_MIN_CHARS (dann mit "…");
+        # er gibt vor dem Positionsbalken nach, der nie schmaler als SCALE_MIN_WIDTH wird
+        self.title = Gtk.Label(label="Kein Titel", xalign=0, width_chars=TITLE_MIN_CHARS,
+                               max_width_chars=TITLE_CHARS, ellipsize=Pango.EllipsizeMode.END)
         self.elapsed = Gtk.Label(label="0:00", width_chars=5)
         self.total = Gtk.Label(label="0:00", width_chars=5)
 
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
         self.scale.set_hexpand(True)
+        self.scale.set_size_request(SCALE_MIN_WIDTH, -1)
         self.scale.set_draw_value(False)
         # "change-value" kommt nur bei Eingaben des Nutzers, nicht bei set_value()
         self.scale.connect("change-value", self._on_change_value)
@@ -312,7 +319,9 @@ class PlayerBar(Gtk.Box):
         self._loop = None
         self._loop_exit_from = None
         self.track = track
-        self.title.set_label(f"{track.artist} – {track.title}" if track.artist else track.title)
+        text = f"{track.artist} – {track.title}" if track.artist else track.title
+        self.title.set_label(text)
+        self.title.set_tooltip_text(text or None)       # voller Name, falls gekürzt
         texture = covers.load_texture(track.cover_path())      # cover.png neben der Audiodatei
         if texture is not None:
             self.cover.set_from_paintable(texture)
