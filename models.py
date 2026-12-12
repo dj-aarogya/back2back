@@ -8,6 +8,7 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
 """
 import dataclasses
 import os
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -59,6 +60,40 @@ def format_bpm(value):
     if not value:
         return ""
     return ("%.2f" % value).rstrip("0").rstrip(".").replace(".", ",")
+
+
+# Tonarten: Tonhöhenklasse 0 = C … 11 = B, Schreibweise wie in DJ-Software üblich
+_MAJOR_NAMES = ("C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+_MINOR_NAMES = ("Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm")
+_NOTE_PITCH = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11, "H": 11}
+_KEY_PATTERN = re.compile(
+    r"^([A-H])\s*(#|♯|b|♭|is|es|s)?[\s-]*(m|min|minor|moll|maj|major|dur)?$", re.IGNORECASE)
+
+
+def musical_key_name(text):
+    """Tonart in Notenschreibweise: "8A"/"1m"/"A minor"/"a-moll" -> "Am", "12B"/"E major" -> "E".
+    Camelot (1A–12B), Open Key (1m–12d) und gängige Schreibweisen; Unbekanntes bleibt unverändert."""
+    raw = str(text or "").strip()
+    key = raw.replace(" ", "")
+    match = re.fullmatch(r"(\d{1,2})([ABab]|[mdMD])", key)
+    if match and 1 <= int(match.group(1)) <= 12:
+        number, letter = int(match.group(1)), match.group(2).upper()
+        if letter in "MD":                            # Open Key 1d = C = Camelot 8B
+            number, letter = (number + 6) % 12 + 1, "A" if letter == "M" else "B"
+        pitch = (number * 7 + (4 if letter == "B" else 1)) % 12    # Camelot 8B = C, 8A = Am
+        return (_MINOR_NAMES if letter == "A" else _MAJOR_NAMES)[pitch]
+    match = _KEY_PATTERN.match(raw)
+    if not match:
+        return raw
+    note, accidental, mode = match.groups()
+    pitch = _NOTE_PITCH[note.upper()]
+    accidental = (accidental or "").lower()
+    if accidental in ("#", "♯", "is"):
+        pitch += 1
+    elif accidental in ("b", "♭", "es", "s"):
+        pitch -= 1
+    minor = (mode or "").lower() in ("m", "min", "minor", "moll")
+    return (_MINOR_NAMES if minor else _MAJOR_NAMES)[pitch % 12]
 
 
 def normalize_rating(value):

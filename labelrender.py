@@ -13,7 +13,7 @@ import cairo
 from gi.repository import Pango, PangoCairo
 
 import ptouch
-from models import COLOR_VALUES, color_label, format_rating
+from models import COLOR_VALUES, color_label, format_rating, musical_key_name
 
 HEIGHT = ptouch.PRINT_HEIGHT
 ROWS = 2                                    # Tracks je Label
@@ -53,7 +53,7 @@ def track_fields(track):
         "artist": track.artist or "",
         "title": track.title or "",
         "bpm": format_bpm2(track.bpm),
-        "key": track.musical_key or "",
+        "key": musical_key_name(track.musical_key),
         "color": track.color or "",
         "genre": genres[0] if genres else "",
         "rating": format_rating(track.rating),
