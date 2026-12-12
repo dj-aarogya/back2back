@@ -7,11 +7,11 @@ from gi.repository import Gtk, Gio, GLib
 import externalsync as ex
 import shortcuts
 from deck import LOOP_SIZES
-from models import FORMATS
+from models import COLOR_NAME_MAX, FORMATS, TRACK_COLORS
 from trackeditor import _wrap_dialog
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "sync", "deck", "shortcuts", "advanced")
+TABS = ("general", "sync", "deck", "colors", "shortcuts", "advanced")
 
 
 def _loop_label(beats):
@@ -40,7 +40,7 @@ def _heading(text):
 
 
 class PreferencesWindow(Gtk.Window):
-    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Tastenkürzel, Erweitert.
+    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Farben, Tastenkürzel, Erweitert.
 
     Beim Sichern wird on_apply(values) mit allen Werten (Schlüssel der Einstellungen) aufgerufen.
     Die Kürzel gelten schon beim Ändern und werden bei Abbrechen zurückgesetzt.
@@ -56,8 +56,9 @@ class PreferencesWindow(Gtk.Window):
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
 
-        pages = [self._general_page(settings), self._sync_page(settings), self._deck_page(settings)]
-        labels = ["Allgemein", "Abgleich", "Deck"]
+        pages = [self._general_page(settings), self._sync_page(settings), self._deck_page(settings),
+                 self._colors_page(settings)]
+        labels = ["Allgemein", "Abgleich", "Deck", "Farben"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
@@ -67,7 +68,7 @@ class PreferencesWindow(Gtk.Window):
         notebook = Gtk.Notebook()
         for page, text in zip(pages, labels):
             notebook.append_page(page, Gtk.Label(label=text))
-        wanted = {"general": "Allgemein", "sync": "Abgleich", "deck": "Deck",
+        wanted = {"general": "Allgemein", "sync": "Abgleich", "deck": "Deck", "colors": "Farben",
                   "shortcuts": "Tastenkürzel", "advanced": "Erweitert"}.get(tab, "Allgemein")
         if wanted in labels:
             notebook.set_current_page(labels.index(wanted))
@@ -211,6 +212,29 @@ class PreferencesWindow(Gtk.Window):
         return _page(self._snap, row,
                      _note("Die Tastenkürzel (auch Cue- und Hot-Cue-Tasten) stehen im Reiter „Tastenkürzel“."))
 
+    def _colors_page(self, settings):
+        """Eigene Namen für die Farbmarkierungen; leer = Standardname."""
+        names = settings.get("color_names")
+        names = names if isinstance(names, dict) else {}
+        self._color_entries = {}
+        grid = Gtk.Grid(row_spacing=6, column_spacing=12)
+        for row, (key, label, value) in enumerate(c for c in TRACK_COLORS if c[0]):
+            dot = Gtk.Label(use_markup=True)
+            dot.set_markup(f'<span foreground="{value}" size="large">●</span>')
+            entry = Gtk.Entry(hexpand=True, max_length=COLOR_NAME_MAX, placeholder_text=label,
+                              text=str(names.get(key) or ""), activates_default=True)
+            grid.attach(dot, 0, row, 1, 1)
+            grid.attach(Gtk.Label(label=label, xalign=0), 1, row, 1, 1)
+            grid.attach(entry, 2, row, 1, 1)
+            self._color_entries[key] = entry
+        return _page(
+            _heading("Namen der Farbmarkierungen"),
+            _note("Eigene Namen erscheinen in der Tabelle, im Kontextmenü und im Bearbeiten-Dialog und "
+                  "werden beim Stick-Export in die Farbtabelle geschrieben. Ein leeres Feld steht für den "
+                  "Standardnamen. Rekordbox gibt eigene Namen im XML nicht mit aus; sie lassen sich darum "
+                  "nicht abgleichen."),
+            grid)
+
     def _advanced_page(self, settings):
         self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
                                         top_margin=6, bottom_margin=6, left_margin=6, right_margin=6)
@@ -269,6 +293,8 @@ class PreferencesWindow(Gtk.Window):
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "rekordbox_mp3_ms": self._mp3_ms.get_value(),
+            "color_names": {key: entry.get_text().strip()
+                            for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),
             "deck_loop_beats": LOOP_SIZES[self._loop_sizes.get_selected()],
             "artist_exceptions": [line.strip() for line in text.splitlines() if line.strip()],

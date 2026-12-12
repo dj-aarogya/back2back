@@ -318,7 +318,8 @@ class ExportWindow(Gtk.Window):
             try:
                 report = pe.export(root, export_tracks, nodes, waveform_for=waveform_for,
                                    make_artwork=pe.make_artwork_pixbuf, mp3_ms=mp3_ms,
-                                   copy_audio=copy_audio, progress=progress, cancelled=self._cancel.is_set)
+                                   copy_audio=copy_audio, progress=progress, cancelled=self._cancel.is_set,
+                                   color_names=self.settings.get("color_names"))
                 report["problems"].extend(problems)
                 orphans = pe.find_orphans(root, report["keep"]) if sync else None
             except pe.ExportCancelled:

@@ -10,15 +10,15 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 import covers
 from autolists import normalize_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
-                    STATUS_LABELS, TRACK_COLORS, format_bpm, format_rating, normalize_genres,
+                    STATUS_LABELS, color_choices, format_bpm, format_rating, normalize_genres,
                     parse_genres)
 
 # Art: text, genres, int, float, bool, date, path, choice oder color (dann mit
-# choices = [(Schlüssel, Beschriftung)]; color zeigt vor der Beschriftung einen farbigen Punkt)
+# choices = [(Schlüssel, Beschriftung)] oder einer Funktion, die sie liefert; color zeigt vor der
+# Beschriftung einen farbigen Punkt)
 Field = namedtuple("Field", "name label kind single_only choices", defaults=(False, None))
 
 RATING_CHOICES = [(n, format_rating(n) if n else "Keine") for n in range(RATING_MAX + 1)]
-COLOR_CHOICES = [(key, label) for key, label, _value in TRACK_COLORS]
 
 TRACK_FIELDS = [
     Field("title",        "Titel",           "text",   True),
@@ -33,7 +33,7 @@ TRACK_FIELDS = [
     Field("compilation",  "Compilation",     "bool"),
     Field("favorite",     "Favorit",         "bool"),
     Field("rating",       "Bewertung",       "choice", False, RATING_CHOICES),
-    Field("color",        "Farbe",           "color",  False, COLOR_CHOICES),
+    Field("color",        "Farbe",           "color",  False, color_choices),   # eigene Namen
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -191,7 +191,7 @@ class FieldForm(Gtk.Grid):
             holder = None
 
             if field.kind in ("choice", "color"):
-                choices = list(field.choices)
+                choices = list(field.choices() if callable(field.choices) else field.choices)
                 if mixed:
                     choices.insert(0, (None, "(unverändert)"))      # None = nicht ändern
                     initial = None

@@ -47,7 +47,9 @@ TRACK_COLORS = [
     ("blue",   "Blau",        "#0000ff"),
     ("purple", "Lila",        "#660099"),
 ]
-COLOR_LABELS = {key: label for key, label, _ in TRACK_COLORS}
+COLOR_LABELS = {key: label for key, label, _ in TRACK_COLORS}   # Standardnamen
+COLOR_NAME_MAX = 32                  # längster eigener Farbname
+_color_names = {}                    # eigene Namen aus den Einstellungen ("color_names"), siehe set_color_names
 COLOR_VALUES = {key: value for key, _, value in TRACK_COLORS}
 COLOR_ORDER = {key: index for index, (key, _, _) in enumerate(TRACK_COLORS)}
 
@@ -72,6 +74,27 @@ def normalize_color(value):
     """Schlüssel einer Farbmarkierung (auch "Red", " red ") -> "red"; Unbekanntes wird ""."""
     key = str(value or "").strip().casefold()
     return key if key in COLOR_LABELS else ""
+
+
+def set_color_names(names):
+    """Übernimmt eigene Farbnamen (dict Schlüssel -> Name, z. B. {"yellow": "Warm-up"}). Leere oder
+    unbekannte Einträge entfallen; "Keine Farbe" lässt sich nicht umbenennen."""
+    _color_names.clear()
+    if isinstance(names, dict):
+        for key, name in names.items():
+            name = str(name or "").strip()[:COLOR_NAME_MAX]
+            if key in COLOR_LABELS and key and name:
+                _color_names[key] = name
+
+
+def color_label(key):
+    """Anzeigename einer Farbe: eigener Name, sonst der Standardname ("" bei unbekanntem Schlüssel)."""
+    return _color_names.get(key) or COLOR_LABELS.get(key, "")
+
+
+def color_choices():
+    """[(Schlüssel, Anzeigename)] aller Farben samt "Keine Farbe", in rekordbox-Reihenfolge."""
+    return [(key, color_label(key)) for key, _label, _value in TRACK_COLORS]
 
 
 def format_rating(value):

@@ -18,6 +18,7 @@ from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
 from player import PlayerBar
+import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_inside
@@ -55,6 +56,7 @@ def as_float(value, default):
 def on_activate(app):
     install_css()
     settings = storage.load_settings(DATA_FILE)     # Fenster, Spalten, Lautstärke, Importordner …
+    models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -366,6 +368,8 @@ def on_activate(app):
         def apply(values):
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"))
             settings.update(values)
+            models.set_color_names(settings.get("color_names"))
+            browser.refresh_color_names()
             if before != (settings.get("deck_snap"), settings.get("deck_loop_beats")):
                 apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
                 deck.notify()

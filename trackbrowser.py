@@ -10,7 +10,7 @@ from coverstrip import CoverStrip, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
-                    Track, format_bpm, format_rating)
+                    Track, color_label, format_bpm, format_rating)
 from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
@@ -677,7 +677,7 @@ class TrackBrowser(Gtk.Paned):
         else:
             label.set_label(fmt(value))
         if attr == "color":
-            label.set_tooltip_text(COLOR_LABELS.get(value) if value else None)
+            label.set_tooltip_text(color_label(value) if value else None)
 
     def _selected_tracks(self):
         bits = self.selection.get_selection()
@@ -908,9 +908,10 @@ class TrackBrowser(Gtk.Paned):
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
         self._popovers = {True: make_popover(self.view, self._build_menu(True)),
                           False: make_popover(self.view, self._build_menu(False))}
+        self._color_names = []          # (Schlüssel, Label im Menü) für refresh_color_names
         for popover in self._popovers.values():
-            for key, label, value in TRACK_COLORS:
-                popover.add_child(self._color_entry(popover, key, label, value), _color_id(key))
+            for key, _label, value in TRACK_COLORS:
+                popover.add_child(self._color_entry(popover, key, value), _color_id(key))
 
     @staticmethod
     def _build_menu(in_playlist):
@@ -956,14 +957,25 @@ class TrackBrowser(Gtk.Paned):
             self.show_item(self.context, keep_selection=True)
         self.emit("tracks-edited", tracks)
 
-    def _color_entry(self, popover, key, label, value):
+    def refresh_color_names(self):
+        """Nach Änderung der eigenen Farbnamen: Menüeinträge und Tooltips der Tabelle erneuern."""
+        for key, name in self._color_names:
+            name.set_label(color_label(key))
+        for i in range(self.track_store.get_n_items()):
+            track = self.track_store.get_item(i)
+            if track.color:
+                track.notify("color")           # gebundene Zellen zeichnen sich neu (Tooltip)
+
+    def _color_entry(self, popover, key, value):
         """Menüeintrag „● Farbname“ mit farbigem Punkt (GTK-4-Menüs zeigen weder Symbole noch
         farbigen Text, darum ein eigenes Widget). Ein Klick setzt die Farbe und schließt das Menü."""
         dot = Gtk.Label(use_markup=True)
         dot.set_markup(f'<span foreground="{value}">●</span>' if value else "○")
         box = Gtk.Box(spacing=8)
+        name = Gtk.Label(label=color_label(key), xalign=0, hexpand=True)
+        self._color_names.append((key, name))
         box.append(dot)
-        box.append(Gtk.Label(label=label, xalign=0, hexpand=True))
+        box.append(name)
         button = Gtk.Button(child=box, has_frame=False)
         button.add_css_class("color-menu-entry")
 

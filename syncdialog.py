@@ -13,7 +13,7 @@ from gi.repository import Gtk, Gio, GLib
 
 import externalsync as ex
 import importer
-from models import COLOR_LABELS, Copy, Cue, format_rating
+from models import Copy, Cue, color_label, format_rating
 
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
@@ -281,7 +281,7 @@ def _shown(kind, value):
     if kind == "rating":
         return format_rating(value) or "keine"
     if kind == "color":
-        return COLOR_LABELS.get(value or "", value) if value else "keine"
+        return (color_label(value) or value) if value else "keine"
     return value or ""
 
 
