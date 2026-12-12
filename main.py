@@ -14,6 +14,7 @@ import shortcuts
 import storage
 import syncdialog
 import exportdialog
+import labelprint
 from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
@@ -509,6 +510,11 @@ def on_activate(app):
         deck_toggle.set_active(True)
 
     browser.connect("analyze-requested", on_analyze_requested)
+
+    def on_labels_requested(_w, tracks):
+        labelprint.LabelPrintWindow(win, tracks, settings, schedule_save).present()
+
+    browser.connect("labels-requested", on_labels_requested)
 
     def on_deck_toggled(button):
         if deck_error is not None and button.get_active():

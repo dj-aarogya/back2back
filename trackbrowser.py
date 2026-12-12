@@ -230,6 +230,8 @@ class TrackBrowser(Gtk.Paned):
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Nutzer will Labels für die Tracks drucken (P-touch)
+        "labels-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Tracks wurden hier geändert (z. B. Favorit), zum Speichern
         "tracks-edited":    (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Sortierung, Spaltenbreite oder -sichtbarkeit wurden geändert (zum Speichern)
@@ -914,6 +916,10 @@ class TrackBrowser(Gtk.Paned):
         if tracks:
             self.emit("artists-requested", tracks)
 
+    def _request_labels(self, tracks):
+        if tracks:
+            self.emit("labels-requested", tracks)
+
     def _request_edit(self, tracks):
         if tracks:
             self.emit("edit-requested", tracks)
@@ -946,6 +952,7 @@ class TrackBrowser(Gtk.Paned):
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
             ("artists", lambda a, p: self._request_artists(self._selected_tracks())),
+            ("labels", lambda a, p: self._request_labels(self._selected_tracks())),
             ("remove", lambda a, p: self._remove_from_playlist(self._selected_tracks())),
             ("delete", lambda a, p: self._request_delete(self._selected_tracks())),
             ("unsort", lambda a, p: self._reset_sort()),
@@ -996,6 +1003,9 @@ class TrackBrowser(Gtk.Paned):
         edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Datei neu einsortieren", "tracks.organize")
         menu.append_section(None, edit)
+        output = Gio.Menu()
+        output.append("Labels drucken …", "tracks.labels")
+        menu.append_section(None, output)
         remove = Gio.Menu()
         if in_playlist:
             remove.append("Aus Playlist entfernen", "tracks.remove")

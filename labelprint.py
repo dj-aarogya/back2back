@@ -1,0 +1,323 @@
+"""Fenster „Labels drucken“ für den Brother P-touch Cube PT-P300BT.
+
+Je Label zwei Tracks (in Tabellenreihenfolge). Vorschau, Anschluss (COM-Port oder
+Bluetooth-Adresse), Optionen; gedruckt wird in einem Hintergrund-Thread (siehe ptouch.py),
+das Zeichnen steckt in labelrender.py.
+"""
+import threading
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk
+
+import labelrender as lr
+import ptouch
+
+PREVIEW_SCALE = 1.0             # Vorschau: Druckpunkte -> Bildschirmpixel
+PNG_GAP = 20                    # Abstand der Labels in der gespeicherten PNG
+
+
+def _label(text="", **props):
+    return Gtk.Label(label=text, xalign=0, wrap=True, **props)
+
+
+def _cm(dots):
+    return f"{ptouch.dots_to_mm(dots) / 10:.1f}".replace(".", ",") + " cm"
+
+
+def _texture(surface):
+    surface.flush()
+    data = GLib.Bytes.new(bytes(surface.get_data()))
+    return Gdk.MemoryTexture.new(surface.get_width(), surface.get_height(),
+                                 Gdk.MemoryFormat.B8G8R8X8, data, surface.get_stride())
+
+
+class LabelPrintWindow(Gtk.Window):
+    def __init__(self, parent, tracks, settings, schedule_save):
+        super().__init__(title="Labels drucken (P-touch Cube PT-P300BT)", transient_for=parent, modal=True)
+        self.set_default_size(1000, 560)
+        self.tracks, self.settings, self.schedule_save = list(tracks), settings, schedule_save
+        self._cancel = threading.Event()
+        self._running = False
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                      margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
+        self.set_child(box)
+        self._summary = _label()
+        box.append(self._summary)
+
+        self._previews = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                                 margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
+        scroller = Gtk.ScrolledWindow(child=self._previews, vexpand=True, has_frame=True,
+                                      min_content_height=200)
+        box.append(scroller)
+
+        # ---- Optionen ----
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        box.append(grid)
+        grid.attach(Gtk.Label(label="Anschluss", xalign=0), 0, 0, 1, 1)
+        self._port = Gtk.Entry(text=settings.get("label_port", ""), hexpand=True,
+                               placeholder_text="z. B. COM5 oder Bluetooth-Adresse AA:BB:CC:DD:EE:FF")
+        self._port.set_tooltip_text(
+            "Windows: Drucker unter Einstellungen › Bluetooth koppeln. Den COM-Port findest du unter "
+            "„Weitere Bluetooth-Einstellungen“ › COM-Anschlüsse (Richtung „Ausgehend“).")
+        grid.attach(self._port, 1, 0, 3, 1)
+        ports = Gtk.MenuButton(label="Gefundene …", tooltip_text="Vorhandene serielle Anschlüsse")
+        self._ports_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                                  margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        popover = Gtk.Popover(child=self._ports_box)
+        popover.connect("show", self._fill_ports)
+        ports.set_popover(popover)
+        grid.attach(ports, 4, 0, 1, 1)
+
+        self._uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Labels",
+                                        active=settings.get("label_uniform", True))
+        self._strip = Gtk.CheckButton(
+            label="Labels hintereinander auf einen Streifen drucken (mit Schnittmarken, spart Band)",
+            active=settings.get("label_strip", True))
+        self._strip.set_tooltip_text("Vor jedem Druck läuft etwa 2,5 cm Band ungenutzt durch. "
+                                     "Ein Streifen ist höchstens 49,9 cm lang.")
+        grid.attach(self._uniform, 0, 1, 5, 1)
+        grid.attach(self._strip, 0, 2, 5, 1)
+
+        self._max = {}
+        for col, (key, title) in enumerate((("artist", "Interpret max."), ("title", "Titel max."))):
+            spin = Gtk.SpinButton.new_with_range(15, 150, 5)
+            spin.set_value(settings.get(f"label_max_{key}", lr.DEFAULT_MAX_MM[key]))
+            spin.connect("value-changed", lambda *_a: self._refresh())
+            self._max[key] = spin
+            grid.attach(Gtk.Label(label=title, xalign=0), col * 2, 3, 1, 1)
+            row = Gtk.Box(spacing=4)
+            row.append(spin)
+            row.append(Gtk.Label(label="mm"))
+            grid.attach(row, col * 2 + 1, 3, 1, 1)
+        self._uniform.connect("toggled", lambda *_a: self._refresh())
+        self._strip.connect("toggled", lambda *_a: self._refresh())
+
+        self._status = _label(selectable=True)
+        box.append(self._status)
+        self._progress = Gtk.ProgressBar(visible=False)
+        box.append(self._progress)
+
+        buttons = Gtk.Box(spacing=8)
+        check = Gtk.Button(label="Drucker prüfen")
+        check.connect("clicked", self._on_check)
+        png = Gtk.Button(label="Als PNG speichern …")
+        png.connect("clicked", self._on_save_png)
+        spacer = Gtk.Box(hexpand=True)
+        self._close = Gtk.Button(label="Schließen")
+        self._close.connect("clicked", self._on_close_clicked)
+        self._print = Gtk.Button(label="Drucken")
+        self._print.add_css_class("suggested-action")
+        self._print.connect("clicked", self._on_print)
+        for widget in (check, png, spacer, self._close, self._print):
+            buttons.append(widget)
+        box.append(buttons)
+        self._actions = (check, png, self._print)
+
+        self.connect("close-request", self._on_close_request)
+        self._refresh()
+
+    # ---------- Labels ----------
+    def _renderer(self):
+        return lr.LabelRenderer({k: s.get_value() for k, s in self._max.items()})
+
+    def _render_all(self, color):
+        renderer = self._renderer()
+        groups = lr.pairs(self.tracks)
+        shared = renderer.column_widths(self.tracks) if self._uniform.get_active() else None
+        return [renderer.render(group, shared, color) for group in groups]
+
+    def _refresh(self):
+        child = self._previews.get_first_child()
+        while child is not None:
+            self._previews.remove(child)
+            child = self._previews.get_first_child()
+        surfaces = self._render_all(color=True)
+        longest = 0
+        for index, surface in enumerate(surfaces, 1):
+            length = ptouch.dots_to_mm(surface.get_width())
+            longest = max(longest, length)
+            picture = Gtk.Picture(paintable=_texture(surface), can_shrink=False,
+                                  content_fit=Gtk.ContentFit.FILL, halign=Gtk.Align.START)
+            picture.set_size_request(int(surface.get_width() * PREVIEW_SCALE),
+                                     int(surface.get_height() * PREVIEW_SCALE))
+            frame = Gtk.Frame(child=picture, halign=Gtk.Align.START)
+            caption = _label(f"Label {index}: {_cm(surface.get_width())}")
+            caption.add_css_class("dim-label")
+            self._previews.append(caption)
+            self._previews.append(frame)
+        count = len(surfaces)
+        text = (f"{len(self.tracks)} Track{'s' if len(self.tracks) != 1 else ''} auf "
+                f"{count} Label{'s' if count != 1 else ''} (12-mm-Band, zwei Tracks je Label). "
+                "Gedruckt wird schwarzweiß, der Farbpunkt erscheint schwarz.")
+        if longest > ptouch.MAX_LENGTH_MM:
+            text += "\nAchtung: Ein Label ist länger als 49,9 cm – " \
+                    "bitte die Höchstbreiten verkleinern."
+        self._summary.set_label(text)
+        self._print.set_sensitive(bool(count) and longest <= ptouch.MAX_LENGTH_MM and not self._running)
+
+    def _jobs(self):
+        """[(Rasterzeilen, Beschreibung)] der Druckaufträge."""
+        lines = [lr.label_lines(s) for s in self._render_all(color=False)]
+        if not self._strip.get_active():
+            return [(l, f"Label {i}") for i, l in enumerate(lines, 1)]
+        jobs, first = [], 1
+        for strip, count in lr.strips(lines):
+            last = first + count - 1
+            jobs.append((strip, f"Label {first}" if count == 1 else f"Labels {first}–{last}"))
+            first = last + 1
+        return jobs
+
+    def _save_settings(self):
+        self.settings["label_port"] = self._port.get_text().strip()
+        self.settings["label_uniform"] = self._uniform.get_active()
+        self.settings["label_strip"] = self._strip.get_active()
+        for key, spin in self._max.items():
+            self.settings[f"label_max_{key}"] = spin.get_value()
+        self.schedule_save()
+
+    # ---------- Anschlüsse ----------
+    def _fill_ports(self, _popover):
+        child = self._ports_box.get_first_child()
+        while child is not None:
+            self._ports_box.remove(child)
+            child = self._ports_box.get_first_child()
+        found = ptouch.list_ports()
+        if not found:
+            self._ports_box.append(_label("Keine seriellen Anschlüsse gefunden.\n"
+                                          "Ist der Drucker gekoppelt?"))
+        for name in found:
+            button = Gtk.Button(label=name, has_frame=False)
+            button.connect("clicked", self._pick_port, name)
+            self._ports_box.append(button)
+
+    def _pick_port(self, button, name):
+        self._port.set_text(name)
+        button.get_ancestor(Gtk.Popover).popdown()
+
+    # ---------- Drucken ----------
+    def _set_busy(self, busy):
+        self._running = busy
+        for widget in self._actions:
+            widget.set_sensitive(not busy)
+        self._close.set_label("Abbrechen" if busy else "Schließen")
+        self._progress.set_visible(busy)
+        if not busy:
+            self._refresh()
+
+    def _run(self, work):
+        """work(printer, report) läuft im Thread; report(text, fraction) zeigt den Fortschritt."""
+        port = self._port.get_text().strip()
+        if not port:
+            self._status.set_label("Bitte den Anschluss des Druckers angeben.")
+            return
+        self._save_settings()
+        self._cancel.clear()
+        self._set_busy(True)
+
+        def report(text, fraction=None):
+            GLib.idle_add(self._show_progress, text, fraction)
+
+        def worker():
+            error = None
+            try:
+                report(f"Verbinde mit {port} …")
+                with ptouch.Printer(port) as printer:
+                    result = work(printer, report)
+            except ptouch.PrinterError as err:
+                error, result = str(err), None
+            except OSError as err:
+                error, result = f"Verbindungsfehler: {err}", None
+            GLib.idle_add(self._finished, result, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_progress(self, text, fraction):
+        self._status.set_label(text)
+        if fraction is None:
+            self._progress.pulse()
+        else:
+            self._progress.set_fraction(fraction)
+        return GLib.SOURCE_REMOVE
+
+    def _finished(self, result, error):
+        self._set_busy(False)
+        self._status.set_label(error or result or "")
+        return GLib.SOURCE_REMOVE
+
+    def _on_check(self, _button):
+        def work(printer, report):
+            report("Frage Status ab …")
+            status = printer.status()
+            return ("Drucker bereit: " if status.ready() else "Drucker meldet: ") + status.describe()
+        self._run(work)
+
+    def _on_print(self, _button):
+        try:
+            jobs = self._jobs()
+        except ptouch.PrinterError as err:
+            self._status.set_label(str(err))
+            return
+
+        def work(printer, report):
+            for index, (lines, name) in enumerate(jobs):
+                if self._cancel.is_set():
+                    return "Abgebrochen."
+                report(f"Drucke {name} ({index + 1}/{len(jobs)}, "
+                       f"{_cm(len(lines))}) …", index / len(jobs))
+                printer.print_label(lines, cancelled=self._cancel.is_set)
+            return f"Fertig: {len(jobs)} Druck{'e' if len(jobs) != 1 else ''} gesendet. " \
+                   "Band mit dem Hebel abschneiden" + \
+                   (", Labels an den Schnittmarken trennen." if self._strip.get_active() else ".")
+        self._run(work)
+
+    # ---------- PNG ----------
+    def _on_save_png(self, _button):
+        dialog = Gtk.FileDialog(title="Labels als PNG speichern", initial_name="labels.png")
+
+        def done(dlg, result):
+            try:
+                file = dlg.save_finish(result)
+            except GLib.Error:
+                return
+            try:
+                self._write_png(file.get_path())
+                self._status.set_label(f"Gespeichert: {file.get_path()}")
+            except Exception as err:            # cairo.Error, OSError
+                self._status.set_label(f"Speichern fehlgeschlagen: {err}")
+        dialog.save(self, None, done)
+
+    def _write_png(self, path):
+        """Alle Labels untereinander, schwarzweiß wie gedruckt."""
+        import cairo
+        surfaces = self._render_all(color=False)
+        width = max(s.get_width() for s in surfaces)
+        height = sum(s.get_height() for s in surfaces) + PNG_GAP * (len(surfaces) + 1)
+        sheet = cairo.ImageSurface(cairo.FORMAT_RGB24, width + 2 * PNG_GAP, height)
+        cr = cairo.Context(sheet)
+        cr.set_source_rgb(0.85, 0.85, 0.85)
+        cr.paint()
+        y = PNG_GAP
+        for surface in surfaces:
+            cr.set_source_surface(surface, PNG_GAP, y)
+            cr.paint()
+            y += surface.get_height() + PNG_GAP
+        sheet.write_to_png(path)
+
+    # ---------- Schließen ----------
+    def _on_close_clicked(self, _button):
+        if self._running:
+            self._cancel.set()
+            self._status.set_label("Breche nach dem laufenden Label ab …")
+        else:
+            self._save_settings()
+            self.destroy()
+
+    def _on_close_request(self, _window):
+        if self._running:
+            self._cancel.set()
+            return True                 # erst schließen, wenn der Thread fertig ist
+        self._save_settings()
+        return False
