@@ -1,0 +1,312 @@
+"""Abgleich mit iTunes oder Rekordbox: Datei wählen, lesen, zuordnen, Vorschau, anwenden.
+
+Die Rechenarbeit steckt in externalsync.py. Hier sind nur die Fenster:
+    SyncWindow   Vorschau mit Optionen; die Zahlen aktualisieren sich bei jeder Änderung
+    start()      Ablauf: Dateidialog -> Lesen (im Hintergrund) -> Zuordnen -> Vorschau
+"""
+import datetime
+import threading
+
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, Gio, GLib
+
+import externalsync as ex
+import importer
+from models import Copy, Cue
+
+TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
+DETAIL_LIMIT = 150
+
+
+def _label(text="", **props):
+    return Gtk.Label(label=text, xalign=0, wrap=True, **props)
+
+
+class SyncWindow(Gtk.Window):
+    """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
+
+    def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None):
+        super().__init__(title=f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
+        self.set_default_size(640, -1)
+        self.kind, self.records, self.result = kind, records, result
+        self.library, self.itunes, self._on_apply = library, itunes, on_apply
+        self._settings = settings if settings is not None else {}
+        self._changes, self._nodes = [], []
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                      margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
+        self._summary = _label()
+        box.append(self._summary)
+
+        self._options = {}
+        self._mode_boxes, self._mode_labels = {}, {}
+        if kind == "itunes":
+            box.append(_label("Was bei Abweichungen zwischen iTunes und der Mediathek geschehen soll "
+                              "(„Ersetzen“ löscht auch Werte, die in iTunes leer sind; Titel, Kaufdatum "
+                              "und Händler werden nie geleert; bei den Exemplaren entspricht „Ersetzen“ "
+                              "„Leere füllen“, es wird nie ein Exemplar gelöscht). Kaufdatum und Händler kommen aus den "
+                              "datePurchased-Playlists, bei mehreren gilt das früheste."))
+            grid = Gtk.Grid(column_spacing=12, row_spacing=4)
+            saved_modes = self._settings.get("sync_itunes_modes")
+            saved_modes = saved_modes if isinstance(saved_modes, dict) else {}
+            for row, (name, text, _t) in enumerate(ex.TAG_FIELDS):
+                label = Gtk.Label(label=text, xalign=0, hexpand=True)
+                choice = Gtk.DropDown.new_from_strings(["Ignorieren", "Leere füllen", "Ersetzen"])
+                mode = saved_modes.get(name, "fill")
+                choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
+                choice.connect("notify::selected", lambda *_a: self._refresh())
+                grid.attach(label, 0, row, 1, 1)
+                grid.attach(choice, 1, row, 1, 1)
+                self._mode_boxes[name], self._mode_labels[name] = choice, label
+            box.append(grid)
+            self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
+                             bool(self._settings.get("sync_itunes_added", True)))
+            self._add_option(box, "playlists", "Übrige Playlists als Ordner „iTunes-Import“ anlegen "
+                             "(ohne datePurchased und eingebaute Listen)",
+                             bool(self._settings.get("sync_itunes_playlists", True)))
+        else:
+            self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
+            self._add_option(box, "key", "Tonart (Rekordbox gewinnt)", self._rb_default("key", True))
+            self._add_option(box, "grid", "Beatgrid", self._rb_default("grid", True))
+            self._add_option(box, "cues", "Hot Cues, Memory-Cues und Loops", self._rb_default("cues", True))
+            self._add_option(box, "replace", "Vorhandene Raster und Cues ersetzen "
+                             "(sonst nur bei Tracks, die noch keine haben)", self._rb_default("replace", False))
+            shift_row = Gtk.Box(spacing=8)
+            shift_row.append(_label("Zeitkorrektur für MP3-Dateien (ms; negativ = früher), "
+                                    "gleicht den Decoder-Versatz von Rekordbox aus:"))
+            self._shift = Gtk.SpinButton.new_with_range(-500, 500, 1)
+            self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", -50)))
+            self._shift.connect("value-changed", lambda _s: self._refresh())
+            shift_row.append(self._shift)
+            box.append(shift_row)
+
+        self._effects = _label()
+        box.append(self._effects)
+
+        self._details = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
+                                     wrap_mode=Gtk.WrapMode.NONE)
+        scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
+                                    max_content_height=260, propagate_natural_height=True)
+        expander = Gtk.Expander(label="Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
+        box.append(expander)
+
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Abbrechen")
+        cancel.connect("clicked", lambda _b: self.close())
+        self._apply_button = Gtk.Button(label="Anwenden")
+        self._apply_button.add_css_class("suggested-action")
+        self._apply_button.connect("clicked", self._apply)
+        buttons.append(cancel)
+        buttons.append(self._apply_button)
+        box.append(buttons)
+        self.set_child(box)
+        self.set_default_widget(self._apply_button)
+        self._fill_details()
+        self._refresh()
+
+    def _rb_default(self, name, default):
+        saved = self._settings.get("sync_rekordbox")
+        return bool(saved.get(name, default)) if isinstance(saved, dict) else default
+
+    def _add_option(self, box, name, text, active):
+        check = Gtk.CheckButton(label=text, active=active)
+        check.connect("toggled", lambda _c: self._refresh())
+        self._options[name] = check
+        box.append(check)
+
+    def options(self):
+        return {name: check.get_active() for name, check in self._options.items()}
+
+    # ---------- Anzeige ----------
+    def _fill_details(self):
+        lines = []
+        if self.result.ambiguous:
+            lines.append(f"Unklar zugeordnet ({len(self.result.ambiguous)}), werden nicht verändert:")
+            for rec, tracks in self.result.ambiguous[:DETAIL_LIMIT]:
+                lines.append(f"  {rec.artist} - {rec.title}  ({rec.path})")
+                for t in tracks[:4]:
+                    lines.append(f"      ? {t.artist} - {t.title}  ({t.path})")
+            lines.append("")
+        matched_ids = {t.id for t, _s, _h in self.result.matched.values()}
+        ambiguous_ids = {t.id for _r, tracks in self.result.ambiguous for t in tracks}
+        missing = [t for t in self.library.values()
+                   if t.id not in matched_ids and t.id not in ambiguous_ids]
+        self._missing = len(missing)
+        if missing:
+            lines.append(f"Tracks der Mediathek ohne Treffer in {TITLES[self.kind]} ({len(missing)}):")
+            for t in missing[:DETAIL_LIMIT]:
+                lines.append(f"  {t.artist} - {t.title}  ({t.origin or t.path})")
+            if len(missing) > DETAIL_LIMIT:
+                lines.append(f"  … und {len(missing) - DETAIL_LIMIT} weitere")
+            lines.append("")
+        if self.itunes is not None and self.itunes.purchase_problems:
+            lines.append("datePurchased-Playlists mit unlesbarem Namen (übersprungen):")
+            lines.extend("  " + name for name in self.itunes.purchase_problems[:DETAIL_LIMIT])
+        self._static_lines = lines
+        self._change_lines = []
+
+    def _show_details(self):
+        lines = self._change_lines + ([""] if self._change_lines else []) + self._static_lines
+        self._details.get_buffer().set_text("\n".join(lines) or "Nichts Auffälliges.")
+
+    def _refresh(self):
+        opts = self.options()
+        total = len(self.records)
+        r = self.result
+        by_track = ex.by_track(self.records, r)
+        self._summary.set_text(
+            f"{total} Einträge in {TITLES[self.kind]} gelesen.\n"
+            f"Zugeordnet: {len(by_track)} Tracks der Mediathek (von {len(self.library)}) · "
+            f"unklar: {len(r.ambiguous)} · nicht in der Mediathek: {len(r.unmatched)} · "
+            f"Mediathek-Tracks ohne Treffer: {self._missing}")
+
+        if self.kind == "itunes":
+            self._changes, notes = ex.plan_itunes(
+                self.records, r, {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
+                added=opts["added"], format_of=importer.format_from_tag,
+                new_copy=lambda fmt, label, catalog, released: Copy(
+                    format=fmt, label=label, catalog_number=catalog, date_released=released))
+            self._nodes = []
+            if opts["playlists"]:
+                mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
+                self._nodes = ex.playlist_nodes(self.itunes, mapping)
+            counts = ex.count_kinds(self._changes)
+            for name, text, _t in ex.TAG_FIELDS:
+                self._mode_labels[name].set_text(
+                    f"{text}: {notes['diffs'][name]} abweichend, {counts.get(name, 0)} werden geändert")
+            lines = [f"Hinzufügedatum: {counts.get('added', 0)} · Kennungen: {counts.get('id', 0)}",
+                     f"Ohne datePurchased-Playlist: {notes['no_purchase']} · "
+                     f"ohne File-Exemplar (Kaufdatum nicht setzbar): {notes['no_file_copy']}"]
+            if opts["playlists"]:
+                folders, lists = count_nodes(self._nodes)
+                lines.append(f"Neue Playlists: {lists} in {folders} Ordnern")
+            self._change_lines = change_lines(self._changes)
+            if notes["extras"]:
+                self._change_lines += ["", "Exemplare, die iTunes nicht (mehr) nennt (bleiben bestehen):"]
+                self._change_lines += ["  " + line for line in notes["extras"][:25]]
+        else:
+            self._changes, notes = ex.plan_rekordbox(
+                self.records, r, lambda d: Cue.from_dict(d), bpm=opts["bpm"], key=opts["key"],
+                grid=opts["grid"], cues=opts["cues"], replace=opts["replace"],
+                shift=self._shift_for)
+            counts = ex.count_kinds(self._changes)
+            lines = ["Änderungen an Tracks: " + " · ".join([
+                f"BPM: {counts.get('bpm', 0)}", f"Tonart: {counts.get('key', 0)}",
+                f"Raster: {counts.get('grid', 0)}", f"Cues: {counts.get('cues', 0)}",
+                f"Kennungen: {counts.get('id', 0)}"])]
+            extra = []
+            if notes["duplicates"]:
+                extra.append(f"{notes['duplicates']} Tracks mit mehreren Rekordbox-Einträgen "
+                             f"(der mit dem besten Pfad, Raster und den meisten Cues gilt)")
+            if notes["kept_grid"] or notes["kept_cues"]:
+                extra.append(f"vorhandene Raster/Cues bleiben: {notes['kept_grid']}/{notes['kept_cues']}")
+            if notes["skipped_marks"]:
+                extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
+                             f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
+            lines.extend(extra)
+        self._effects.set_text("\n".join(lines))
+        self._show_details()
+        self._apply_button.set_sensitive(bool(self._changes or self._nodes))
+
+    # ---------- Anwenden ----------
+    def _shift_for(self, track):
+        """Sekunden, um die Raster und Cues dieses Tracks verschoben werden (nur MP3)."""
+        if track.path.lower().endswith(".mp3"):
+            return self._shift.get_value() / 1000.0
+        return 0.0
+
+    def _apply(self, _button):
+        if self.kind == "rekordbox":
+            self._settings["rekordbox_mp3_ms"] = self._shift.get_value()
+        self._on_apply(self._changes, self._nodes, self.options())
+        self.close()
+
+
+def change_lines(changes):
+    """Die ersten Änderungen je Feld als Text: Titel (Artist): alt -> neu."""
+    lines, shown = [], {}
+    for c in changes:
+        if c.kind in ("id",) or c.old is None and c.new is None:
+            continue
+        if shown.get(c.kind, 0) >= 25:
+            continue
+        shown[c.kind] = shown.get(c.kind, 0) + 1
+        label = ex.FIELD_LABELS.get(c.kind, "Hinzufügedatum" if c.kind == "added" else c.kind)
+        lines.append(f"{label}: „{c.old or ''}“ -> „{c.new or ''}“   [{c.track.artist} - {c.track.title}]")
+    return ["Geplante Änderungen (je Feld die ersten 25):"] + lines if lines else []
+
+
+def count_nodes(nodes):
+    folders = lists = 0
+    for node in nodes:
+        if node["type"] == "folder":
+            folders += 1
+            f, p = count_nodes(node["children"])
+            folders += f
+            lists += p
+        else:
+            lists += 1
+    return folders, lists
+
+
+def start(win, kind, library, show_info, on_apply, settings=None):
+    """Fragt nach der XML-Datei, liest und ordnet zu und zeigt die Vorschau.
+
+    on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen."""
+    dialog = Gtk.FileDialog(title=f"{TITLES[kind]}-Datei wählen")
+    xml = Gtk.FileFilter(name="XML-Dateien")
+    xml.add_suffix("xml")
+    filters = Gio.ListStore(item_type=Gtk.FileFilter)
+    filters.append(xml)
+    dialog.set_filters(filters)
+    dialog.set_default_filter(xml)
+
+    def chosen(dlg, result):
+        try:
+            path = dlg.open_finish(result).get_path()
+        except GLib.Error:
+            return
+        if path:
+            read(path)
+
+    def read(path):
+        wait = Gtk.Window(title="Bitte warten", transient_for=win, modal=True, deletable=False)
+        spinner = Gtk.Spinner(spinning=True, margin_top=20, margin_bottom=8)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                          margin_start=30, margin_end=30, margin_bottom=20)
+        content.append(spinner)
+        content.append(Gtk.Label(label=f"Lese {TITLES[kind]}-Datei …"))
+        wait.set_child(content)
+        wait.present()
+        box = {}
+
+        def work():
+            try:
+                if kind == "itunes":
+                    box["data"] = ex.read_itunes(path)
+                else:
+                    box["records"] = ex.read_rekordbox(path)
+            except Exception as err:                    # defekte Datei, falsches Format …
+                box["error"] = err
+            GLib.idle_add(finished)
+
+        def finished():
+            wait.close()
+            if "error" in box:
+                show_info("Datei nicht lesbar", f"{box['error']}")
+                return GLib.SOURCE_REMOVE
+            if kind == "itunes":
+                data = box["data"]
+                records = data.records
+            else:
+                data, records = None, box["records"]
+            result = ex.match(records.values(), library.values())
+            SyncWindow(win, kind, records, result, library,
+                       lambda changes, nodes, options: on_apply(kind, changes, nodes, options),
+                       itunes=data, settings=settings).present()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    dialog.open(win, None, chosen)

@@ -142,6 +142,18 @@ def with_downbeat_at(grid, t):
     return new
 
 
+def with_downbeat_exactly(grid, t):
+    """Das Raster wird so verschoben, dass bei t ein Beat liegt, und dieser Beat wird Taktanfang.
+    Tempo und Beat-Abstände bleiben erhalten (auch bei dynamischen Rastern)."""
+    nearest = nearest_beat(grid, t)
+    if nearest is None:
+        return grid
+    time_n, index = nearest
+    new = shifted(grid, t - time_n)
+    new["downbeat"] = index % BEATS_PER_BAR
+    return normalize(new)
+
+
 def to_constant(grid):
     """Dynamisches Raster in ein konstantes mit dem mittleren Tempo umwandeln."""
     if not is_dynamic(grid):
