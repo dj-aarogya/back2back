@@ -13,7 +13,12 @@ Aus jeder Datei entsteht ein Track mit Exemplaren. Zuordnung der Tags:
     Grouping      -> Label der Exemplare
     Comment       -> Katalognummer der Exemplare (erste Zeile)
     Date          -> Erscheinungsdatum der Exemplare
-BPM wird nicht aus den Tags gelesen.
+    Rating        -> Sternebewertung (0 bis 5), siehe rating_from_tag:
+                     MP3: POPM-Frame (0–255, Skala wie Windows Media Player/MusicBee),
+                     FLAC/Ogg/Opus: RATING (1–5 oder 0–100) bzw. FMPS_RATING (0.0–1.0)
+BPM wird nicht aus den Tags gelesen. Die Farbmarkierung hat keinen verbreiteten Standard-Tag
+(rekordbox speichert sie nur in seiner eigenen Datenbank bzw. im XML-Export) und wird daher
+beim Import von Audiodateien nicht gesetzt.
 
 Optional werden die Dateien in eine Ordnerstruktur kopiert (und bei späteren Änderungen der
 Felder in ORGANIZE_FIELDS dort neu einsortiert, siehe organize_tracks):
@@ -31,7 +36,7 @@ import shutil
 from collections import namedtuple
 
 import artistnames
-from models import Copy, Track, normalize_genres
+from models import RATING_MAX, Copy, Track, normalize_genres, normalize_rating
 from autolists import normalize_date
 
 # Schreibweisen in den Tags -> interner Schlüssel des Formats
@@ -72,8 +77,45 @@ def format_from_tag(text):
     return FORMAT_ALIASES.get(text.strip().casefold(), "")
 
 
+def stars_from_popm(value):
+    """POPM-Wert (0–255) -> Sterne. Übliche Werte: 1, 64, 128, 196, 255 für 1 bis 5 Sterne."""
+    if value <= 0:
+        return 0
+    for stars, upper in ((1, 31), (2, 95), (3, 159), (4, 223)):
+        if value <= upper:
+            return stars
+    return RATING_MAX
+
+
+def rating_from_tag(text, scale="auto"):
+    """Text eines Bewertungs-Tags -> Sterne 0 bis 5 (0 auch bei Unlesbarem).
+
+    scale: "popm" (0–255), "fmps" (0.0–1.0) oder "auto" für Vorbis-RATING: Werte bis 5 sind
+    Sterne, ein Bruch bis 1.0 ist FMPS-artig, größere Werte gelten als Prozent (20 je Stern).
+    """
+    try:
+        number = float(str(text).strip().replace(",", "."))
+    except ValueError:
+        return 0
+    if number != number or number <= 0:          # NaN oder keine Bewertung
+        return 0
+    if scale == "popm":
+        return stars_from_popm(number)
+    if scale == "fmps" or (number < 1 or (number == 1.0 and "." in str(text))):
+        return normalize_rating(number * RATING_MAX)
+    if number <= RATING_MAX:
+        return normalize_rating(number)
+    return normalize_rating(number / 20)
+
+
+def _popm_rating(id3, key):
+    """Bewertungen aller POPM-Frames (für EasyID3, Schlüssel "popm_rating")."""
+    return [str(frame.rating) for frame in id3.getall("POPM")]
+
+
 def _register_id3_keys():
-    """EasyID3 kennt "grouping" (TIT1), "comment" (COMM) und "initialkey" (TKEY) nicht von sich aus."""
+    """EasyID3 kennt "grouping" (TIT1), "comment" (COMM), "initialkey" (TKEY) und die
+    Bewertung (POPM) nicht von sich aus."""
     global _id3_keys_registered
     if _id3_keys_registered:
         return
@@ -83,6 +125,7 @@ def _register_id3_keys():
     EasyID3.RegisterTXXXKey("artists", "ARTISTS")      # Mehrfachfeld von Picard u. a.
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
+    EasyID3.RegisterKey("popm_rating", _popm_rating)
     _id3_keys_registered = True
 
 
@@ -171,6 +214,17 @@ def read_tags(path):
 
     if first("compilation").casefold() in ("1", "true", "yes", "ja"):
         props["compilation"] = True
+
+    rating = 0
+    for key, scale in (("popm_rating", "popm"), ("fmps_rating", "fmps"), ("rating", "auto")):
+        for text in values(key):                   # erster Wert mit einer Bewertung zählt
+            rating = rating_from_tag(text, scale)
+            if rating:
+                break
+        if rating:
+            break
+    if rating:
+        props["rating"] = rating
 
     length = getattr(getattr(audio, "info", None), "length", 0)
     if length:

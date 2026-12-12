@@ -15,6 +15,9 @@ import pioneerdata
 import pioneeranlz as anlz
 import pioneerpdb as pdb
 
+# Farbmarkierung des Tracks (models.TRACK_COLORS) -> Farb-ID der export.pdb (0 = keine Farbe)
+COLOR_IDS = {key: n for n, key in enumerate(
+    ("pink", "red", "orange", "yellow", "green", "aqua", "blue", "purple"), 1)}
 MP3_SHIFT_MS = 51                      # Rekordbox rechnet bei MP3 gut 51 ms später als GStreamer (Referenz-Stick)
 MAX_NAME = 48                          # längster Dateiname, den Rekordbox auf dem Stick verwendet
 FAT32_LIMIT = 4 * 1024 ** 3 - 1
@@ -42,6 +45,8 @@ class ExportTrack:
     duration: float = 0.0              # Sekunden
     date_added: str = ""
     composer: str = ""
+    rating: int = 0                    # Sterne 0 bis 5
+    color: int = 0                     # Farb-ID: 0 = keine, 1 = Pink … 8 = Lila (models.TRACK_COLORS)
     grid: Optional[dict] = None
     cues: list = field(default_factory=list)       # models.Cue
     cover: str = ""
@@ -232,6 +237,7 @@ def build_tables(tracks, paths, artwork_ids, playlist_rows, entry_rows):
             "genre_id": genres.get(t.genre), "album_id": album_id, "artist_id": artists.get(t.artist),
             "id": t.id, "disc": t.disc, "year": t.year, "depth": t.depth,
             "duration": int(round(t.duration)), "file_type": FILE_TYPES.get(ext, 1), "strings": strings,
+            "rating": t.rating, "color": t.color,
         }))
     tables = {
         pdb.TRACKS: [pdb.track_row(i, d) for i, (t, d) in enumerate(track_rows)],
@@ -454,6 +460,7 @@ def export_tracks_from_library(tracks):
             key=track.musical_key, number=_digits(track.number), disc=_digits(track.disc),
             year=_year(copy.date_released if copy else ""), bpm=track.bpm, duration=float(track.duration or 0),
             date_added=track.date_added, grid=track.grid, cues=list(track.cues),
+            rating=track.rating, color=COLOR_IDS.get(track.color, 0),
             cover=track.cover_path(), source_id=track.id, **info))
     return out
 

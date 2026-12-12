@@ -340,7 +340,8 @@ def on_activate(app):
             organize(list(moved.values()))                      # Dateien folgen den neuen Daten
         made = ""
         if nodes:
-            title = "iTunes-Import " + datetime.date.today().isoformat()
+            source = "Rekordbox" if kind == "rekordbox" else "iTunes"
+            title = f"{source}-Import " + datetime.date.today().isoformat()
             folder = sl.add_folder(title)
             storage._import_nodes(sl, nodes, folder)
             made = f"\nPlaylists in „{title}“ angelegt."
@@ -562,12 +563,12 @@ def on_activate(app):
     header.pack_start(new_button)
     sync_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     sync_popover = Gtk.Popover(child=sync_box)
-    for label, kind in (("Mit iTunes abgleichen …", "itunes"), ("Mit Rekordbox abgleichen …", "rekordbox")):
+    for label, kind in (("Mit Rekordbox abgleichen …", "rekordbox"), ("Mit iTunes abgleichen …", "itunes")):
         entry = Gtk.Button(label=label, has_frame=False)
         entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(), start_sync(k)))
         sync_box.append(entry)
     header.pack_start(Gtk.MenuButton(label="Abgleich", popover=sync_popover,
-                                     tooltip_text="Daten aus iTunes oder Rekordbox übernehmen"))
+                                     tooltip_text="Daten aus Rekordbox oder iTunes übernehmen"))
     export_button = Gtk.Button(label="Stick …", tooltip_text="Auf USB-Stick für XDJ/CDJ exportieren")
     export_button.connect("clicked", open_export)
     header.pack_start(export_button)

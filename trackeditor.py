@@ -9,11 +9,16 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import covers
 from autolists import normalize_date
-from models import (Copy, FORMATS, FORMAT_LABELS, STATUSES, STATUS_LABELS, format_bpm,
-                    normalize_genres, parse_genres)
+from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
+                    STATUS_LABELS, TRACK_COLORS, format_bpm, format_rating, normalize_genres,
+                    parse_genres)
 
-# Art: text, genres, int, float, bool, date, path oder choice (dann mit choices = [(Schlüssel, Beschriftung)])
+# Art: text, genres, int, float, bool, date, path, choice oder color (dann mit
+# choices = [(Schlüssel, Beschriftung)]; color zeigt vor der Beschriftung einen farbigen Punkt)
 Field = namedtuple("Field", "name label kind single_only choices", defaults=(False, None))
+
+RATING_CHOICES = [(n, format_rating(n) if n else "Keine") for n in range(RATING_MAX + 1)]
+COLOR_CHOICES = [(key, label) for key, label, _value in TRACK_COLORS]
 
 TRACK_FIELDS = [
     Field("title",        "Titel",           "text",   True),
@@ -27,6 +32,8 @@ TRACK_FIELDS = [
     Field("musical_key",  "Tonart",          "text"),
     Field("compilation",  "Compilation",     "bool"),
     Field("favorite",     "Favorit",         "bool"),
+    Field("rating",       "Bewertung",       "choice", False, RATING_CHOICES),
+    Field("color",        "Farbe",           "color",  False, COLOR_CHOICES),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -183,7 +190,7 @@ class FieldForm(Gtk.Grid):
             value = None if mixed else next(iter(values))
             holder = None
 
-            if field.kind == "choice":
+            if field.kind in ("choice", "color"):
                 choices = list(field.choices)
                 if mixed:
                     choices.insert(0, (None, "(unverändert)"))      # None = nicht ändern
@@ -194,6 +201,8 @@ class FieldForm(Gtk.Grid):
                     initial = value
                 self._choices[field.name] = choices
                 widget = Gtk.DropDown.new_from_strings([lbl for _, lbl in choices])
+                if field.kind == "color":
+                    widget.set_factory(self._color_factory(choices))
                 widget.set_selected([k for k, _ in choices].index(initial))
             elif field.kind == "artists" and not mixed:
                 initial = self._to_text(field.kind, value)
@@ -232,6 +241,23 @@ class FieldForm(Gtk.Grid):
             self.attach(holder or widget, 1, row, 1, 1)
             self._fields.append((field, widget, initial))
             row += 1
+
+    @staticmethod
+    def _color_factory(choices):
+        """Einträge der Farbauswahl: farbiger Punkt (bei "Keine Farbe" ein Kreis) plus Name."""
+        def bind(factory, item):
+            key, label = choices[item.get_position()]
+            value = COLOR_VALUES.get(key, "") if key is not None else ""
+            if value:
+                dot = f'<span foreground="{value}">●</span>'
+            else:
+                dot = "○" if key == "" else " "        # None = "(unverändert)"
+            item.get_child().set_markup(f"{dot}  {GLib.markup_escape_text(label)}")
+
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", lambda f, item: item.set_child(Gtk.Label(xalign=0)))
+        factory.connect("bind", bind)
+        return factory
 
     # ---------- Umwandlung Text <-> Wert ----------
     @staticmethod
@@ -286,7 +312,7 @@ class FieldForm(Gtk.Grid):
         """Gibt (geänderte Felder als dict, alle Eingaben gültig?) zurück."""
         changes, valid = {}, True
         for field, widget, initial in self._fields:
-            if field.kind == "choice":
+            if field.kind in ("choice", "color"):
                 value = self._choices[field.name][widget.get_selected()][0]
                 if value != initial:
                     changes[field.name] = value

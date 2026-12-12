@@ -1,5 +1,11 @@
 """Abgleich mit externen Quellen: iTunes (iTunesLibrary.xml) und Rekordbox (rekordbox.xml).
 
+Aus Rekordbox (Datei > Collection im xml-Format exportieren) kommen: Titel, Artist, Album, Genre,
+Track- und Disc-Nr., Bewertung, Farbe, Jahr, Label, Kommentar (= Katalognummer, erste Zeile),
+Composer (= Format eines Exemplars), Hinzufügedatum, BPM, Tonart, Beatgrid, Hot Cues (mit Farbe),
+Memory-Cues, Loops und Playlists. Nicht übernommen werden Angaben ohne Gegenstück in der Mediathek
+(Remixer, Mix, Play Count, Bitrate …).
+
 Ohne GTK, damit die Logik testbar ist. Ablauf:
     1. read_itunes() / read_rekordbox()   Quelle lesen -> Record-Liste
     2. match()                            Records den Tracks der Mediathek zuordnen
@@ -39,17 +45,19 @@ class Record:
     artist: str = ""
     album: str = ""
     duration: float = 0.0              # Sekunden, 0 = unbekannt
-    date_added: str = ""               # iTunes: Datum "Hinzugefügt" (JJJJ-MM-TT)
-    label: str = ""                    # iTunes: Gruppierung
-    catalog_number: str = ""           # iTunes: Kommentar (erste Zeile)
+    date_added: str = ""               # Datum "Hinzugefügt" (JJJJ-MM-TT)
+    label: str = ""                    # iTunes: Gruppierung; Rekordbox: Label, sonst Gruppierung
+    catalog_number: str = ""           # Kommentar (erste Zeile)
     album_artist: str = ""
     genre: str = ""
     number: str = ""
     disc: str = ""
     compilation: bool = False
     favorite: bool = False             # iTunes: Gefällt mir (Loved / Favorited)
-    date_released: str = ""            # iTunes: Jahr
-    composer: str = ""                 # iTunes: Komponist = Format des ersten Exemplars
+    date_released: str = ""            # Jahr
+    rating: int = 0                    # Sterne 0 bis 5
+    color: str = ""                    # Rekordbox: Farbmarkierung (Schlüssel wie models.TRACK_COLORS)
+    composer: str = ""                 # Komponist = Format des ersten Exemplars
     sort_composer: str = ""            # iTunes: Komponist (Sortierung) = Format des zweiten Exemplars
     bpm: float = 0.0
     key: str = ""
@@ -92,6 +100,48 @@ def common_suffix(a, b):
             break
         n += 1
     return n
+
+
+# ---------- Bewertung und Farbe ----------
+RATING_MAX = 5
+
+# Rekordbox-Farben ("Colour" im XML) -> Schlüssel wie models.TRACK_COLORS (Reihenfolge = Farb-ID)
+REKORDBOX_COLOURS = [("pink", 0xFF007F), ("red", 0xFF0000), ("orange", 0xFFA500),
+                     ("yellow", 0xFFFF00), ("green", 0x00FF00), ("aqua", 0x25FDE9),
+                     ("blue", 0x0000FF), ("purple", 0x660099)]
+
+
+def stars_from_percent(value):
+    """iTunes "Rating" (0–100, 20 je Stern) -> Sterne 0 bis 5."""
+    try:
+        return min(max(int(round(float(value or 0) / 20)), 0), RATING_MAX)
+    except (TypeError, ValueError):
+        return 0
+
+
+def stars_from_rekordbox(value):
+    """Rekordbox "Rating" (0, 51, 102, 153, 204, 255) -> Sterne 0 bis 5."""
+    try:
+        return min(max(int(round(float(value or 0) / 51)), 0), RATING_MAX)
+    except (TypeError, ValueError):
+        return 0
+
+
+def color_from_rekordbox(value):
+    """Rekordbox "Colour" ("0xFF0000") -> Farbschlüssel; bei Abweichungen die nächstgelegene Farbe,
+    "" bei keiner oder unlesbarer Angabe."""
+    try:
+        rgb = int(str(value or "").strip(), 16)
+    except ValueError:
+        return ""
+    if rgb <= 0:
+        return ""
+    r, g, b = rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255
+
+    def distance(entry):
+        c = entry[1]
+        return (r - (c >> 16 & 255)) ** 2 + (g - (c >> 8 & 255)) ** 2 + (b - (c & 255)) ** 2
+    return min(REKORDBOX_COLOURS, key=distance)[0]
 
 
 # ---------- iTunes ----------
@@ -164,6 +214,7 @@ def read_itunes(path):
             compilation=bool(t.get("Compilation")),
             favorite=bool(t.get("Loved") or t.get("Favorited")),
             date_released=str(t.get("Year") or ""),
+            rating=0 if t.get("Rating Computed") else stars_from_percent(t.get("Rating")),
             composer=(t.get("Composer") or "").strip(),
             sort_composer=(t.get("Sort Composer") or "").strip(),
             bpm=float(t.get("BPM") or 0))
@@ -256,12 +307,14 @@ def grid_from_tempos(tempos, total):
 
 
 def cues_from_marks(marks, hot_count=8, memory_count=8):
-    """marks: [(Type, Num, Start, End, Name)] -> (Cues als Dicts, Anzahl übersprungener Marker).
+    """marks: [(Type, Num, Start, End, Name[, Farbe])] -> (Cues als Dicts, Anzahl übersprungener
+    Marker). Farbe ist "#rrggbb" oder ""; sie gilt nur für Hot Cues (Memory-Cues haben in der
+    Mediathek eine feste Farbe).
 
     Typen 1 bis 3 (Fade-In/-Out, Load) werden übersprungen, ebenso Hot Cues über Slot H hinaus
     und Memory-Cues über das Maximum hinaus."""
     cues, skipped, used_slots, memory = [], 0, set(), 0
-    for kind, num, start, end, name in sorted(marks, key=lambda m: (m[1] < 0, m[1], m[2])):
+    for kind, num, start, end, name, *extra in sorted(marks, key=lambda m: (m[1] < 0, m[1], m[2])):
         if kind not in (0, 4) or start < 0:
             skipped += 1
             continue
@@ -277,8 +330,21 @@ def cues_from_marks(marks, hot_count=8, memory_count=8):
             continue
         cues.append({"kind": "loop" if loop else "cue", "slot": slot,
                      "start": round(start, 3), "end": round(end, 3) if loop else None,
-                     "name": name or "", "color": "", "auto": False})
+                     "name": name or "", "color": (extra[0] if extra and slot >= 0 else "") or "",
+                     "auto": False})
     return cues, skipped
+
+
+def _mark_color(mark):
+    """Farbe eines POSITION_MARK aus Red/Green/Blue als "#rrggbb", sonst ""."""
+    values = [mark.get(c) for c in ("Red", "Green", "Blue")]
+    if any(v in (None, "") for v in values):
+        return ""
+    try:
+        r, g, b = (min(max(int(_float(v)), 0), 255) for v in values)
+    except (TypeError, ValueError):
+        return ""
+    return "#%02x%02x%02x" % (r, g, b)
 
 
 def _float(value, default=0.0):
@@ -288,7 +354,25 @@ def _float(value, default=0.0):
         return default
 
 
+@dataclass
+class RekordboxData:
+    records: dict                      # TrackID -> Record
+    playlists: list                    # Baum: {"type": "folder", "title", "children"} oder
+                                       #       {"type": "playlist", "title", "items": [TrackID, …]}
+
+
+def _number(value):
+    """"0" und "" -> "", sonst der Text ("3")."""
+    text = str(value or "").strip()
+    return "" if text in ("", "0") else text
+
+
+def _first_line(text):
+    return ((text or "").strip().splitlines() or [""])[0].strip()
+
+
 def read_rekordbox(path):
+    """Liest die Collection und die Playlists einer rekordbox.xml -> RekordboxData."""
     root = ET.parse(path).getroot()
     collection = root.find("COLLECTION")
     records = {}
@@ -304,7 +388,7 @@ def read_rekordbox(path):
             end = m.get("End")
             marks.append((int(_float(m.get("Type"), -1)), int(_float(m.get("Num"), -2)),
                           _float(m.get("Start"), -1.0), _float(end) if end not in (None, "") else None,
-                          m.get("Name", "")))
+                          m.get("Name", ""), _mark_color(m)))
         cues, skipped = cues_from_marks(marks)
         grid = grid_from_tempos(tempos, total)
         bpm = _float(el.get("AverageBpm")) or (tempos[0][1] if tempos else 0.0)
@@ -312,9 +396,66 @@ def read_rekordbox(path):
             source="rekordbox", rid=rid, ext_id=str(rid),
             path=path_from_location(el.get("Location")),
             title=el.get("Name", ""), artist=el.get("Artist", ""), album=el.get("Album", ""),
+            genre=el.get("Genre", "") or "", number=_number(el.get("TrackNumber")),
+            disc=_number(el.get("DiscNumber")), date_released=_number(el.get("Year")),
+            date_added=(el.get("DateAdded") or "")[:10],
+            label=(el.get("Label") or el.get("Grouping") or "").strip(),
+            catalog_number=_first_line(el.get("Comments")),
+            composer=(el.get("Composer") or "").strip(),
+            rating=stars_from_rekordbox(el.get("Rating")), color=color_from_rekordbox(el.get("Colour")),
             duration=total, bpm=bpm, key=el.get("Tonality", "") or "",
             grid=grid, cues=cues, skipped_marks=skipped)
-    return records
+    by_path = {_norm(r.path): rid for rid, r in records.items()}
+    playlists = root.find("PLAYLISTS")
+    top = playlists.find("NODE") if playlists is not None else None       # Wurzel "ROOT"
+    return RekordboxData(records, _rekordbox_nodes(top, records, by_path) if top is not None else [])
+
+
+def _rekordbox_nodes(node, records, by_path):
+    """Kinder eines Rekordbox-Playlist-Knotens (Type 0 = Ordner, 1 = Playlist). Playlist-Einträge
+    verweisen über die TrackID (KeyType 0) oder den Ort der Datei (KeyType 1) auf die Collection."""
+    nodes = []
+    for child in node.findall("NODE"):
+        name = child.get("Name", "")
+        if child.get("Type") == "0":
+            nodes.append({"type": "folder", "title": name,
+                          "children": _rekordbox_nodes(child, records, by_path)})
+            continue
+        by_location = child.get("KeyType") == "1"
+        items = []
+        for entry in child.findall("TRACK"):
+            key = entry.get("Key", "")
+            if by_location:
+                rid = by_path.get(_norm(path_from_location(key)))
+            else:
+                rid = int(_float(key, -1))
+            if rid in records and rid not in items:
+                items.append(rid)
+        nodes.append({"type": "playlist", "title": name, "items": items})
+    return nodes
+
+
+def rekordbox_playlist_nodes(data, track_for_rid):
+    """Playlist-Baum für die Sidebar im Format von storage (type/title/children/track_ids).
+    track_for_rid: dict Rekordbox-TrackID -> Track-ID der Mediathek. Playlists ohne zugeordnete
+    Tracks und leere Ordner entfallen."""
+    def build(nodes):
+        out = []
+        for node in nodes:
+            if node["type"] == "folder":
+                sub = build(node["children"])
+                if sub:
+                    out.append({"type": "folder", "title": node["title"], "children": sub})
+                continue
+            ids = []
+            for rid in node["items"]:
+                tid = track_for_rid.get(rid)
+                if tid is not None and tid not in ids:
+                    ids.append(tid)
+            if ids:
+                out.append({"type": "playlist", "title": node["title"], "track_ids": ids})
+        return out
+    return build(data.playlists)
 
 
 # ---------- Zuordnung ----------
@@ -441,6 +582,7 @@ TAG_FIELDS = (
     ("disc", "Disc-Nr.", "track"),
     ("compilation", "Compilation", "track"),
     ("favorite", "Favorit (iTunes: Gefällt mir)", "track"),
+    ("rating", "Bewertung", "track"),
     ("date_released", "Erscheinungsdatum", "owned"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
@@ -448,11 +590,30 @@ TAG_FIELDS = (
     ("merchant", "Händler", "file"),
     ("copies", "Exemplare (Composer, Sort Composer)", "special"),
 )
+# Felder des Rekordbox-Abgleichs (wie TAG_FIELDS; BPM, Tonart, Raster und Cues haben eigene Schalter)
+REKORDBOX_FIELDS = (
+    ("title", "Titel", "track"),
+    ("artist", "Artist", "track"),
+    ("album", "Album", "track"),
+    ("genre", "Genre", "track"),
+    ("number", "Track-Nr.", "track"),
+    ("disc", "Disc-Nr.", "track"),
+    ("rating", "Bewertung", "track"),
+    ("color", "Farbe", "track"),
+    ("date_released", "Erscheinungsdatum (Jahr)", "owned"),
+    ("label", "Label", "owned"),
+    ("catalog_number", "Katalognummer (Kommentar)", "owned"),
+    ("copies", "Exemplare (Composer)", "special"),
+)
 BOOL_FIELDS = ("compilation", "favorite")
-FIELD_LABELS = {name: label for name, label, _t in TAG_FIELDS}
+INT_FIELDS = ("rating",)
+FIELD_LABELS = {name: label for name, label, _t in TAG_FIELDS + REKORDBOX_FIELDS}
 MODES = ("off", "fill", "replace")             # ignorieren / nur leere füllen / ersetzen
 DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}
-NEVER_CLEARED = ("title", "date_purchased", "merchant")   # leerer iTunes-Wert löscht hier nichts
+# Bewertung und Farbe pflegt man in Rekordbox: dort gewinnt Rekordbox von Haus aus
+REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color") else "fill"
+                           for name, _l, _t in REKORDBOX_FIELDS}
+NEVER_CLEARED = ("title", "date_purchased", "merchant")   # leerer Wert der Quelle löscht hier nichts
 
 
 def _text(value):
@@ -460,13 +621,21 @@ def _text(value):
 
 
 def itunes_value(recs, name):
-    """Wert eines Feldes aus den iTunes-Einträgen eines Tracks (Kaufdatum: das früheste)."""
+    """Wert eines Feldes aus den Einträgen der Quelle zu einem Track (Kaufdatum: das früheste)."""
     if name in ("date_purchased", "merchant"):
         options = sorted(p for r in recs for p in r.purchases)
         return (options[0][0 if name == "date_purchased" else 1]) if options else ""
     if name in BOOL_FIELDS:
         return any(getattr(r, name) for r in recs)
+    if name in INT_FIELDS:
+        return next((int(getattr(r, name)) for r in recs if getattr(r, name)), 0)
     return next((_text(getattr(r, name)) for r in recs if _text(getattr(r, name))), "")
+
+
+def _is_set(name, value):
+    if name in BOOL_FIELDS or name in INT_FIELDS:
+        return bool(value)
+    return bool(_text(value))
 
 
 def differs(name, current, new):
@@ -474,6 +643,8 @@ def differs(name, current, new):
     Erscheinungsdatum: "1969" passt zu "1969-09-26".)"""
     if name in BOOL_FIELDS:
         return bool(current) != bool(new)
+    if name in INT_FIELDS:
+        return int(current or 0) != int(new or 0)
     current, new = _text(current), _text(new)
     if name == "genre":
         have = [g.strip().casefold() for g in current.split(";") if g.strip()]
@@ -511,62 +682,77 @@ def plan_itunes(records, result, modes=None, *, added=True, format_of=None, new_
     modes = {**DEFAULT_MODES, **(modes or {})}
     changes = []
     notes = {"no_purchase": 0, "no_file_copy": 0, "extras": [],
-             "diffs": {name: 0 for name in FIELD_LABELS}}
+             "diffs": {name: 0 for name, _l, _t in TAG_FIELDS}}
     for track, hits in by_track(records, result).values():
         recs = [h[0] for h in sorted(hits, key=lambda h: h[0].rid)]
         if recs[0].ext_id and track.itunes_id != recs[0].ext_id:
             changes.append(Change("id", track, _setter(track, "itunes_id", recs[0].ext_id)))
 
-        owned = [c for c in track.copies if c.status == "owned"]
         fcopy = file_copy(track)
         if not itunes_value(recs, "date_purchased"):
             notes["no_purchase"] += 1
         elif fcopy is None:
             notes["no_file_copy"] += 1
         if format_of and new_copy:
-            wanted = itunes_formats(recs, format_of)
-            have = [c.format for c in track.copies]
-            for fmt in wanted:
-                if fmt in have:
-                    continue
-                notes["diffs"]["copies"] += 1
-                if modes["copies"] == "off":
-                    continue
-                values = [itunes_value(recs, n) for n in ("label", "catalog_number", "date_released")]
-                copy = new_copy(fmt, *values)
-                changes.append(Change("copies", track, _append_copy(track, copy),
-                                      ", ".join(have), fmt))
-            extra = [c.format for c in owned if wanted and c.format not in wanted]
-            if extra:
-                notes["extras"].append(f"{track.artist} - {track.title}: {', '.join(extra)} "
-                                       f"(iTunes: {', '.join(wanted)})")
-        for name, _label, target in TAG_FIELDS:
-            if target == "special":
-                continue
-            new = itunes_value(recs, name)
-            targets = {"track": [track], "owned": owned, "file": [fcopy] if fcopy else []}[target]
-            for obj in targets:
-                current = getattr(obj, name)
-                if not differs(name, current, new):
-                    continue
-                if new or name not in NEVER_CLEARED:
-                    notes["diffs"][name] += 1
-                mode = modes[name]
-                is_empty = (not new) if name not in BOOL_FIELDS else not new
-                if mode == "off":
-                    continue
-                if mode == "fill" and (current if name in BOOL_FIELDS else _text(current)):
-                    continue
-                if is_empty and (mode == "fill" or name in NEVER_CLEARED):
-                    continue
-                value = bool(new) if name in BOOL_FIELDS else new
-                changes.append(Change(name, track, _setter(obj, name, value), current, value))
+            _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, "iTunes")
+        _plan_fields(track, recs, TAG_FIELDS, modes, changes, notes)
         if added:
-            dates = sorted(r.date_added for r in recs if r.date_added)
-            if dates and (not track.date_added or dates[0] < track.date_added):
-                changes.append(Change("added", track, _setter(track, "date_added", dates[0]),
-                                      track.date_added, dates[0]))
+            _plan_added(track, recs, changes)
     return changes, notes
+
+
+def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source):
+    """Fehlende Exemplare zu den Formaten aus Composer/Sort Composer anlegen (nie löschen)."""
+    owned = [c for c in track.copies if c.status == "owned"]
+    wanted = itunes_formats(recs, format_of)
+    have = [c.format for c in track.copies]
+    for fmt in wanted:
+        if fmt in have:
+            continue
+        notes["diffs"]["copies"] += 1
+        if modes["copies"] == "off":
+            continue
+        values = [itunes_value(recs, n) for n in ("label", "catalog_number", "date_released")]
+        copy = new_copy(fmt, *values)
+        changes.append(Change("copies", track, _append_copy(track, copy), ", ".join(have), fmt))
+    extra = [c.format for c in owned if wanted and c.format not in wanted]
+    if extra:
+        notes["extras"].append(f"{track.artist} - {track.title}: {', '.join(extra)} "
+                               f"({source}: {', '.join(wanted)})")
+
+
+def _plan_fields(track, recs, fields, modes, changes, notes):
+    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach den Modi in `modes`."""
+    owned = [c for c in track.copies if c.status == "owned"]
+    fcopy = file_copy(track)
+    for name, _label, target in fields:
+        if target == "special":
+            continue
+        new = itunes_value(recs, name)
+        targets = {"track": [track], "owned": owned, "file": [fcopy] if fcopy else []}[target]
+        for obj in targets:
+            current = getattr(obj, name)
+            if not differs(name, current, new):
+                continue
+            if _is_set(name, new) or name not in NEVER_CLEARED:
+                notes["diffs"][name] += 1
+            mode = modes[name]
+            if mode == "off":
+                continue
+            if mode == "fill" and _is_set(name, current):
+                continue
+            if not _is_set(name, new) and (mode == "fill" or name in NEVER_CLEARED):
+                continue
+            value = bool(new) if name in BOOL_FIELDS else new
+            changes.append(Change(name, track, _setter(obj, name, value), current, value))
+
+
+def _plan_added(track, recs, changes):
+    """Hinzufügedatum der Quelle übernehmen, wenn es früher ist."""
+    dates = sorted(r.date_added for r in recs if r.date_added)
+    if dates and (not track.date_added or dates[0] < track.date_added):
+        changes.append(Change("added", track, _setter(track, "date_added", dates[0]),
+                              track.date_added, dates[0]))
 
 
 def best_record(hits):
@@ -585,19 +771,33 @@ def shift_cue(cue, seconds):
 
 
 def plan_rekordbox(records, result, library_cue, *, bpm=True, key=True, grid=True, cues=True,
-                   replace=False, shift=None):
+                   replace=False, shift=None, modes=None, added=True, format_of=None,
+                   new_copy=None):
     """Änderungen aus Rekordbox. BPM und Tonart gelten immer (Rekordbox gewinnt); Raster und Cues
     nur für Tracks, die noch keine haben - außer `replace` ist gesetzt. library_cue baut aus einem
     Cue-Dict das Cue-Objekt (models.Cue.from_dict). shift(track) -> Sekunden gleicht den Versatz
     zwischen Rekordbox' Decoder und dem eigenen aus (z. B. bei MP3); Raster und Cues werden darum
-    verschoben."""
-    changes, notes = [], {"duplicates": 0, "skipped_marks": 0, "kept_grid": 0, "kept_cues": 0}
+    verschoben.
+
+    Die übrigen Felder (REKORDBOX_FIELDS: Titel, Bewertung, Farbe, Label …) folgen `modes` wie
+    beim iTunes-Abgleich (fehlende: REKORDBOX_DEFAULT_MODES). Composer legt mit format_of/new_copy
+    fehlende Exemplare an; `added` übernimmt das Hinzufügedatum, wenn es früher ist. Bei
+    mehreren Einträgen zum selben Track gilt der beste (best_record)."""
+    modes = {**REKORDBOX_DEFAULT_MODES, **(modes or {})}
+    changes = []
+    notes = {"duplicates": 0, "skipped_marks": 0, "kept_grid": 0, "kept_cues": 0, "extras": [],
+             "diffs": {name: 0 for name, _l, _t in REKORDBOX_FIELDS}}
     for track, hits in by_track(records, result).values():
         if len(hits) > 1:
             notes["duplicates"] += 1
         rec = best_record(hits)[0]
         if track.rekordbox_id != rec.ext_id:
             changes.append(Change("id", track, _setter(track, "rekordbox_id", rec.ext_id)))
+        if format_of and new_copy:
+            _plan_copies(track, [rec], modes, format_of, new_copy, changes, notes, "Rekordbox")
+        _plan_fields(track, [rec], REKORDBOX_FIELDS, modes, changes, notes)
+        if added:
+            _plan_added(track, [rec], changes)
         if bpm and rec.bpm > 0 and abs(rec.bpm - (track.bpm or 0)) > 0.0005:
             changes.append(Change("bpm", track, _setter(track, "bpm", rec.bpm)))
         if key and rec.key and rec.key != track.musical_key:

@@ -9,7 +9,8 @@ from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 from coverstrip import CoverStrip, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
-from models import FORMATS, Track, format_bpm
+from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
+                    Track, format_bpm, format_rating)
 from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
@@ -31,12 +32,27 @@ def _fmt_duration(sec):
     return f"{sec // 60}:{sec % 60:02d}" if sec else ""
 
 
-def _fmt_star(flag):
-    return "★" if flag else ""
+def _fmt_heart(flag):
+    return "♥" if flag else ""
 
 
 def _fmt_check(flag):
     return "✓" if flag else ""
+
+
+def _fmt_color(key):
+    """Farbmarkierung als farbiger Punkt (Pango-Markup)."""
+    value = COLOR_VALUES.get(key, "")
+    return f'<span foreground="{value}">●</span>' if value else ""
+
+
+# Spalten, deren Formatierer Pango-Markup statt reinem Text liefert
+MARKUP_COLUMNS = {"color"}
+
+
+def _color_id(key):
+    """Kennung des eigenen Menüeintrags einer Farbe (Attribut "custom" im Kontextmenü)."""
+    return "color-" + (key or "none")
 
 
 def natural_key(text):
@@ -62,14 +78,17 @@ def values_of(track, attr):
 
 
 # Track-Tabelle: (Attribut, Titel, feste Breite oder None, Formatierer, Sortierart)
-# Sortierart: "text", "num" (Zahl), "natural" (Text mit Zahlen, z. B. "A2") oder "bool".
+# Sortierart: "text", "num" (Zahl), "natural" (Text mit Zahlen, z. B. "A2"), "bool" oder
+# "color" (Reihenfolge der Farben wie in rekordbox, ohne Farbe zuerst).
 # "#" ist die Position in der angezeigten Liste (bei Playlists die Playlist-Reihenfolge),
 # "Track" die Track-Nr. auf dem Album. Label, Kat.-Nr. (Katalognummer), Gekauft, Erschienen
 # und Formate stammen vom (ersten) Exemplar des Tracks.
 TRACK_COLUMNS = [
     ("position",       "#",               45,   _fmt_number,   "num"),
     ("cover",          "Cover",           STRIP_WIDTH, None, None),
-    ("favorite",       "★",               35,   _fmt_star,     "bool"),
+    ("favorite",       "♥",               35,   _fmt_heart,    "bool"),
+    ("color",          "Farbe",           50,   _fmt_color,    "color"),
+    ("rating",         "Bewertung",       90,   format_rating, "num"),
     ("disc",           "Disc",            50,   str,           "natural"),
     ("number",         "Track-Nr.",       65,   str,           "natural"),
     ("title",          "Titel",           None, str,           "text"),
@@ -91,7 +110,7 @@ TRACK_COLUMNS = [
 
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
-COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "★ Favorit", "number": "Track-Nr.",
+COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "♥ Favorit", "number": "Track-Nr.",
                       "compilation": "Compilation", "catalog_number": "Katalognummer"}
 ALWAYS_VISIBLE = {"title", "position"}
 
@@ -579,6 +598,7 @@ class TrackBrowser(Gtk.Paned):
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._on_cell_setup)
         factory.connect("bind", self._on_cell_bind, attr, fmt)
+        factory.connect("unbind", self._on_cell_unbind)
 
         # GObject-Eigenschaftsnamen verwenden Bindestriche statt Unterstrichen
         expr = Gtk.PropertyExpression.new(Track, None, attr.replace("_", "-"))
@@ -586,8 +606,9 @@ class TrackBrowser(Gtk.Paned):
             sorter = Gtk.NumericSorter.new(expr)
         elif kind == "text":
             sorter = Gtk.StringSorter.new(expr)
-        else:                           # "natural" und "bool": eigener Vergleich
-            key = natural_key if kind == "natural" else bool
+        else:                           # "natural", "bool" und "color": eigener Vergleich
+            key = {"natural": natural_key, "bool": bool,
+                   "color": lambda c: COLOR_ORDER.get(c, len(COLOR_ORDER))}[kind]
             sorter = Gtk.CustomSorter.new(
                 lambda a, b, _data, attr=attr, key=key:
                     _compare(key(getattr(a, attr)), key(getattr(b, attr))), None)
@@ -632,7 +653,31 @@ class TrackBrowser(Gtk.Paned):
 
     def _on_cell_bind(self, factory, list_item, attr, fmt):
         track = list_item.get_item()
-        list_item.get_child().set_label(fmt(getattr(track, attr)))
+        label = list_item.get_child()
+        self._fill_cell(label, track, attr, fmt)
+        # Änderungen am Track (z. B. Bewertung über das Kontextmenü) sofort anzeigen
+        handler = track.connect("notify::" + attr.replace("_", "-"),
+                                lambda t, _pspec: self._fill_cell(label, t, attr, fmt))
+        label._b2b_binding = (track, handler)
+
+    @staticmethod
+    def _on_cell_unbind(factory, list_item):
+        label = list_item.get_child()
+        binding = getattr(label, "_b2b_binding", None)
+        if binding is not None:
+            track, handler = binding
+            track.disconnect(handler)
+            label._b2b_binding = None
+
+    @staticmethod
+    def _fill_cell(label, track, attr, fmt):
+        value = getattr(track, attr)
+        if attr in MARKUP_COLUMNS:
+            label.set_markup(fmt(value))
+        else:
+            label.set_label(fmt(value))
+        if attr == "color":
+            label.set_tooltip_text(COLOR_LABELS.get(value) if value else None)
 
     def _selected_tracks(self):
         bits = self.selection.get_selection()
@@ -849,11 +894,23 @@ class TrackBrowser(Gtk.Paned):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        # mit Parameter: tracks.rating(3), tracks.color('red')
+        rating = Gio.SimpleAction.new("rating", GLib.VariantType.new("i"))
+        rating.connect("activate", lambda a, p: self._set_rating(self._selected_tracks(),
+                                                                  p.get_int32()))
+        group.add_action(rating)
+        color = Gio.SimpleAction.new("color", GLib.VariantType.new("s"))
+        color.connect("activate", lambda a, p: self._set_color(self._selected_tracks(),
+                                                                p.get_string()))
+        group.add_action(color)
         self.view.insert_action_group("tracks", group)
 
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
         self._popovers = {True: make_popover(self.view, self._build_menu(True)),
                           False: make_popover(self.view, self._build_menu(False))}
+        for popover in self._popovers.values():
+            for key, label, value in TRACK_COLORS:
+                popover.add_child(self._color_entry(popover, key, label, value), _color_id(key))
 
     @staticmethod
     def _build_menu(in_playlist):
@@ -862,6 +919,18 @@ class TrackBrowser(Gtk.Paned):
         edit.append("Eigenschaften …", "tracks.edit")
         edit.append("Analyse und Cues …", "tracks.analyze")
         edit.append("Favorit ein/aus", "tracks.favorite")
+        stars = Gio.Menu()
+        for n in range(RATING_MAX, -1, -1):
+            item = Gio.MenuItem.new(format_rating(n) if n else "Keine Bewertung", None)
+            item.set_action_and_target_value("tracks.rating", GLib.Variant.new_int32(n))
+            stars.append_item(item)
+        edit.append_submenu("Bewertung", stars)
+        colors = Gio.Menu()
+        for key, _label, _value in TRACK_COLORS:      # eigene Einträge mit Farbpunkt, siehe _color_entry
+            item = Gio.MenuItem.new(None, None)
+            item.set_attribute_value("custom", GLib.Variant.new_string(_color_id(key)))
+            colors.append_item(item)
+        edit.append_submenu("Farbe", colors)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Datei neu einsortieren", "tracks.organize")
@@ -886,6 +955,42 @@ class TrackBrowser(Gtk.Paned):
         if self.context is not None:
             self.show_item(self.context, keep_selection=True)
         self.emit("tracks-edited", tracks)
+
+    def _color_entry(self, popover, key, label, value):
+        """Menüeintrag „● Farbname“ mit farbigem Punkt (GTK-4-Menüs zeigen weder Symbole noch
+        farbigen Text, darum ein eigenes Widget). Ein Klick setzt die Farbe und schließt das Menü."""
+        dot = Gtk.Label(use_markup=True)
+        dot.set_markup(f'<span foreground="{value}">●</span>' if value else "○")
+        box = Gtk.Box(spacing=8)
+        box.append(dot)
+        box.append(Gtk.Label(label=label, xalign=0, hexpand=True))
+        button = Gtk.Button(child=box, has_frame=False)
+        button.add_css_class("color-menu-entry")
+
+        def clicked(_button):
+            popover.popdown()
+            self._set_color(self._selected_tracks(), key)
+
+        button.connect("clicked", clicked)
+        return button
+
+    def _set_rating(self, tracks, rating):
+        """Setzt die Sternebewertung (0 bis RATING_MAX) aller markierten Tracks."""
+        self._set_attr(tracks, "rating", min(max(rating, 0), RATING_MAX))
+
+    def _set_color(self, tracks, color):
+        """Setzt die Farbmarkierung ("" = keine) aller markierten Tracks."""
+        self._set_attr(tracks, "color", color if color in COLOR_LABELS else "")
+
+    def _set_attr(self, tracks, attr, value):
+        changed = [t for t in tracks if getattr(t, attr) != value]
+        if not changed:
+            return
+        for track in changed:
+            setattr(track, attr, value)
+        if self.context is not None:
+            self.show_item(self.context, keep_selection=True)
+        self.emit("tracks-edited", changed)
 
     def _on_cell_right_click(self, gesture, n_press, x, y, list_item):
         if list_item.get_item() is None:

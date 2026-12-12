@@ -160,11 +160,25 @@ class PreferencesWindow(Gtk.Window):
         self._it_playlists = Gtk.CheckButton(label="Übrige Playlists als Ordner „iTunes-Import“ anlegen",
                                              active=bool(settings.get("sync_itunes_playlists", True)))
 
+        rb_modes = settings.get("sync_rekordbox_modes")
+        rb_modes = rb_modes if isinstance(rb_modes, dict) else {}
+        self._rb_mode_boxes = {}
+        rb_grid = Gtk.Grid(row_spacing=4, column_spacing=12)
+        for row, (name, text, _t) in enumerate(ex.REKORDBOX_FIELDS):
+            choice = Gtk.DropDown.new_from_strings(MODE_LABELS)
+            mode = rb_modes.get(name, ex.REKORDBOX_DEFAULT_MODES.get(name, "fill"))
+            choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
+            rb_grid.attach(Gtk.Label(label=text, xalign=0, hexpand=True), 0, row, 1, 1)
+            rb_grid.attach(choice, 1, row, 1, 1)
+            self._rb_mode_boxes[name] = choice
+
         rb = settings.get("sync_rekordbox")
         rb = rb if isinstance(rb, dict) else {}
         self._rb = {}
         rb_boxes = []
         for name, text, default in (
+                ("added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist", True),
+                ("playlists", "Playlists als Ordner „Rekordbox-Import“ anlegen", False),
                 ("bpm", "BPM (Rekordbox gewinnt)", True), ("key", "Tonart (Rekordbox gewinnt)", True),
                 ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
                 ("replace", "Vorhandene Raster und Cues ersetzen", False)):
@@ -178,8 +192,8 @@ class PreferencesWindow(Gtk.Window):
 
         return _page(
             _note("Vorgaben für den Abgleich-Dialog; dort lässt sich jeder Wert noch ändern."),
-            _heading("iTunes: bei Abweichungen"), grid, self._it_added, self._it_playlists,
-            _heading("Rekordbox"), *rb_boxes, ms_row)
+            _heading("Rekordbox: bei Abweichungen"), rb_grid, *rb_boxes, ms_row,
+            _heading("iTunes: bei Abweichungen"), grid, self._it_added, self._it_playlists)
 
     def _deck_page(self, settings):
         self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
@@ -253,6 +267,7 @@ class PreferencesWindow(Gtk.Window):
             "sync_itunes_added": self._it_added.get_active(),
             "sync_itunes_playlists": self._it_playlists.get_active(),
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
+            "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "rekordbox_mp3_ms": self._mp3_ms.get_value(),
             "deck_snap": self._snap.get_active(),
             "deck_loop_beats": LOOP_SIZES[self._loop_sizes.get_selected()],

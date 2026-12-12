@@ -13,7 +13,7 @@ from gi.repository import Gtk, Gio, GLib
 
 import externalsync as ex
 import importer
-from models import Copy, Cue
+from models import COLOR_LABELS, Copy, Cue, format_rating
 
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
@@ -26,11 +26,13 @@ def _label(text="", **props):
 class SyncWindow(Gtk.Window):
     """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
 
-    def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None):
+    def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None,
+                 rekordbox=None):
         super().__init__(title=f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
         self.set_default_size(640, -1)
         self.kind, self.records, self.result = kind, records, result
         self.library, self.itunes, self._on_apply = library, itunes, on_apply
+        self.rekordbox = rekordbox                     # ex.RekordboxData (für die Playlists)
         self._settings = settings if settings is not None else {}
         self._changes, self._nodes = [], []
 
@@ -47,25 +49,24 @@ class SyncWindow(Gtk.Window):
                               "und Händler werden nie geleert; bei den Exemplaren entspricht „Ersetzen“ "
                               "„Leere füllen“, es wird nie ein Exemplar gelöscht). Kaufdatum und Händler kommen aus den "
                               "datePurchased-Playlists, bei mehreren gilt das früheste."))
-            grid = Gtk.Grid(column_spacing=12, row_spacing=4)
-            saved_modes = self._settings.get("sync_itunes_modes")
-            saved_modes = saved_modes if isinstance(saved_modes, dict) else {}
-            for row, (name, text, _t) in enumerate(ex.TAG_FIELDS):
-                label = Gtk.Label(label=text, xalign=0, hexpand=True)
-                choice = Gtk.DropDown.new_from_strings(["Ignorieren", "Leere füllen", "Ersetzen"])
-                mode = saved_modes.get(name, "fill")
-                choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
-                choice.connect("notify::selected", lambda *_a: self._refresh())
-                grid.attach(label, 0, row, 1, 1)
-                grid.attach(choice, 1, row, 1, 1)
-                self._mode_boxes[name], self._mode_labels[name] = choice, label
-            box.append(grid)
+            box.append(self._mode_grid(ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
             self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                              bool(self._settings.get("sync_itunes_added", True)))
             self._add_option(box, "playlists", "Übrige Playlists als Ordner „iTunes-Import“ anlegen "
                              "(ohne datePurchased und eingebaute Listen)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
         else:
+            box.append(_label("Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
+                              "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
+                              "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
+                              "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
+                              "als Format eines Exemplars."))
+            box.append(self._mode_grid(ex.REKORDBOX_FIELDS, "sync_rekordbox_modes",
+                                       ex.REKORDBOX_DEFAULT_MODES))
+            self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
+                             self._rb_default("added", True))
+            self._add_option(box, "playlists", "Playlists als Ordner „Rekordbox-Import“ anlegen",
+                             self._rb_default("playlists", False))
             self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
             self._add_option(box, "key", "Tonart (Rekordbox gewinnt)", self._rb_default("key", True))
             self._add_option(box, "grid", "Beatgrid", self._rb_default("grid", True))
@@ -104,6 +105,30 @@ class SyncWindow(Gtk.Window):
         self.set_default_widget(self._apply_button)
         self._fill_details()
         self._refresh()
+
+    def _mode_grid(self, fields, settings_key, defaults):
+        """Tabelle „Feld: Ignorieren / Leere füllen / Ersetzen“ für die Felder eines Abgleichs."""
+        grid = Gtk.Grid(column_spacing=12, row_spacing=4)
+        saved_modes = self._settings.get(settings_key)
+        saved_modes = saved_modes if isinstance(saved_modes, dict) else {}
+        for row, (name, text, _t) in enumerate(fields):
+            label = Gtk.Label(label=text, xalign=0, hexpand=True)
+            choice = Gtk.DropDown.new_from_strings(["Ignorieren", "Leere füllen", "Ersetzen"])
+            mode = saved_modes.get(name, defaults.get(name, "fill"))
+            choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
+            choice.connect("notify::selected", lambda *_a: self._refresh())
+            grid.attach(label, 0, row, 1, 1)
+            grid.attach(choice, 1, row, 1, 1)
+            self._mode_boxes[name], self._mode_labels[name] = choice, label
+        return grid
+
+    def _modes(self):
+        return {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()}
+
+    def _show_mode_counts(self, fields, notes, counts):
+        for name, text, _t in fields:
+            self._mode_labels[name].set_text(
+                f"{text}: {notes['diffs'][name]} abweichend, {counts.get(name, 0)} werden geändert")
 
     def _rb_default(self, name, default):
         saved = self._settings.get("sync_rekordbox")
@@ -163,7 +188,7 @@ class SyncWindow(Gtk.Window):
 
         if self.kind == "itunes":
             self._changes, notes = ex.plan_itunes(
-                self.records, r, {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
+                self.records, r, self._modes(),
                 added=opts["added"], format_of=importer.format_from_tag,
                 new_copy=lambda fmt, label, catalog, released: Copy(
                     format=fmt, label=label, catalog_number=catalog, date_released=released))
@@ -172,9 +197,7 @@ class SyncWindow(Gtk.Window):
                 mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
                 self._nodes = ex.playlist_nodes(self.itunes, mapping)
             counts = ex.count_kinds(self._changes)
-            for name, text, _t in ex.TAG_FIELDS:
-                self._mode_labels[name].set_text(
-                    f"{text}: {notes['diffs'][name]} abweichend, {counts.get(name, 0)} werden geändert")
+            self._show_mode_counts(ex.TAG_FIELDS, notes, counts)
             lines = [f"Hinzufügedatum: {counts.get('added', 0)} · Kennungen: {counts.get('id', 0)}",
                      f"Ohne datePurchased-Playlist: {notes['no_purchase']} · "
                      f"ohne File-Exemplar (Kaufdatum nicht setzbar): {notes['no_file_copy']}"]
@@ -189,12 +212,27 @@ class SyncWindow(Gtk.Window):
             self._changes, notes = ex.plan_rekordbox(
                 self.records, r, lambda d: Cue.from_dict(d), bpm=opts["bpm"], key=opts["key"],
                 grid=opts["grid"], cues=opts["cues"], replace=opts["replace"],
-                shift=self._shift_for)
+                shift=self._shift_for, modes=self._modes(), added=opts["added"],
+                format_of=importer.format_from_tag,
+                new_copy=lambda fmt, label, catalog, released: Copy(
+                    format=fmt, label=label, catalog_number=catalog, date_released=released))
+            self._nodes = []
+            if opts["playlists"] and self.rekordbox is not None:
+                mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
+                self._nodes = ex.rekordbox_playlist_nodes(self.rekordbox, mapping)
             counts = ex.count_kinds(self._changes)
-            lines = ["Änderungen an Tracks: " + " · ".join([
+            self._show_mode_counts(ex.REKORDBOX_FIELDS, notes, counts)
+            lines = ["Weitere Änderungen an Tracks: " + " · ".join([
                 f"BPM: {counts.get('bpm', 0)}", f"Tonart: {counts.get('key', 0)}",
                 f"Raster: {counts.get('grid', 0)}", f"Cues: {counts.get('cues', 0)}",
-                f"Kennungen: {counts.get('id', 0)}"])]
+                f"Hinzufügedatum: {counts.get('added', 0)}", f"Kennungen: {counts.get('id', 0)}"])]
+            if opts["playlists"]:
+                folders, lists = count_nodes(self._nodes)
+                lines.append(f"Neue Playlists: {lists} in {folders} Ordnern")
+            self._change_lines = change_lines(self._changes)
+            if notes["extras"]:
+                self._change_lines += ["", "Exemplare, die Rekordbox nicht nennt (bleiben bestehen):"]
+                self._change_lines += ["  " + line for line in notes["extras"][:25]]
             extra = []
             if notes["duplicates"]:
                 extra.append(f"{notes['duplicates']} Tracks mit mehreren Rekordbox-Einträgen "
@@ -233,8 +271,18 @@ def change_lines(changes):
             continue
         shown[c.kind] = shown.get(c.kind, 0) + 1
         label = ex.FIELD_LABELS.get(c.kind, "Hinzufügedatum" if c.kind == "added" else c.kind)
-        lines.append(f"{label}: „{c.old or ''}“ -> „{c.new or ''}“   [{c.track.artist} - {c.track.title}]")
+        old, new = _shown(c.kind, c.old), _shown(c.kind, c.new)
+        lines.append(f"{label}: „{old}“ -> „{new}“   [{c.track.artist} - {c.track.title}]")
     return ["Geplante Änderungen (je Feld die ersten 25):"] + lines if lines else []
+
+
+def _shown(kind, value):
+    """Wert für die Detailliste: Sterne bzw. Farbname statt Zahl bzw. Schlüssel."""
+    if kind == "rating":
+        return format_rating(value) or "keine"
+    if kind == "color":
+        return COLOR_LABELS.get(value or "", value) if value else "keine"
+    return value or ""
 
 
 def count_nodes(nodes):
@@ -286,7 +334,7 @@ def start(win, kind, library, show_info, on_apply, settings=None):
                 if kind == "itunes":
                     box["data"] = ex.read_itunes(path)
                 else:
-                    box["records"] = ex.read_rekordbox(path)
+                    box["rekordbox"] = ex.read_rekordbox(path)
             except Exception as err:                    # defekte Datei, falsches Format …
                 box["error"] = err
             GLib.idle_add(finished)
@@ -296,15 +344,17 @@ def start(win, kind, library, show_info, on_apply, settings=None):
             if "error" in box:
                 show_info("Datei nicht lesbar", f"{box['error']}")
                 return GLib.SOURCE_REMOVE
+            data = rekordbox = None
             if kind == "itunes":
                 data = box["data"]
                 records = data.records
             else:
-                data, records = None, box["records"]
+                rekordbox = box["rekordbox"]
+                records = rekordbox.records
             result = ex.match(records.values(), library.values())
             SyncWindow(win, kind, records, result, library,
                        lambda changes, nodes, options: on_apply(kind, changes, nodes, options),
-                       itunes=data, settings=settings).present()
+                       itunes=data, settings=settings, rekordbox=rekordbox).present()
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=work, daemon=True).start()
