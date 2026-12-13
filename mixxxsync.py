@@ -160,6 +160,7 @@ class Plan:
     to_mixxx: list = field(default_factory=list)       # Tracks, die in Mixxx neu angelegt werden
     from_mixxx: list = field(default_factory=list)     # MixxxTracks, die in die Mediathek kommen
     missing_files: int = 0                             # Mixxx-Tracks ohne Datei (bleiben außen vor)
+    no_file: int = 0                                   # unsere Tracks, deren Datei hier fehlt
     only_mixxx: int = 0                                # Tracks, die nur Mixxx kennt
     pl_create: list = field(default_factory=list)      # (Pfad-Tupel, Track-ids)
     pl_push: list = field(default_factory=list)        # (Pfad-Tupel, Mixxx-id, Track-ids)
@@ -202,8 +203,11 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
             continue
         mt = by_path.get(mixxxdb.norm_path(track.path))
         if mt is None or mt.deleted:
-            if opts.get("create") and os.path.isfile(track.path):
-                result.to_mixxx.append(track)
+            if opts.get("create"):
+                if os.path.isfile(track.path):
+                    result.to_mixxx.append(track)
+                else:
+                    result.no_file += 1
             continue
         matched_mixxx.add(mt.id)
         result.pairs.append((track, mt))

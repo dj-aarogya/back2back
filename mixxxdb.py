@@ -347,9 +347,10 @@ def read(path):
                              f"(Schema {SCHEMA_MIN}) oder neuer.")
         tracks = {}
         for (tid, location, title, artist, album, bpm, key, key_id, rating, color, rate, beats,
-             beats_version, deleted) in db.execute(
+             beats_version, deleted, missing) in db.execute(
                 "SELECT l.id, tl.location, l.title, l.artist, l.album, l.bpm, l.key, l.key_id, "
-                "l.rating, l.color, l.samplerate, l.beats, l.beats_version, l.mixxx_deleted "
+                "l.rating, l.color, l.samplerate, l.beats, l.beats_version, l.mixxx_deleted, "
+                "tl.fs_deleted "
                 "FROM library l JOIN track_locations tl ON l.location = tl.id"):
             rate = int(rate or 0)
             if not rate and beats_version and location and os.path.isfile(location):
@@ -360,7 +361,7 @@ def read(path):
                 key=key_from_mixxx(key_id, key), rating=int(rating or 0),
                 color=color_from_mixxx(color), rate=rate,
                 grid=grid_from_mixxx(decode_beats(beats_version, beats), rate),
-                deleted=bool(deleted))
+                deleted=bool(deleted) or bool(missing))   # „Fehlende Tracks“ zeigt Mixxx nicht an
         for track_id, kind, position, length, hotcue, label, color in db.execute(
                 "SELECT track_id, type, position, length, hotcue, label, color FROM cues "
                 "ORDER BY track_id, hotcue, position"):

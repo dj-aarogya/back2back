@@ -161,6 +161,9 @@ class MixxxWindow(Gtk.Window):
                          f"(auch in „{ms.IMPORT_FOLDER}“ fehlen sie).")
         if opts["import"] == "base" and not opts["base_folder"]:
             lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Allgemein) – es wird nichts übernommen.")
+        if plan.no_file:
+            lines.append(f"{plan.no_file} Track(s) aus Back2Back werden nicht in Mixxx angelegt: "
+                         "ihre Audiodatei fehlt auf diesem Gerät."))
         if plan.missing_files:
             lines.append(f"{plan.missing_files} Mixxx-Track(s) ohne Datei bleiben außen vor.")
         if opts["playlists"]:
