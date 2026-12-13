@@ -192,7 +192,7 @@ class PreferencesWindow(Gtk.Window):
         grid = Gtk.Grid(row_spacing=4, column_spacing=12)
         for row, (name, text, _t) in enumerate(ex.TAG_FIELDS):
             choice = Gtk.DropDown.new_from_strings(MODE_LABELS)
-            mode = modes.get(name, "fill")
+            mode = modes.get(name, ex.DEFAULT_MODES.get(name, "fill"))
             choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
             grid.attach(Gtk.Label(label=text, xalign=0, hexpand=True), 0, row, 1, 1)
             grid.attach(choice, 1, row, 1, 1)
@@ -234,9 +234,26 @@ class PreferencesWindow(Gtk.Window):
 
         return _page(
             _note("Vorgaben für den Abgleich-Dialog; dort lässt sich jeder Wert noch ändern."),
-            _heading("Rekordbox: bei Abweichungen"), rb_grid, *rb_boxes,
+            _heading("Rekordbox"),
+            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox"),
+            *rb_boxes,
             self._mp3_expert(ms_row),
-            _heading("iTunes: bei Abweichungen"), grid, self._it_added, self._it_playlists)
+            _heading("iTunes"),
+            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"),
+            self._it_added, self._it_playlists)
+
+    def _modes_expert(self, grid, boxes, defaults, source):
+        """Feld-Tabelle (Ignorieren / Leere füllen / Ersetzen) als Experteneinstellung."""
+        section = self._expert.section(
+            _note(f"Was bei Abweichungen zwischen {source} und der Mediathek geschehen soll: "
+                  f"„Leere füllen“ übernimmt nur, wo die Mediathek nichts hat, „Ersetzen“ übernimmt "
+                  f"immer (auch leere Werte), „Ignorieren“ lässt das Feld aus."),
+            grid,
+            changed=lambda: any(ex.MODES[c.get_selected()] != defaults.get(n, "fill")
+                                for n, c in boxes.items()))
+        for choice in boxes.values():
+            self._expert.watch(choice, "notify::selected")
+        return section
 
     def _mp3_expert(self, row):
         section = self._expert.section(row, changed=lambda: self._mp3_ms.get_value() != DEFAULT_MP3_MS)
