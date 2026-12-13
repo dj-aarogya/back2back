@@ -140,7 +140,39 @@ def write_json(path, data):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
+
+
+# ---------- Dateien auf Netzlaufwerken ----------
+# SMB-Freigaben (gvfs, cifs) können oft keine Rechte oder erweiterten Attribute setzen und
+# manchmal keine Datei beim Umbenennen ersetzen; das darf den Abgleich nicht scheitern lassen.
+def replace_file(tmp, path):
+    """Wie os.replace; ersetzt das Laufwerk keine vorhandene Datei, wird sie erst entfernt."""
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        if not os.path.exists(path):
+            raise
+        os.remove(path)
+        os.rename(tmp, path)
+
+
+def copy_file(source, target):
+    """Kopiert Inhalt und, soweit das Ziel es zulässt, Zeitstempel und Rechte.
+
+    Gibt True zurück, wenn die Änderungszeit übernommen wurde."""
+    shutil.copyfile(source, target)
+    try:
+        shutil.copystat(source, target)
+        return True
+    except OSError:
+        pass
+    try:
+        st = os.stat(source)
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+        return True
+    except OSError:
+        return False
 
 
 def empty_state():
@@ -341,8 +373,11 @@ def copy_audio(jobs, progress=None, cancelled=None):
         try:
             os.makedirs(os.path.dirname(job.target), exist_ok=True)
             tmp = job.target + ".teil"
-            shutil.copy2(job.source, tmp)
-            os.replace(tmp, job.target)
+            kept_time = copy_file(job.source, tmp)
+            replace_file(tmp, job.target)
+            if not kept_time:               # Ziel nimmt keine Zeit an: Quelle angleichen, sonst
+                st = os.stat(job.target)    # gälte die Kopie beim nächsten Mal als neuer
+                os.utime(job.source, ns=(st.st_atime_ns, st.st_mtime_ns))
         except OSError as err:
             problems.append(f"{job.source}: {err}")
         if progress:
@@ -359,7 +394,7 @@ def backup_remote(folder, keep=10):
     os.makedirs(target_folder, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     target = os.path.join(target_folder, f"back2back-netz-{stamp}.json")
-    shutil.copy2(source, target)
+    copy_file(source, target)
     for old in sorted(os.listdir(target_folder))[:-keep]:
         try:
             os.remove(os.path.join(target_folder, old))
