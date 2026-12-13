@@ -54,7 +54,7 @@ class SyncWindow(Gtk.Window):
         if kind == "itunes":
             self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                              bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Übrige Playlists in den Ordner „iTunes-Import“ übernehmen "
+            self._add_option(box, "playlists", "Übrige Playlists nach „Abgleich → iTunes“ übernehmen "
                              "(ohne datePurchased und eingebaute Listen; ein vorhandener Ordner "
                              "wird aktualisiert)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
@@ -68,7 +68,7 @@ class SyncWindow(Gtk.Window):
         else:
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
-            self._add_option(box, "playlists", "Playlists in den Ordner „Rekordbox-Import“ übernehmen "
+            self._add_option(box, "playlists", "Playlists nach „Abgleich → Rekordbox“ übernehmen "
                              "(ein vorhandener Ordner wird aktualisiert)",
                              self._rb_default("playlists", False))
             self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
@@ -181,6 +181,8 @@ class SyncWindow(Gtk.Window):
         missing = [t for t in self.library.values()
                    if t.id not in matched_ids and t.id not in ambiguous_ids]
         self._missing = len(missing)
+        self._lists = {"missing": [t.id for t in missing],                # für „Abgleich → …“
+                       "ambiguous": [t.id for t in self.library.values() if t.id in ambiguous_ids]}
         if missing:
             lines.append(f"Tracks der Mediathek ohne Treffer in {TITLES[self.kind]} ({len(missing)}):")
             for t in missing[:DETAIL_LIMIT]:
@@ -284,18 +286,18 @@ class SyncWindow(Gtk.Window):
             # Ohne Playlists in der Quelle bleibt der Import-Ordner, wie er ist (sonst würde er geleert).
             self._no_source_playlists = True
             lines.append(f"Playlists: {SOURCE_FILES[self.kind]} enthält keine Playlists – "
-                         f"der Ordner „{ex.IMPORT_FOLDERS[self.kind]}“ bleibt unverändert.")
+                         f"„Abgleich → {ex.IMPORT_FOLDERS[self.kind]}“ bleibt unverändert.")
             return
         diff = ex.diff_playlists(self._existing, self._nodes)
         self._playlist_diff = diff
         folder = ex.IMPORT_FOLDERS[self.kind]
-        lines.append(f"{diff.summary()} (Ordner „{folder}“"
+        lines.append(f"{diff.summary()} („Abgleich → {folder}“"
                      + (", wird angelegt)" if self._existing is None else ")"))
         if diff.lines:
             shown = diff.lines[:60]
             more = len(diff.lines) - len(shown)
             self._change_lines += ([""] if self._change_lines else []) + \
-                [f"Playlists in „{folder}“ (+ neu, ~ andere Tracks, − entfernt):"] + \
+                [f"Playlists in „Abgleich → {folder}“ (+ neu, ~ andere Tracks, − entfernt):"] + \
                 ["  " + line for line in shown] + ([f"  … und {more} weitere"] if more else [])
 
     def _source_has_playlists(self):
@@ -325,6 +327,7 @@ class SyncWindow(Gtk.Window):
         opts = self.options()
         if getattr(self, "_no_source_playlists", False):
             opts["playlists"] = False                   # Import-Ordner nicht leeren
+        opts["lists"] = self._lists
         self._on_apply(self._changes, self._nodes, opts)
         self.close()
 

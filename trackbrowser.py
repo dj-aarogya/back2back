@@ -12,7 +12,7 @@ from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
                     Track, color_label, format_bpm, format_rating)
-from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids, is_import_item
+from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, collect_ids, is_import_item
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
 # Kaskade: jede Spalte zeigt nur Werte, die zu den Auswahlen links davon passen.
@@ -409,7 +409,7 @@ class TrackBrowser(Gtk.Paned):
 
     def _tracks_for(self, item):
         lib = self.library
-        if item.kind == "source" and item.key != PLAYLISTS:
+        if item.kind == "source" and item.key not in (PLAYLISTS, SYNC):
             return self._source_tracks(item.key)
         # Playlist, Ordner, Datumsgruppe oder Source "Playlists": über Referenzen
         return [lib[i] for i in collect_ids(item) if i in lib]

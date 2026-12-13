@@ -14,6 +14,7 @@ from gi.repository import Gtk, Gio, GLib
 import analysis
 import expert
 from checktree import CheckTree, children as _children
+from sourcelist import SYNC
 import pioneerexport as pe
 
 
@@ -31,7 +32,9 @@ class ExportWindow(Gtk.Window):
         self.tracks_of_item, self.playlists_source = tracks_of_item, playlists_source
         self.settings, self.schedule_save = settings, schedule_save
         self._folder = settings.get("export_folder", "")
-        self._tree = CheckTree(self.sources, settings.get("export_marks"), on_change=self._refresh)
+        # „Abgleich“ (Listen und Playlists aus anderen Programmen) ist anfangs nicht angehakt
+        self._tree = CheckTree(self.sources, settings.get("export_marks"), on_change=self._refresh,
+                               default=lambda source: source.key != SYNC)
         self._cancel = threading.Event()
         self._running = False
 

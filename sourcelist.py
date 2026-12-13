@@ -4,12 +4,13 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
 from autolists import MONTHS, build_date_tree
-from externalsync import IMPORT_FOLDERS, find_import_folder, match_nodes
+from externalsync import IMPORT_FOLDERS, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
 LIBRARY = "library"
 PLAYLISTS = "playlists"
 GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exemplare
+SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordbox, iTunes, Mixxx
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
 
 # Feste Sources: (key, Titel, Icon-Name)
@@ -21,7 +22,11 @@ SOURCES = [
     ("cassette",  "Cassette",  "media-tape-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
+    (SYNC,        "Abgleich",  "emblem-synchronizing-symbolic"),   # nur sichtbar, wenn nicht leer
 ]
+
+# Listen je Abgleich-Quelle (Stand des letzten Abgleichs): (Schlüssel, Titel; {} = Name der Quelle)
+SYNC_LISTS = (("missing", "Fehlt in {}"), ("ambiguous", "Unklar zugeordnet"))
 
 SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
 
@@ -78,24 +83,18 @@ def collect_ids(item):
 
 
 def is_import_item(item):
-    """True für den Ordner einer Abgleich-Quelle („Rekordbox-Import“, „iTunes-Import“ direkt unter
-    „Playlists“) und alles darin. Dort wird nichts abgelegt: der nächste Abgleich würde es ohnehin
-    überschreiben."""
+    """True für alles unter der Source „Abgleich“ (Einträge der Quellen, ihre Playlists und
+    Listen). Dort wird nichts abgelegt: der nächste Abgleich würde es ohnehin überschreiben."""
     node = item
-    while node is not None:
-        parent = node.parent_item
-        if (node.kind == "folder" and parent is not None and parent.is_source
-                and parent.key == PLAYLISTS and node.title in IMPORT_FOLDERS.values()):
-            return True
-        node = parent
-    return False
+    while node.parent_item is not None:
+        node = node.parent_item
+    return node is not item and node.is_source and node.key == SYNC
 
 
 def is_import_root(item):
-    """True nur für den Ordner der Abgleich-Quelle selbst (nicht für seinen Inhalt)."""
+    """True nur für den Eintrag einer Abgleich-Quelle selbst („Abgleich → Rekordbox“)."""
     parent = item.parent_item
-    return (item.kind == "folder" and parent is not None and parent.is_source
-            and parent.key == PLAYLISTS and item.title in IMPORT_FOLDERS.values())
+    return parent is not None and parent.is_source and parent.key == SYNC
 
 
 def is_inside(node, ancestor):
@@ -131,8 +130,11 @@ class SourceList(Gtk.ListView):
         self.sources = {}
         for key, title, icon in sources:
             src = Item(title, icon, key=key, kind="source")
-            self.root.append(src)
+            if key != SYNC:                  # „Abgleich“ erscheint erst, wenn es etwas enthält
+                self.root.append(src)
             self.sources[key] = src
+        if SYNC in self.sources:
+            self.sources[SYNC].children.connect("items-changed", lambda *_a: self._show_sync())
 
         self.tree = Gtk.TreeListModel.new(
             self.root, False, False,         # passthrough=False, autoexpand=False
@@ -328,6 +330,22 @@ class SourceList(Gtk.ListView):
             _, row = self._find_row(source)
             if row is not None:
                 row.set_expanded(False)
+
+    def visible_sources(self):
+        """Die Sources, die gerade in der Seitenleiste stehen (ohne leeres „Abgleich“)."""
+        return [self.root.get_item(i) for i in range(self.root.get_n_items())]
+
+    def _show_sync(self):
+        """Source „Abgleich“ nur zeigen, wenn sie Einträge hat."""
+        source = self.sources[SYNC]
+        found, pos = self.root.find(source)
+        if source.children.get_n_items() and not found:
+            self.root.append(source)
+            _pos, row = self._find_row(source)
+            if row is not None:
+                row.set_expanded(True)
+        elif not source.children.get_n_items() and found:
+            self.root.remove(pos)
 
     # ---------- Hilfen ----------
     def _find_row(self, item):
@@ -531,7 +549,7 @@ class SourceList(Gtk.ListView):
         if row is None:
             return None
         item = row.get_item()
-        if not item.renamable:
+        if not item.renamable or is_import_item(item):     # Abgleich-Einträge bleiben, wo sie sind
             return None
         self._drag_item = item
         return Gdk.ContentProvider.new_for_value(GObject.Value(Item, item))
@@ -651,7 +669,7 @@ class SourceList(Gtk.ListView):
     def add_item(self, source_key, title, icon="", track_ids=None,
                  parent=None, kind="entry"):
         parent = parent or self.sources[source_key]
-        item = Item(title, icon, key=source_key, kind=kind, track_ids=track_ids)
+        item = Item(title, icon, key=parent.key, kind=kind, track_ids=track_ids)
         item.parent_item = parent
         item.connect("notify::title", self._on_title_notify)
         parent.children.append(item)
@@ -683,14 +701,51 @@ class SourceList(Gtk.ListView):
 
     # ---------- API: Playlists aus einem Abgleich ----------
     def import_folder(self, kind, create=False):
-        """Ordner der Playlists aus Rekordbox, iTunes bzw. Mixxx („Rekordbox-Import“) oder None;
-        mit create wird der Ordner angelegt, wenn es keinen gibt."""
-        top = self.sources[PLAYLISTS].children
-        items = [top.get_item(i) for i in range(top.get_n_items())]
-        index = find_import_folder([(item.kind, item.title) for item in items], kind)
-        if index is not None:
-            return items[index]
-        return self.add_folder(IMPORT_FOLDERS[kind]) if create else None
+        """Eintrag der Quelle unter „Abgleich“ („Abgleich → Rekordbox“) oder None; mit create
+        wird er angelegt (in der Reihenfolge Rekordbox, iTunes, Mixxx)."""
+        source = self.sources[SYNC]
+        store = source.children
+        items = [store.get_item(i) for i in range(store.get_n_items())]
+        title = IMPORT_FOLDERS[kind]
+        for item in items:
+            if item.title == title:
+                return item
+        if not create:
+            return None
+        order = list(IMPORT_FOLDERS.values())
+        item = Item(title, "folder-symbolic", key=SYNC, kind="folder")
+        item.parent_item = source
+        position = sum(1 for i in items if i.title in order and order.index(i.title) < order.index(title))
+        store.insert(position, item)
+        return item
+
+    def set_sync_lists(self, kind, lists):
+        """Setzt die Listen einer Abgleich-Quelle (siehe SYNC_LISTS): lists = {Schlüssel: Track-ids}.
+        Leere Listen entfallen; der Eintrag der Quelle wird bei Bedarf angelegt."""
+        folder = self.import_folder(kind, create=any(lists.values()))
+        if folder is None:
+            return
+        store = folder.children
+        for i in reversed(range(store.get_n_items())):
+            if store.get_item(i).kind == "entry":
+                store.remove(i)
+        position = 0
+        for key, title in SYNC_LISTS:
+            ids = list(lists.get(key) or [])
+            if ids:
+                entry = Item(title.format(folder.title), "dialog-question-symbolic" if key == "ambiguous"
+                             else "edit-find-symbolic", key=SYNC, kind="entry", track_ids=ids)
+                entry.parent_item = folder
+                entry.list_key = key
+                store.insert(position, entry)
+                position += 1
+
+    def sync_lists(self, folder):
+        """{Schlüssel: Track-ids} der Listen eines Abgleich-Eintrags (Gegenstück zu set_sync_lists)."""
+        store = folder.children
+        return {getattr(item, "list_key", ""): list(item.track_ids)
+                for item in (store.get_item(i) for i in range(store.get_n_items()))
+                if item.kind == "entry"}
 
     def sync_tree(self, parent, nodes):
         """Gleicht die Kinder von parent mit dem Baum nodes ab (Format von storage): vorhandene
@@ -698,6 +753,8 @@ class SourceList(Gtk.ListView):
         Reihenfolge folgt nodes. Zuordnung wie externalsync.match_nodes."""
         store = parent.children
         current = [store.get_item(i) for i in range(store.get_n_items())]
+        lists = [item for item in current if item.kind == "entry"]          # bleiben vorn stehen
+        current = [item for item in current if item.kind != "entry"]
         pairs, gone = match_nodes(
             current, nodes,
             lambda n: n["type"] if isinstance(n, dict) else n.kind,
@@ -715,7 +772,7 @@ class SourceList(Gtk.ListView):
             if node["type"] == "folder":
                 self.sync_tree(item, node["children"])
             ordered.append(item)
-        store.splice(0, store.get_n_items(), ordered)
+        store.splice(0, store.get_n_items(), lists + ordered)
         for item in gone:
             self.emit("item-removed", item)
 

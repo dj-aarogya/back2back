@@ -1,7 +1,8 @@
 """Speichern und Laden als JSON.
 
 Gespeichert werden alle Tracks (mit ihren Exemplaren), die Playlist-Struktur (Ordner und
-Playlists mit Track-Referenzen) und Einstellungen. Die Gruppen unter den Sources (Datumsordner,
+Playlists mit Track-Referenzen), unter "sync" die Einträge der Source „Abgleich“ (Playlists und
+Listen je Quelle; sie bleiben auf diesem Gerät) und Einstellungen. Die Gruppen unter den Sources (Datumsordner,
 "Abgegeben", Favoriten …) werden nicht gespeichert, sondern aus Tracks und Exemplaren abgeleitet.
 """
 import json
@@ -10,7 +11,8 @@ import os
 from gi.repository import GLib
 
 from models import Copy, Cue, Track
-from sourcelist import PLAYLISTS
+from externalsync import IMPORT_FOLDERS
+from sourcelist import PLAYLISTS, SYNC
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
@@ -38,6 +40,16 @@ def _export_nodes(parent):
     return nodes
 
 
+def _export_sync(sidebar):
+    """{Quelle: {"playlists": Knoten, "lists": {Schlüssel: Track-ids}}} der Source „Abgleich“."""
+    out = {}
+    for kind in IMPORT_FOLDERS:
+        folder = sidebar.import_folder(kind)
+        if folder is not None:
+            out[kind] = {"playlists": _export_nodes(folder), "lists": sidebar.sync_lists(folder)}
+    return out
+
+
 def save(path, library, sidebar, settings=None):
     """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen)."""
     data = {
@@ -51,6 +63,7 @@ def save(path, library, sidebar, settings=None):
             for t in library.values()
         ],
         "playlists": _export_nodes(sidebar.sources[PLAYLISTS]),
+        "sync": _export_sync(sidebar),
     }
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -94,4 +107,12 @@ def load(path, sidebar):
         library[track.id] = track
 
     _import_nodes(sidebar, data.get("playlists", []), None)
+    sync = data.get("sync")
+    for kind, entry in (sync.items() if isinstance(sync, dict) else ()):
+        if kind not in IMPORT_FOLDERS or not isinstance(entry, dict):
+            continue
+        folder = sidebar.import_folder(kind, create=True)
+        sidebar.set_sync_lists(kind, {k: [i for i in v if i in library]
+                                      for k, v in (entry.get("lists") or {}).items()})
+        _import_nodes(sidebar, entry.get("playlists") or [], folder)
     return library

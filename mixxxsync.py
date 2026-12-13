@@ -5,10 +5,10 @@ Farbe, Cues) entscheidet merge3 anhand des Stands nach dem letzten Abgleich (ges
 mixxx-abgleich.json neben der Mediathek, je Track über die feste Kennung uid), welche Seite
 geändert hat. Konflikte (beide geändert) gewinnt die gewählte Seite.
 
-Playlists: Unsere Playlists (ohne „Mixxx-Import“) erscheinen in Mixxx als Playlists namens
+Playlists: Unsere Playlists (ohne „Abgleich → Mixxx“) erscheinen in Mixxx als Playlists namens
 „Ordner / Playlist“; der Abgleich merkt sich, welche Mixxx-Playlist zu welcher gehört, und gleicht
 deren Tracks ebenfalls in beide Richtungen ab. Alle anderen Mixxx-Playlists und die Crates landen
-schreibgeschützt im Ordner „Mixxx-Import“.
+schreibgeschützt unter „Abgleich → Mixxx“.
 """
 import json
 import os
@@ -24,7 +24,7 @@ from models import Cue, HOT_CUE_COUNT
 FIELDS = [("tempo", "BPM und Beatgrid"), ("key", "Tonart"), ("rating", "Bewertung"),
           ("color", "Farbe"), ("cues", "Hot Cues, Loops und Haupt-Cue")]
 FIELD_LABELS = dict(FIELDS)
-IMPORT_FOLDER = "Mixxx-Import"
+IMPORT_FOLDER = "Mixxx"                  # Eintrag unter der Source „Abgleich“
 CRATES_FOLDER = "Crates"
 NAME_SEPARATOR = " / "
 TOLERANCE = 0.002                      # Sekunden: Rundung auf Frames ist viel feiner
@@ -167,8 +167,8 @@ class Plan:
     pl_pull: list = field(default_factory=list)        # (Pfad-Tupel, Mixxx-Track-ids)
     pl_delete: list = field(default_factory=list)      # (Pfad-Text, Mixxx-id)
     pl_conflicts: int = 0
-    pl_import: list = field(default_factory=list)      # MixxxPlaylist für „Mixxx-Import“
-    pl_import_changed: bool = False                    # „Mixxx-Import“ sähe danach anders aus
+    pl_import: list = field(default_factory=list)      # MixxxPlaylist für „Abgleich → Mixxx“
+    pl_import_changed: bool = False                    # „Abgleich → Mixxx“ sähe danach anders aus
 
     def counts(self):
         pull, push, conflicts = {}, {}, 0
@@ -187,8 +187,8 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
     """opts: fields (Menge der abzugleichenden Felder), prefer ("ours"/"theirs"), create (fehlende
     Tracks in Mixxx anlegen), import (Tracks, die nur Mixxx kennt: "none" = nicht übernehmen,
     "base" = nur solche unter base_folder, dem Basis-Pfad, "all" = alle), playlists (bool).
-    our_playlists: [(Pfad-Tupel, [Track-ids], schreibgeschützt?)] ohne „Mixxx-Import“;
-    existing_import: Inhalt des Ordners „Mixxx-Import“ (Knoten wie storage) oder None."""
+    our_playlists: [(Pfad-Tupel, [Track-ids], schreibgeschützt?)] ohne „Abgleich → Mixxx“;
+    existing_import: Inhalt des Ordners „Abgleich → Mixxx“ (Knoten wie storage) oder None."""
     result = Plan()
     by_path = {}
     for mt in mdata.tracks.values():
@@ -244,7 +244,7 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
 
 
 def import_nodes(playlists, ours_of):
-    """Knoten für „Mixxx-Import“: Mixxx-Playlists, darunter der Ordner „Crates“."""
+    """Knoten für „Abgleich → Mixxx“: Mixxx-Playlists, darunter der Ordner „Crates“."""
     nodes, crates = [], []
     for p in playlists:
         ids = [ours_of[i] for i in p.track_ids if i in ours_of]
@@ -359,7 +359,7 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
     """Führt den Plan aus (Mixxx muss geschlossen sein). Rückrufe für die Mediathek:
     import_tracks(Pfade) -> neue Tracks (schon in der Mediathek); set_playlist(Pfad-Tupel, ids,
     in_mixxx): Tracks der Playlist laut Mixxx, unsere Tracks außerhalb von in_mixxx bleiben;
-    import_tree(Knoten) für „Mixxx-Import“. Gibt (Bericht-dict, neuer Stand) zurück; im Bericht
+    import_tree(Knoten) für „Abgleich → Mixxx“. Gibt (Bericht-dict, neuer Stand) zurück; im Bericht
     nennt "present" unsere Track-ids, die es nun in Mixxx gibt (für finish_playlists)."""
     fields = [f for f, _l in FIELDS if f in opts.get("fields", ())]
     report = {"pull": 0, "push": 0, "created": 0, "imported": 0, "playlists": 0}

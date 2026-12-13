@@ -32,7 +32,7 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_import_item, is_inside
+from sourcelist import SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, is_import_item, is_inside
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor
 
@@ -91,6 +91,7 @@ def on_activate(app):
             os.replace(DATA_FILE, DATA_FILE + ".broken")       # nichts überschreiben
             print("Defekte Datei gesichert als", DATA_FILE + ".broken")
             sl.clear_source(PLAYLISTS)                          # evtl. halb geladene Playlists
+            sl.clear_source(SYNC)
             library = None
     if library is None:
         library = {}                                            # leer starten
@@ -371,12 +372,13 @@ def on_activate(app):
         if moved and settings.get("reorganize", True):
             organize(list(moved.values()))                      # Dateien folgen den neuen Daten
         made = ""
-        if options.get("playlists"):                            # Import-Ordner aktualisieren
+        sl.set_sync_lists(kind, options.get("lists") or {})     # „Fehlt in …“, „Unklar zugeordnet“
+        if options.get("playlists"):                            # „Abgleich → …“ aktualisieren
             folder = sl.import_folder(kind, create=bool(nodes))
             if folder is not None:
                 diff = externalsync.diff_playlists(storage._export_nodes(folder), nodes)
                 sl.sync_tree(folder, nodes)
-                made = f"\n{diff.summary()} (Ordner „{folder.title}“)."
+                made = f"\n{diff.summary()} („Abgleich → {folder.title}“)."
         deck.reset()                                            # geladener Track: Cues/Raster neu zeigen
         library_changed()
         counts = {}
@@ -400,13 +402,13 @@ def on_activate(app):
 
     def mixxx_tree(marks=None):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
-        Standard: alles unter „Playlists“; „Mixxx-Import“ fehlt."""
+        Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt."""
         playlists = sl.sources[PLAYLISTS]
         return CheckTree(
-            list(sl.sources.values()), settings.get("mixxx_marks") if marks is None else marks,
+            sl.visible_sources(), settings.get("mixxx_marks") if marks is None else marks,
             default=lambda source: source is playlists,
-            skip=lambda item: (item.kind == "folder" and item.parent_item is playlists
-                               and item.title == mixxxsync.IMPORT_FOLDER))
+            skip=lambda item: (item.parent_item is sl.sources[SYNC]
+                               and item.title == mixxxsync.IMPORT_FOLDER))   # „Abgleich → Mixxx“
 
     def our_playlists(tree=None):
         """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] der angehakten Einträge (siehe mixxx_tree).
@@ -553,6 +555,8 @@ def on_activate(app):
                       f"{err}\nMixxx blieb unverändert; Sicherungen: {backup}, {mixxx_backup}")
             return
         new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
+        sl.set_sync_lists("mixxx", {"missing": [t.id for t in library.values()
+                                                if t.id not in report["present"]]})
         try:
             save_now()                                          # erst die Mediathek, dann der Stand
             mixxxsync.save_base(mixxx_base_file, new_base)
@@ -648,6 +652,8 @@ def on_activate(app):
                 storage._import_nodes(sl, netsync.playlists_with_ids(plan.merged["playlists"], id_of), None)
             elif gone:
                 remove_from_playlists(sl.sources[PLAYLISTS], gone)
+            if gone:
+                sl.remove_track_refs(gone)                      # auch „Abgleich → …“
             if plan.settings_pull:
                 settings.update(plan.settings_pull)
                 apply_shared_settings()
@@ -684,7 +690,7 @@ def on_activate(app):
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
-            win, library, list(sl.sources.values()), browser._tracks_for,
+            win, library, sl.visible_sources(), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
     def open_preferences(_button=None, tab="general"):
