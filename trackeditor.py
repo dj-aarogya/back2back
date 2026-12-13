@@ -547,13 +547,16 @@ class TrackEditor(Gtk.Window):
 
     # ---------- Exemplarliste (ein Track) ----------
     def _build_copies_page(self):
-        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        # Einfacher Klick markiert, Doppelklick (oder Eingabetaste) bearbeitet
+        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE,
+                                 activate_on_single_click=False)
         self._list.connect("row-activated", lambda lb, row: self._edit_copy())
         scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=150,
                                     min_content_width=420, vexpand=True)
 
         buttons = Gtk.Box(spacing=8)
         for label, callback in (("Hinzufügen …", self._add_copy), ("Bearbeiten …", self._edit_copy),
+                                ("Duplizieren …", self._duplicate_copy),
                                 ("Entfernen", self._remove_copy)):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda b, cb=callback: cb())
@@ -615,6 +618,22 @@ class TrackEditor(Gtk.Window):
             self._refresh_copies(select=index)
 
         CopyEditor(self, copy, apply).present()
+
+    def _duplicate_copy(self):
+        """Legt eine Kopie des markierten Exemplars direkt dahinter an und öffnet sie zum
+        Bearbeiten; Abbrechen verwirft die Kopie."""
+        index = self._selected_index()
+        if index is None:
+            return
+        copy = dataclasses.replace(self._copies[index])
+
+        def apply(changes):
+            for name, value in changes.items():
+                setattr(copy, name, value)
+            self._copies.insert(index + 1, copy)
+            self._refresh_copies(select=index + 1)
+
+        CopyEditor(self, copy, apply, title="Exemplar duplizieren").present()
 
     def _remove_copy(self):
         index = self._selected_index()

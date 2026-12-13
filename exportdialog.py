@@ -13,28 +13,13 @@ from gi.repository import Gtk, Gio, GLib
 
 import analysis
 import expert
+from checktree import CheckTree, children as _children
 import pioneerexport as pe
 
-SEPARATOR = "\x1f"
 
 
 def _label(text="", **props):
     return Gtk.Label(label=text, xalign=0, wrap=True, **props)
-
-
-def _children(item):
-    store = item.children
-    return [] if store is None else [store.get_item(i) for i in range(store.get_n_items())]
-
-
-def parent_map(sources):
-    """Item -> Eltern-Item (None bei den Sources), aus der Baumstruktur selbst gewonnen."""
-    parents, stack = {}, [(s, None) for s in sources]
-    while stack:
-        item, parent = stack.pop()
-        parents[item] = parent
-        stack.extend((c, item) for c in _children(item))
-    return parents
 
 
 class ExportWindow(Gtk.Window):
@@ -46,10 +31,7 @@ class ExportWindow(Gtk.Window):
         self.tracks_of_item, self.playlists_source = tracks_of_item, playlists_source
         self.settings, self.schedule_save = settings, schedule_save
         self._folder = settings.get("export_folder", "")
-        self._parent = parent_map(self.sources)
-        self._checked = set()                       # angehakte Items
-        self._buttons = {}                          # Item -> CheckButton (nur die schon erzeugten)
-        self._updating = False
+        self._tree = CheckTree(self.sources, settings.get("export_marks"), on_change=self._refresh)
         self._cancel = threading.Event()
         self._running = False
 
@@ -59,13 +41,9 @@ class ExportWindow(Gtk.Window):
                           "als Playlists und Playlist-Ordner, so wie in der Sidebar (auch Favoriten, "
                           "Formate und Datumsgruppen)."))
 
-        tree = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        for source in self.sources:
-            tree.append(self._build(source))
-        scroller = Gtk.ScrolledWindow(child=tree, vexpand=True, min_content_height=240,
+        scroller = Gtk.ScrolledWindow(child=self._tree.widget(), vexpand=True, min_content_height=240,
                                       has_frame=True)
         box.append(scroller)
-        self._restore(settings.get("export_marks"))
         self._count = _label()
         box.append(self._count)
 
@@ -116,120 +94,9 @@ class ExportWindow(Gtk.Window):
         self.connect("close-request", self._on_close_request)
         self._refresh()
 
-    # ---------- Baum mit Häkchen ----------
-    def _build(self, item):
-        children = _children(item)
-        check = Gtk.CheckButton(label=item.title, active=item in self._checked)
-        self._buttons[item] = check
-        check.connect("toggled", self._on_toggled, item)
-        if not children:
-            return check
-        expander = Gtk.Expander()
-        expander.set_label_widget(check)
-        holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=18)
-        expander.set_child(holder)
-        built = []
-
-        def on_expand(exp, _pspec):
-            if exp.get_expanded() and not built:           # Kinder erst beim Aufklappen erzeugen
-                built.append(True)
-                for child in _children(item):
-                    holder.append(self._build(child))
-
-        expander.connect("notify::expanded", on_expand)
-        return expander
-
-    def _on_toggled(self, check, item):
-        if self._updating:
-            return
-        self._set(item, check.get_active())
-        self._refresh()
-
-    def _set(self, item, value, up=True):
-        """Haken setzen: für den ganzen Teilbaum, danach die Eltern neu bestimmen."""
-        self._updating = True
-        try:
-            self._set_down(item, value)
-            parent = self._parent.get(item)
-            while up and parent is not None:
-                state = all(c in self._checked for c in _children(parent))
-                self._apply(parent, state)
-                parent = self._parent.get(parent)
-        finally:
-            self._updating = False
-
-    def _set_down(self, item, value):
-        self._apply(item, value)
-        for child in _children(item):
-            self._set_down(child, value)
-
-    def _apply(self, item, value):
-        if value:
-            self._checked.add(item)
-        else:
-            self._checked.discard(item)
-        button = self._buttons.get(item)
-        if button is not None and button.get_active() != value:
-            button.set_active(value)
-
-    def _path(self, item):
-        names = []
-        while item is not None:
-            names.append(item.title)
-            item = self._parent.get(item)
-        return SEPARATOR.join(reversed(names))
-
-    def _all_items(self):
-        stack = list(self.sources)
-        while stack:
-            item = stack.pop()
-            yield item
-            stack.extend(_children(item))
-
-    def _restore(self, marks):
-        """Häkchen wie beim letzten Export. Standard: alles angehakt.
-
-        marks: Pfad -> angehakt, für alle Einträge beim letzten Export. Neue Einträge sind angehakt,
-        außer ihre schon bekannten Geschwister sind alle abgehakt (bzw., ohne solche, der Eintrag
-        darüber)."""
-        marks = dict(marks) if isinstance(marks, dict) else {}
-        cache = {}
-
-        def default(item):
-            if item in cache:
-                return cache[item]
-            path = self._path(item)
-            if path in marks:
-                value = bool(marks[path])
-            else:
-                parent = self._parent.get(item)
-                known = [marks[p] for p in (self._path(c) for c in _children(parent)) if p in marks] \
-                    if parent is not None else []
-                if known:
-                    value = any(known)
-                elif parent is not None:
-                    value = default(parent)
-                else:
-                    value = True
-            cache[item] = value
-            return value
-
-        def settle(item):                                  # Blätter laut default, Ordner aus den Kindern
-            kids = _children(item)
-            value = all([settle(c) for c in kids]) if kids else default(item)
-            self._apply(item, value)
-            return value
-
-        self._updating = True
-        try:
-            for source in self.sources:
-                settle(source)
-        finally:
-            self._updating = False
-
     def _remember(self):
         """Häkchen für den nächsten Export merken (auch beim Schließen ohne Export)."""
-        self.settings["export_marks"] = {self._path(i): i in self._checked for i in self._all_items()}
+        self.settings["export_marks"] = self._tree.marks()
 
     def _on_close_request(self, _window):
         if self._running:
@@ -242,15 +109,11 @@ class ExportWindow(Gtk.Window):
         self.settings[expert.KEY] = expanded
         self.schedule_save()
 
-    def _top_checked(self):
-        return [i for i in self._all_items()
-                if i in self._checked and (self._parent.get(i) is None or self._parent[i] not in self._checked)]
-
     # ---------- Auswahl ----------
     def _selection(self):
         """(Tracks, Playlist-Knoten) laut Häkchen."""
         seen, tracks = set(), []
-        for item in self._top_checked():
+        for item in self._tree.top_checked():
             for track in self.tracks_of_item(item):
                 if track.id not in seen:
                     seen.add(track.id)
@@ -266,7 +129,7 @@ class ExportWindow(Gtk.Window):
             if kids:
                 inner = [n for n in (node(c) for c in kids) if n is not None]
                 return {"type": "folder", "title": item.title, "children": inner} if inner else None
-            if item not in self._checked:
+            if item not in self._tree.checked:
                 return None
             ids = (list(item.track_ids) if item.kind == "playlist"
                    else [t.id for t in self.tracks_of_item(item)])

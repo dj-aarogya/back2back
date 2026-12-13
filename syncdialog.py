@@ -103,6 +103,7 @@ class SyncWindow(Gtk.Window):
         scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
                                     max_content_height=260, propagate_natural_height=True)
         expander = Gtk.Expander(label="Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
+        expander.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(expander)
 
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
@@ -315,7 +316,12 @@ class SyncWindow(Gtk.Window):
             return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
         return self.rekordbox is not None and any_list(self.rekordbox.playlists)
 
+    def _shrink(self):
+        """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
+        self.set_default_size(self.get_width(), -1)
+
     def _on_expert(self, expanded):
+        self._shrink()
         self._settings[expert.KEY] = expanded           # wird mit dem nächsten Sichern gespeichert
 
     # ---------- Anwenden ----------

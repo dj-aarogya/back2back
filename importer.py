@@ -578,9 +578,8 @@ def import_paths(paths, library, default_format="file", library_folder="",
 def managed_paths(tracks, library, base):
     """Dateien, die mit `tracks` aus der Mediathek verschwinden dürfen.
 
-    Das sind nur Dateien, die beim Import unter `base` kopiert wurden (der Track kennt seinen
-    Ursprungspfad in `origin`), dort noch liegen und von keinem anderen Track in `library`
-    benutzt werden. Dateien, die an ihrem Ort referenziert werden, gehören nie dazu."""
+    Das sind nur Dateien unter dem Basis-Pfad `base`, die von keinem anderen Track in `library`
+    benutzt werden. Dateien außerhalb des Basis-Pfads gehören nie dazu."""
     if not base:
         return []
     leaving = {id(t) for t in tracks}
@@ -588,7 +587,7 @@ def managed_paths(tracks, library, base):
     paths = []
     for track in tracks:
         path = track.path
-        if (track.origin and path and _inside(path, base) and os.path.isfile(path)
+        if (path and _inside(path, base) and os.path.isfile(path)
                 and path not in in_use and path not in paths):
             paths.append(path)
     return paths
