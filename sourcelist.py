@@ -77,6 +77,20 @@ def collect_ids(item):
     return ids
 
 
+def is_import_item(item):
+    """True für den Ordner einer Abgleich-Quelle („Rekordbox-Import“, „iTunes-Import“ direkt unter
+    „Playlists“) und alles darin. Dort wird nichts abgelegt: der nächste Abgleich würde es ohnehin
+    überschreiben."""
+    node = item
+    while node is not None:
+        parent = node.parent_item
+        if (node.kind == "folder" and parent is not None and parent.is_source
+                and parent.key == PLAYLISTS and node.title in IMPORT_FOLDERS.values()):
+            return True
+        node = parent
+    return False
+
+
 def is_inside(node, ancestor):
     """True, wenn node gleich ancestor ist oder darunter liegt."""
     while node is not None:
@@ -533,6 +547,11 @@ class SourceList(Gtk.ListView):
             return False
         if target.kind in ("group", "entry"):       # automatisch verwaltete Ordner nehmen nichts auf
             return False
+        if zone != "into" and target.parent_item is None:
+            return False
+        destination = target if zone == "into" else target.parent_item
+        if is_import_item(destination):             # Import-Ordner gleicht der Abgleich ab
+            return False
         return zone != "into" or target.kind in ("source", "folder")
 
     def _on_motion_item(self, target, x, y, list_item):
@@ -551,9 +570,9 @@ class SourceList(Gtk.ListView):
         return Gdk.DragAction.MOVE
 
     def _on_motion_tracks(self, target, x, y, list_item):
-        """Tracks lassen sich nur auf Playlists ablegen."""
+        """Tracks lassen sich nur auf Playlists ablegen (nicht auf die aus einem Abgleich)."""
         row = list_item.get_item()
-        if row is None or row.get_item().kind != "playlist":
+        if row is None or row.get_item().kind != "playlist" or is_import_item(row.get_item()):
             self._indicator.clear()
             return 0
         self._indicator.show(row_of(target.get_widget()), "drop-into")
@@ -608,7 +627,7 @@ class SourceList(Gtk.ListView):
         if row is None or not isinstance(value, str) or not value.startswith(TRACK_DND_PREFIX):
             return False
         tgt = row.get_item()
-        if tgt.kind != "playlist":
+        if tgt.kind != "playlist" or is_import_item(tgt):
             return False
         ids = [int(s) for s in value[len(TRACK_DND_PREFIX):].split(",") if s]
         self.add_tracks(tgt, ids)
