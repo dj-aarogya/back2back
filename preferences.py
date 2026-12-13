@@ -4,6 +4,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gio, GLib
 
+import expert
 import externalsync as ex
 import keys
 import theme
@@ -13,7 +14,9 @@ from models import COLOR_NAME_MAX, FORMATS, TRACK_COLORS
 from trackeditor import _wrap_dialog
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "sync", "deck", "colors", "shortcuts", "advanced")
+TABS = ("general", "sync", "deck", "colors", "shortcuts")
+DEFAULT_BACKUP_KEEP = 10
+DEFAULT_MP3_MS = -50
 
 
 def _loop_label(beats):
@@ -42,7 +45,9 @@ def _heading(text):
 
 
 class PreferencesWindow(Gtk.Window):
-    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Farben, Tastenkürzel, Erweitert.
+    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Farben, Tastenkürzel.
+
+    Selten gebrauchte Optionen stecken zugeklappt in „Experteneinstellungen“ (siehe expert.py).
 
     Beim Sichern wird on_apply(values) mit allen Werten (Schlüssel der Einstellungen) aufgerufen.
     Die Kürzel gelten schon beim Ändern und werden bei Abbrechen zurückgesetzt.
@@ -57,6 +62,7 @@ class PreferencesWindow(Gtk.Window):
         self._saved = False
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
+        self._expert = expert.ExpertGroup(settings.get(expert.KEY, False))
 
         pages = [self._general_page(settings), self._sync_page(settings), self._deck_page(settings),
                  self._colors_page(settings)]
@@ -64,14 +70,12 @@ class PreferencesWindow(Gtk.Window):
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
-        pages.append(self._advanced_page(settings))
-        labels.append("Erweitert")
 
         notebook = Gtk.Notebook()
         for page, text in zip(pages, labels):
             notebook.append_page(page, Gtk.Label(label=text))
         wanted = {"general": "Allgemein", "sync": "Abgleich", "deck": "Deck", "colors": "Farben",
-                  "shortcuts": "Tastenkürzel", "advanced": "Erweitert"}.get(tab, "Allgemein")
+                  "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
         if wanted in labels:
             notebook.set_current_page(labels.index(wanted))
         _wrap_dialog(self, notebook, self._on_ok)
@@ -135,13 +139,29 @@ class PreferencesWindow(Gtk.Window):
 
         # Sicherungen
         self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
-        self._backup_keep.set_value(float(settings.get("backup_keep", 10)))
-        open_backups = Gtk.Button(label="Ordner öffnen", sensitive=bool(self._backup_folder))
+        self._backup_keep.set_value(float(settings.get("backup_keep", DEFAULT_BACKUP_KEEP)))
+        open_backups = Gtk.Button(label="Sicherungsordner öffnen", sensitive=bool(self._backup_folder),
+                                  halign=Gtk.Align.START)
         open_backups.connect("clicked", self._on_open_backups)
         backup_row = Gtk.Box(spacing=8)
         backup_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
         backup_row.append(self._backup_keep)
-        backup_row.append(open_backups)
+        backup_expert = self._expert.section(
+            backup_row, changed=lambda: self._backup_keep.get_value() != DEFAULT_BACKUP_KEEP)
+        self._expert.watch(self._backup_keep, "value-changed")
+
+        # Künstler-Ausnahmen (Import)
+        self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
+                                        top_margin=6, bottom_margin=6, left_margin=6, right_margin=6)
+        self._exceptions.get_buffer().set_text("\n".join(
+            str(x) for x in settings.get("artist_exceptions", []) if str(x).strip()))
+        frame = Gtk.Frame(child=Gtk.ScrolledWindow(child=self._exceptions, min_content_height=120))
+        import_expert = self._expert.section(
+            Gtk.Label(label="Künstler-Ausnahmen", xalign=0),
+            _note("Namen mit „&“, „/“ oder „and“, die beim Ableiten der Künstlerliste nicht geteilt "
+                  "werden, einer pro Zeile (zusätzlich zu bereits vorgegebenen, z. B. Simon & Garfunkel)."),
+            frame, changed=lambda: bool(self._exceptions_text().strip()))
+        self._expert.watch(self._exceptions.get_buffer(), "changed")
 
         # Darstellung
         self._theme = Gtk.DropDown.new_from_strings([label for _key, label in theme.THEMES])
@@ -161,9 +181,9 @@ class PreferencesWindow(Gtk.Window):
                          2, 1, 1, 1)
 
         return _page(_heading("Darstellung"), look_grid, _heading("Mediathek-Ordner"), grid,
-                     _heading("Import"), import_grid, _heading("Sicherungen"),
+                     _heading("Import"), import_grid, import_expert, _heading("Sicherungen"),
                      _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
-                     backup_row)
+                     open_backups, backup_expert)
 
     def _sync_page(self, settings):
         modes = settings.get("sync_itunes_modes")
@@ -172,7 +192,7 @@ class PreferencesWindow(Gtk.Window):
         grid = Gtk.Grid(row_spacing=4, column_spacing=12)
         for row, (name, text, _t) in enumerate(ex.TAG_FIELDS):
             choice = Gtk.DropDown.new_from_strings(MODE_LABELS)
-            mode = modes.get(name, "fill")
+            mode = modes.get(name, ex.DEFAULT_MODES.get(name, "fill"))
             choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
             grid.attach(Gtk.Label(label=text, xalign=0, hexpand=True), 0, row, 1, 1)
             grid.attach(choice, 1, row, 1, 1)
@@ -207,15 +227,38 @@ class PreferencesWindow(Gtk.Window):
             self._rb[name] = Gtk.CheckButton(label=text, active=bool(rb.get(name, default)))
             rb_boxes.append(self._rb[name])
         self._mp3_ms = Gtk.SpinButton.new_with_range(-500, 500, 1)
-        self._mp3_ms.set_value(float(settings.get("rekordbox_mp3_ms", -50)))
+        self._mp3_ms.set_value(float(settings.get("rekordbox_mp3_ms", DEFAULT_MP3_MS)))
         ms_row = Gtk.Box(spacing=8)
         ms_row.append(Gtk.Label(label="Zeitkorrektur für MP3-Dateien (ms)"))
         ms_row.append(self._mp3_ms)
 
         return _page(
             _note("Vorgaben für den Abgleich-Dialog; dort lässt sich jeder Wert noch ändern."),
-            _heading("Rekordbox: bei Abweichungen"), rb_grid, *rb_boxes, ms_row,
-            _heading("iTunes: bei Abweichungen"), grid, self._it_added, self._it_playlists)
+            _heading("Rekordbox"),
+            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox"),
+            *rb_boxes,
+            self._mp3_expert(ms_row),
+            _heading("iTunes"),
+            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"),
+            self._it_added, self._it_playlists)
+
+    def _modes_expert(self, grid, boxes, defaults, source):
+        """Feld-Tabelle (Ignorieren / Leere füllen / Ersetzen) als Experteneinstellung."""
+        section = self._expert.section(
+            _note(f"Was bei Abweichungen zwischen {source} und der Mediathek geschehen soll: "
+                  f"„Leere füllen“ übernimmt nur, wo die Mediathek nichts hat, „Ersetzen“ übernimmt "
+                  f"immer (auch leere Werte), „Ignorieren“ lässt das Feld aus."),
+            grid,
+            changed=lambda: any(ex.MODES[c.get_selected()] != defaults.get(n, "fill")
+                                for n, c in boxes.items()))
+        for choice in boxes.values():
+            self._expert.watch(choice, "notify::selected")
+        return section
+
+    def _mp3_expert(self, row):
+        section = self._expert.section(row, changed=lambda: self._mp3_ms.get_value() != DEFAULT_MP3_MS)
+        self._expert.watch(self._mp3_ms, "value-changed")
+        return section
 
     def _deck_page(self, settings):
         self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
@@ -234,8 +277,7 @@ class PreferencesWindow(Gtk.Window):
             label="„Analysieren“ bestimmt auch die Tonart, wenn ein Track noch keine hat",
             active=bool(settings.get("deck_analyze_key", True)))
         return _page(self._snap, row, self._analyze_key,
-                     _note("„Tonart analysieren“ im Deck ersetzt eine vorhandene Tonart immer."),
-                     _note("Die Tastenkürzel (auch Cue- und Hot-Cue-Tasten) stehen im Reiter „Tastenkürzel“."))
+                     _note("„Tonart analysieren“ im Deck ersetzt eine vorhandene Tonart immer."))
 
     def _colors_page(self, settings):
         """Eigene Namen für die Farbmarkierungen; leer = Standardname."""
@@ -259,17 +301,9 @@ class PreferencesWindow(Gtk.Window):
                   "Standardnamen."),
             grid)
 
-    def _advanced_page(self, settings):
-        self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
-                                        top_margin=6, bottom_margin=6, left_margin=6, right_margin=6)
-        self._exceptions.get_buffer().set_text("\n".join(
-            str(x) for x in settings.get("artist_exceptions", []) if str(x).strip()))
-        frame = Gtk.Frame(child=Gtk.ScrolledWindow(child=self._exceptions, min_content_height=160))
-        return _page(
-            _heading("Künstler-Ausnahmen"),
-            _note("Namen mit „&“, „/“ oder „and“, die beim Ableiten der Künstlerliste nicht geteilt "
-                  "werden, einer pro Zeile (zusätzlich zu bereits vorgegebenen, z. B. Simon & Garfunkel)."),
-            frame)
+    def _exceptions_text(self):
+        buffer = self._exceptions.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
 
     # ---------- Aktionen ----------
     def _on_close_request(self, _window):
@@ -301,8 +335,7 @@ class PreferencesWindow(Gtk.Window):
         if self._copy.get_active() and not folder:
             self._folder.add_css_class("error")         # Kopieren braucht einen Basis-Pfad
             return
-        buffer = self._exceptions.get_buffer()
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+        text = self._exceptions_text()
         self._saved = True
         self.close()
         self._on_apply({
@@ -325,4 +358,5 @@ class PreferencesWindow(Gtk.Window):
             "deck_analyze_key": self._analyze_key.get_active(),
             "deck_loop_beats": LOOP_SIZES[self._loop_sizes.get_selected()],
             "artist_exceptions": [line.strip() for line in text.splitlines() if line.strip()],
+            expert.KEY: self._expert.expanded,
         })

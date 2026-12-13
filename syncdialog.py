@@ -11,10 +11,12 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gio, GLib
 
+import expert
 import externalsync as ex
 import importer
 from models import Copy, Cue, color_label, format_rating
 
+DEFAULT_MP3_MS = -50                                # Rekordbox: MP3-Cues gut 50 ms früher
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "itunes": "Die iTunes-Mediathek"}
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
@@ -47,13 +49,17 @@ class SyncWindow(Gtk.Window):
 
         self._options = {}
         self._mode_boxes, self._mode_labels = {}, {}
+        self._mode_defaults = {}
+        self._field_summary = ""
+        self._expert = expert.ExpertGroup(self._settings.get(expert.KEY, False), self._on_expert)
         if kind == "itunes":
-            box.append(_label("Was bei Abweichungen zwischen iTunes und der Mediathek geschehen soll "
-                              "(„Ersetzen“ löscht auch Werte, die in iTunes leer sind; Titel, Kaufdatum "
-                              "und Händler werden nie geleert; bei den Exemplaren entspricht „Ersetzen“ "
-                              "„Leere füllen“, es wird nie ein Exemplar gelöscht). Kaufdatum und Händler kommen aus den "
-                              "datePurchased-Playlists, bei mehreren gilt das früheste."))
-            box.append(self._mode_grid(ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
+            box.append(self._modes_section(
+                "Was bei Abweichungen zwischen iTunes und der Mediathek geschehen soll "
+                "(„Ersetzen“ löscht auch Werte, die in iTunes leer sind; Titel, Kaufdatum "
+                "und Händler werden nie geleert; bei den Exemplaren entspricht „Ersetzen“ "
+                "„Leere füllen“, es wird nie ein Exemplar gelöscht). Kaufdatum und Händler kommen aus den "
+                "datePurchased-Playlists, bei mehreren gilt das früheste.",
+                ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
             self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                              bool(self._settings.get("sync_itunes_added", True)))
             self._add_option(box, "playlists", "Übrige Playlists in den Ordner „iTunes-Import“ übernehmen "
@@ -61,13 +67,13 @@ class SyncWindow(Gtk.Window):
                              "wird aktualisiert)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
         else:
-            box.append(_label("Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
-                              "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
-                              "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
-                              "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
-                              "als Format eines Exemplars."))
-            box.append(self._mode_grid(ex.REKORDBOX_FIELDS, "sync_rekordbox_modes",
-                                       ex.REKORDBOX_DEFAULT_MODES))
+            box.append(self._modes_section(
+                "Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
+                "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
+                "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
+                "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
+                "als Format eines Exemplars.",
+                ex.REKORDBOX_FIELDS, "sync_rekordbox_modes", ex.REKORDBOX_DEFAULT_MODES))
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
             self._add_option(box, "playlists", "Playlists in den Ordner „Rekordbox-Import“ übernehmen "
@@ -83,10 +89,12 @@ class SyncWindow(Gtk.Window):
             shift_row.append(_label("Zeitkorrektur für MP3-Dateien (ms; negativ = früher), "
                                     "gleicht den Decoder-Versatz von Rekordbox aus:"))
             self._shift = Gtk.SpinButton.new_with_range(-500, 500, 1)
-            self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", -50)))
+            self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", DEFAULT_MP3_MS)))
             self._shift.connect("value-changed", lambda _s: self._refresh())
             shift_row.append(self._shift)
-            box.append(shift_row)
+            box.append(self._expert.section(
+                shift_row, changed=lambda: self._shift.get_value() != DEFAULT_MP3_MS))
+            self._expert.watch(self._shift, "value-changed")
 
         self._effects = _label()
         box.append(self._effects)
@@ -128,13 +136,30 @@ class SyncWindow(Gtk.Window):
             self._mode_boxes[name], self._mode_labels[name] = choice, label
         return grid
 
+    def _modes_section(self, info, fields, settings_key, defaults):
+        """Info-Text und Feld-Tabelle als Experteneinstellung (zugeklappt, Summe in der Übersicht)."""
+        grid = self._mode_grid(fields, settings_key, defaults)
+        self._mode_defaults = {name: defaults.get(name, "fill") for name, _t, _x in fields}
+        section = self._expert.section(
+            _label(info), grid,
+            changed=lambda: self._modes() != self._mode_defaults)
+        for choice in self._mode_boxes.values():
+            self._expert.watch(choice, "notify::selected")
+        return section
+
     def _modes(self):
         return {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()}
 
     def _show_mode_counts(self, fields, notes, counts):
+        changed = []
         for name, text, _t in fields:
             self._mode_labels[name].set_text(
                 f"{text}: {notes['diffs'][name]} abweichend, {counts.get(name, 0)} werden geändert")
+            if counts.get(name):
+                changed.append(f"{text} {counts[name]}")
+        # Übersicht, auch wenn die Feld-Tabelle zugeklappt ist
+        self._field_summary = ("Geänderte Felder: " + " · ".join(changed)) if changed else \
+            "Geänderte Felder: keine"
 
     def _rb_default(self, name, default):
         saved = self._settings.get("sync_rekordbox")
@@ -245,6 +270,8 @@ class SyncWindow(Gtk.Window):
                 extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
                              f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
             lines.extend(extra)
+        if self._field_summary:
+            lines.insert(0, self._field_summary)
         diff = self._playlist_diff
         can_apply = bool(self._changes) or bool(
             diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
@@ -286,6 +313,9 @@ class SyncWindow(Gtk.Window):
         def any_list(nodes):
             return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
         return self.rekordbox is not None and any_list(self.rekordbox.playlists)
+
+    def _on_expert(self, expanded):
+        self._settings[expert.KEY] = expanded           # wird mit dem nächsten Sichern gespeichert
 
     # ---------- Anwenden ----------
     def _shift_for(self, track):
