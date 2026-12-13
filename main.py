@@ -1,6 +1,7 @@
 import datetime
 import os
 import shutil
+import sqlite3
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -13,6 +14,9 @@ import importer
 import shortcuts
 import storage
 import syncdialog
+import mixxxdb
+import mixxxdialog
+import mixxxsync
 import exportdialog
 import externalsync
 import keys
@@ -24,7 +28,7 @@ from player import PlayerBar
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
-from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_inside
+from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_import_item, is_inside
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor
 
@@ -372,6 +376,128 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists)
 
+    # ---- Abgleich mit Mixxx ----
+    mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
+
+    def our_playlists():
+        """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] aller Playlists außer „Mixxx-Import“."""
+        out = []
+
+        def walk(item, path):
+            for i in range(item.children.get_n_items()):
+                child = item.children.get_item(i)
+                if not path and child.kind == "folder" and child.title == mixxxsync.IMPORT_FOLDER:
+                    continue
+                if child.kind == "folder":
+                    walk(child, path + (child.title,))
+                elif child.kind == "playlist":
+                    out.append((path + (child.title,), list(child.track_ids), is_import_item(child)))
+
+        walk(sl.sources[PLAYLISTS], ())
+        return out
+
+    def playlist_at(path):
+        item = sl.sources[PLAYLISTS]
+        for title in path:
+            store = item.children
+            item = next((store.get_item(i) for i in range(store.get_n_items())
+                         if store.get_item(i).title == title), None)
+            if item is None or item.children is None and title != path[-1]:
+                return None
+        return item if item is not None and item.kind == "playlist" else None
+
+    def start_mixxx():
+        path = mixxxdb.find_db(settings.get("mixxx_db", ""))
+        if path:
+            open_mixxx(path)
+            return
+        dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        sqlite_filter = Gtk.FileFilter(name="Mixxx-Datenbank")
+        sqlite_filter.add_pattern("*.sqlite")
+        filters.append(sqlite_filter)
+        dialog.set_filters(filters)
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if gfile.get_path():
+                settings["mixxx_db"] = gfile.get_path()
+                schedule_save()
+                open_mixxx(gfile.get_path())
+
+        dialog.open(win, None, done)
+
+    def open_mixxx(path):
+        try:
+            mdata = mixxxdb.read(path)
+        except (ValueError, OSError, sqlite3.Error) as err:
+            show_info("Mixxx-Datenbank nicht lesbar", f"{path}\n{err}")
+            return
+        base = mixxxsync.load_base(mixxx_base_file, path)
+        folder = sl.import_folder("mixxx")
+        mixxxdialog.MixxxWindow(win, library, our_playlists(), mdata, base, settings,
+                                lambda plan, opts: apply_mixxx(plan, opts, base),
+                                mixxxdb.is_running,
+                                storage._export_nodes(folder) if folder is not None else None).present()
+
+    def apply_mixxx(plan, opts, base):
+        if mixxxdb.is_running():
+            show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
+            return
+        try:
+            backup = make_backup()
+            mixxx_backup = mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx"))
+        except (OSError, sqlite3.Error) as err:
+            show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
+            return
+
+        def import_tracks(paths):
+            result = importer.import_paths(
+                paths, library, default_format=settings.get("default_format", "file"),
+                artist_exceptions=artistnames.exceptions_from(settings),
+                save_covers=bool(settings.get("save_covers", True)))
+            for track in result.new:
+                library[track.id] = track
+            return result.new
+
+        def set_playlist(path, ids, in_mixxx):
+            item = playlist_at(path)
+            if item is None:
+                return
+            keep = [i for i in item.track_ids if i not in in_mixxx and i not in ids]
+            if item.track_ids != ids + keep:
+                item.track_ids = ids + keep
+                sl.emit("playlist-changed", item)
+
+        def import_tree(nodes):
+            folder = sl.import_folder("mixxx", create=bool(nodes))
+            if folder is not None:
+                sl.sync_tree(folder, nodes)
+
+        try:
+            report, new_base = mixxxsync.execute(plan, library, base, opts, import_tracks,
+                                                 set_playlist, import_tree)
+        except (OSError, sqlite3.Error) as err:
+            library_changed()
+            show_info("Abgleich mit Mixxx fehlgeschlagen",
+                      f"{err}\nMixxx blieb unverändert; Sicherungen: {backup}, {mixxx_backup}")
+            return
+        new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
+        try:
+            mixxxsync.save_base(mixxx_base_file, new_base)
+        except OSError as err:
+            print("Stand des Mixxx-Abgleichs nicht gespeichert:", err)
+        deck.reset()
+        library_changed()
+        show_info("Abgleich mit Mixxx angewendet",
+                  f"Aus Mixxx übernommen: {report['pull']} Feld(er), nach Mixxx geschrieben: "
+                  f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
+                  f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
+                  f"Sicherungen vorher: {backup}\n{mixxx_backup}")
+
     def open_export(_button=None):
         exportdialog.ExportWindow(
             win, library, list(sl.sources.values()), browser._tracks_for,
@@ -587,12 +713,14 @@ def on_activate(app):
     header.pack_start(new_button)
     sync_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     sync_popover = Gtk.Popover(child=sync_box)
-    for label, kind in (("Mit Rekordbox abgleichen …", "rekordbox"), ("Mit iTunes abgleichen …", "itunes")):
+    for label, kind in (("Mit Rekordbox abgleichen …", "rekordbox"), ("Mit iTunes abgleichen …", "itunes"),
+                        ("Mit Mixxx abgleichen …", "mixxx")):
         entry = Gtk.Button(label=label, has_frame=False)
-        entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(), start_sync(k)))
+        entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(),
+                                                     start_mixxx() if k == "mixxx" else start_sync(k)))
         sync_box.append(entry)
     header.pack_start(Gtk.MenuButton(label="Abgleich", popover=sync_popover,
-                                     tooltip_text="Daten aus Rekordbox oder iTunes übernehmen"))
+                                     tooltip_text="Daten mit Rekordbox, iTunes oder Mixxx abgleichen"))
     export_button = Gtk.Button(label="Stick …", tooltip_text="Auf USB-Stick für XDJ/CDJ exportieren")
     export_button.connect("clicked", open_export)
     header.pack_start(export_button)

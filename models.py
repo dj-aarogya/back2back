@@ -8,6 +8,7 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
 """
 import dataclasses
 import os
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 
@@ -200,7 +201,8 @@ class Track(GObject.Object):
 
     def __init__(self, track_id, **props):
         super().__init__()
-        self.id = track_id
+        self.id = track_id                              # Nummer in dieser Mediathek (Playlists verweisen darauf)
+        self.uid = props.pop("uid", None) or uuid.uuid4().hex   # feste Kennung, gleich auf allen Geräten
         self.copies = list(props.pop("copies", []))
         self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
         self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops

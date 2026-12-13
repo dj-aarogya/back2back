@@ -7,6 +7,7 @@ from gi.repository import Gtk, Gio, GLib
 import expert
 import externalsync as ex
 import keys
+import mixxxdb
 import theme
 import shortcuts
 from deck import LOOP_SIZES
@@ -238,7 +239,37 @@ class PreferencesWindow(Gtk.Window):
             self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
                                ms_row, lambda: self._mp3_ms.get_value() != DEFAULT_MP3_MS),
             _heading("iTunes"), self._it_added, self._it_playlists,
-            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"))
+            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"),
+            _heading("Mixxx"), *self._mixxx_rows(settings))
+
+    def _mixxx_rows(self, settings):
+        """Ort der Mixxx-Datenbank; leer = an den üblichen Orten suchen."""
+        found = mixxxdb.find_db()
+        self._mixxx_db = Gtk.Entry(hexpand=True, text=settings.get("mixxx_db", "") or "",
+                                   placeholder_text=found or "mixxxdb.sqlite")
+        browse = Gtk.Button(label="…", tooltip_text="mixxxdb.sqlite wählen")
+        browse.connect("clicked", self._on_browse_mixxx)
+        row = Gtk.Box(spacing=6)
+        row.append(Gtk.Label(label="Datenbank"))
+        row.append(self._mixxx_db)
+        row.append(browse)
+        note = (f"Leer lassen, um sie automatisch zu finden (gefunden: {found})." if found else
+                "Leer lassen, um sie an den üblichen Orten zu suchen (z. B. ~/.mixxx/mixxxdb.sqlite, "
+                "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
+        return [row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
+
+    def _on_browse_mixxx(self, _button):
+        dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if gfile.get_path():
+                self._mixxx_db.set_text(gfile.get_path())
+
+        dialog.open(self, None, done)
 
     def _modes_expert(self, grid, boxes, defaults, source, extra=None, extra_changed=None):
         """Ein Bereich „Experteneinstellungen“ je Quelle: Feld-Tabelle (Ignorieren / Leere füllen /
@@ -348,6 +379,7 @@ class PreferencesWindow(Gtk.Window):
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "rekordbox_mp3_ms": self._mp3_ms.get_value(),
+            "mixxx_db": os.path.expanduser(self._mixxx_db.get_text().strip()),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),
