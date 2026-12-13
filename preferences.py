@@ -17,7 +17,7 @@ from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
 from trackeditor import _wrap_dialog
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "sync", "network", "deck", "colors", "shortcuts")
+TABS = ("general", "network", "mixxx", "rekordbox", "itunes", "deck", "colors", "shortcuts")
 DEFAULT_BACKUP_KEEP = 10
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
 
@@ -66,7 +66,7 @@ class PreferencesWindow(Gtk.Window):
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
                  mixxx_tree=None):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
-        self.set_default_size(760, 640)
+        self.set_default_size(880, 660)
         self._on_apply = on_apply
         self._manager = manager
         self._backup_folder = backup_folder
@@ -76,24 +76,24 @@ class PreferencesWindow(Gtk.Window):
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
         self._mixxx_tree = mixxx_tree
 
-        pages = [self._general_page(settings), self._sync_page(settings), self._network_page(settings),
+        pages = [self._general_page(settings), self._network_page(settings), *self._sync_pages(settings),
                  self._deck_page(settings), self._colors_page(settings)]
-        labels = ["Allgemein", "Abgleich", "Netzwerk-Sync", "Deck", "Farben"]
+        labels = ["Allgemein", "Netzwerk-Sync", "Mixxx", "Rekordbox", "iTunes", "Deck", "Farben"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
 
-        notebook = self._notebook = Gtk.Notebook()
-        notebook.set_action_widget(self._expert.widget(), Gtk.PackType.END)   # in jedem Reiter erreichbar
+        notebook = self._notebook = Gtk.Notebook(scrollable=True)
         for page, text in zip(pages, labels):
             notebook.append_page(page, Gtk.Label(label=text))
-        wanted = {"general": "Allgemein", "sync": "Abgleich", "network": "Netzwerk-Sync", "deck": "Deck",
+        wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "mixxx": "Mixxx",
+                  "rekordbox": "Rekordbox", "itunes": "iTunes", "deck": "Deck",
                   "colors": "Farben",
                   "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
         if wanted in labels:
             notebook.set_current_page(labels.index(wanted))
         self._expert.update()
-        _wrap_dialog(self, notebook, self._on_ok)
+        _wrap_dialog(self, notebook, self._on_ok, start=self._expert.widget())   # in jedem Reiter erreichbar
 
     # ---------- Reiter ----------
     def _general_page(self, settings):
@@ -139,7 +139,7 @@ class PreferencesWindow(Gtk.Window):
                   "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt, "
                   "wenn keine Track-Nr. gesetzt ist; bei gesetzter Disc-Nr. heißt es „Disc-Track - “ "
                   "(z. B. 2-05 - Titel). Die Originale bleiben unverändert; eine cover.png neben der "
-                  "Quelle wird mitkopiert. „Dateien im Basis-Pfad ordnen“ (Rechtsklick auf Tracks) "
+                  "Quelle wird mitkopiert.\n„Dateien im Basis-Pfad ordnen“ "
                   "sortiert Tracks manuell im Basis-Pfad ein und kopiert Dateien von außerhalb hinein.",
             xalign=0, wrap=True, margin_start=24)
         self._managed_info.add_css_class("dim-label")
@@ -221,7 +221,8 @@ class PreferencesWindow(Gtk.Window):
                      _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
                      open_backups, backup_row)
 
-    def _sync_page(self, settings):
+    def _sync_pages(self, settings):
+        """Reiter Mixxx, Rekordbox und iTunes."""
         modes = settings.get("sync_itunes_modes")
         modes = modes if isinstance(modes, dict) else {}
         self._mode_boxes = {}
@@ -270,16 +271,16 @@ class PreferencesWindow(Gtk.Window):
         ms_row.append(_note(f"ms – so viel später rechnen Rekordbox und die Pioneer-Player bei "
                             f"MP3-Dateien (Standard {MP3_OFFSET_MS}). Gilt beim Abgleich mit Rekordbox "
                             f"und beim Export auf den USB-Stick."))
-        self._expert.only(ms_row, "sync", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
+        self._expert.only(ms_row, "rekordbox", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
-        return _page(
-            self._expert.note("sync"),
-            _heading("Mixxx"), *self._mixxx_rows(settings),
-            _heading("Rekordbox"), *rb_boxes, ms_row,
-            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox"),
-            _heading("iTunes"), self._it_added, self._it_playlists,
-            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"))
+        return (
+            _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
+            _page(self._expert.note("rekordbox"), *rb_boxes, ms_row,
+                  self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
+                                     "rekordbox")),
+            _page(self._expert.note("itunes"), self._it_added, self._it_playlists,
+                  self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes", "itunes")))
 
     def _mixxx_rows(self, settings):
         """Ort der Mixxx-Datenbank; leer = an den üblichen Orten suchen."""
@@ -298,9 +299,7 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
         self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree)
-        holder = _box(_note("Mit diesen Optionen (sie gelten auch als Vorgabe im Abgleich-Fenster). "
-                            "Läuft Mixxx gerade, entfällt der Abgleich; der erste Abgleich mit einer "
-                            "Mixxx-Datenbank geschieht von Hand."), self._mixxx_opts)
+        holder = _box(self._mixxx_opts)
         holder.set_margin_start(24)
         self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
         holder.set_visible(self._mixxx_auto.get_active())
@@ -319,7 +318,7 @@ class PreferencesWindow(Gtk.Window):
 
         dialog.open(self, None, done)
 
-    def _modes_expert(self, grid, boxes, defaults, source):
+    def _modes_expert(self, grid, boxes, defaults, source, page):
         """Expertenbereich je Quelle: Feld-Tabelle (Ignorieren / Leere füllen / Ersetzen) mit
         Erklärung."""
         section = self._expert.only(
@@ -327,7 +326,7 @@ class PreferencesWindow(Gtk.Window):
                        f"„Leere füllen“ übernimmt nur, wo die Mediathek nichts hat, „Ersetzen“ übernimmt "
                        f"immer (auch leere Werte), „Ignorieren“ lässt das Feld aus."),
                  grid),
-            "sync",
+            page,
             lambda: any(ex.MODES[c.get_selected()] != defaults.get(n, "fill")
                         for n, c in boxes.items()))
         for choice in boxes.values():
@@ -408,10 +407,10 @@ class PreferencesWindow(Gtk.Window):
             beats = 4.0
         self._loop_sizes.set_selected(min(range(len(LOOP_SIZES)), key=lambda i: abs(LOOP_SIZES[i] - beats)))
         row = Gtk.Box(spacing=8)
-        row.append(Gtk.Label(label="Länge der Auto-Loop beim Start (Beats)"))
+        row.append(Gtk.Label(label="Voreinstellung Loop-Länge (Beats)"))
         row.append(self._loop_sizes)
         self._analyze_key = Gtk.CheckButton(
-            label="„Analysieren“ bestimmt auch die Tonart, wenn ein Track noch keine hat",
+            label="„Analysieren“ bestimmt die Tonart, wenn ein Track noch keine hat",
             active=bool(settings.get("deck_analyze_key", True)))
         return _page(self._snap, row, self._analyze_key,
                      _note("„Tonart analysieren“ im Deck ersetzt eine vorhandene Tonart immer."))

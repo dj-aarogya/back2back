@@ -82,7 +82,7 @@ class ExpertSwitch:
         self.switch.connect("notify::active", self._on_switch)
 
     def widget(self):
-        box = Gtk.Box(spacing=8, margin_start=8, margin_end=4)
+        box = Gtk.Box(spacing=8)
         label = Gtk.Label(label=TITLE)
         box.append(label)
         box.append(self.switch)
@@ -90,12 +90,19 @@ class ExpertSwitch:
         return box
 
     def note(self, page):
+        """Hinweiszeile: Symbol, Text und ein Knopf, der die Experteneinstellungen einblendet."""
+        box = Gtk.Box(spacing=8, css_classes=["card"])
+        icon = Gtk.Image(icon_name="dialog-warning-symbolic", margin_start=8)
         label = Gtk.Label(label="Ausgeblendete Experteneinstellungen in diesem Reiter weichen vom "
-                                "Standard ab.", xalign=0, wrap=True)
-        label.add_css_class("warning")
-        self._notes[page] = label
+                                "Standard ab.", xalign=0, wrap=True, hexpand=True,
+                          margin_top=6, margin_bottom=6)
+        show = Gtk.Button(label="Einblenden", valign=Gtk.Align.CENTER, margin_end=6)
+        show.connect("clicked", lambda _b: self.switch.set_active(True))
+        for widget in (icon, label, show):
+            box.append(widget)
+        self._notes[page] = box
         self.update()
-        return label
+        return box
 
     def only(self, widget, page=None, changed=None, when=None):
         """widget nur im Expertenmodus zeigen; changed() meldet eine Abweichung vom Standard."""

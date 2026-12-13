@@ -483,9 +483,9 @@ def on_activate(app):
                                 mixxxdb.is_running,
                                 storage._export_nodes(folder) if folder is not None else None).present()
 
-    def auto_mixxx():
-        """Beim Programmstart: mit den gemerkten Optionen abgleichen, ohne Fenster. Der erste
-        Abgleich mit einer Mixxx-Datenbank geschieht immer von Hand."""
+    def auto_mixxx(announce=False):
+        """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
+        dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war)."""
         title = "Automatischer Abgleich mit Mixxx übersprungen"
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
         if not path:
@@ -495,10 +495,6 @@ def on_activate(app):
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
             return GLib.SOURCE_REMOVE
         base = mixxxsync.load_base(mixxx_base_file, path)
-        if not base.get("tracks"):
-            show_info(title, "Der erste Abgleich mit dieser Mixxx-Datenbank geschieht von Hand: "
-                             "Abgleich → Mit Mixxx abgleichen …")
-            return GLib.SOURCE_REMOVE
         try:
             mdata = mixxxdb.read(path)
         except (ValueError, OSError, sqlite3.Error) as err:
@@ -510,6 +506,8 @@ def on_activate(app):
                               storage._export_nodes(folder) if folder is not None else None)
         if plan.has_changes():
             apply_mixxx(plan, opts, base, auto=True)
+        elif announce:
+            show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
         return GLib.SOURCE_REMOVE
 
     def apply_mixxx(plan, opts, base, auto=False):
@@ -691,6 +689,7 @@ def on_activate(app):
 
     def open_preferences(_button=None, tab="general"):
         def apply(values):
+            auto_before = bool(settings.get("mixxx_autosync"))
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
             settings.update(values)
@@ -707,6 +706,8 @@ def on_activate(app):
                 deck.notify()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
             schedule_save()
+            if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
+                GLib.idle_add(lambda: auto_mixxx(announce=True))
 
         PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree()).present()

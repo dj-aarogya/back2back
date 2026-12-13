@@ -391,14 +391,18 @@ def _scrolled(child, parent, reserve):
                               max_content_height=_available_height(parent, reserve))
 
 
-def _wrap_dialog(window, content, on_ok):
-    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster."""
+def _wrap_dialog(window, content, on_ok, start=None):
+    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster.
+    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter)."""
     cancel = Gtk.Button(label="Abbrechen")
     cancel.connect("clicked", lambda b: window.close())
     ok = Gtk.Button(label="Sichern")
     ok.add_css_class("suggested-action")
     ok.connect("clicked", lambda b: on_ok())
-    buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    buttons = Gtk.Box(spacing=8)
+    if start is not None:
+        buttons.append(start)
+    buttons.append(Gtk.Box(hexpand=True))
     buttons.append(cancel)
     buttons.append(ok)
 

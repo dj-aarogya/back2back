@@ -38,11 +38,11 @@ def saved_options(settings):
     saved = settings.get("sync_mixxx")
     saved = saved if isinstance(saved, dict) else {}
     fields = saved.get("fields")
-    mode = saved.get("import_mode", "none")
+    mode = saved.get("import_mode", "base")
     return {"fields": set(fields) if isinstance(fields, list) else {f for f, _l in ms.FIELDS},
             "prefer": "theirs" if saved.get("prefer") == "theirs" else "ours",
             "create": bool(saved.get("create", True)),
-            "import": mode if mode in {k for k, _l in IMPORT_MODES} else "none",
+            "import": mode if mode in {k for k, _l in IMPORT_MODES} else "base",
             "base_folder": settings.get("library_folder", "") or "",
             "playlists": bool(saved.get("playlists", True))}
 
