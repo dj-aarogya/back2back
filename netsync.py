@@ -223,6 +223,7 @@ class Plan:
     settings_push: dict = field(default_factory=dict)
     merged: dict = None                                 # Stand nach dem Abgleich (für beide Seiten)
     remote_info: dict = field(default_factory=dict)     # wer zuletzt abgeglichen hat
+    unreachable: int = 0                                # Tracks mit festem Pfad, den es hier nicht gibt
 
     def track_changes(self):
         return (len(self.pull) + len(self.new_local) + len(self.delete_local),
@@ -231,6 +232,19 @@ class Plan:
     def has_changes(self):
         return bool(self.pull or self.push or self.new_local or self.new_remote or self.delete_local
                     or self.delete_remote or self.playlists or self.settings_pull or self.settings_push)
+
+
+def _is_rel(loc):
+    return bool(loc) and "rel" in loc
+
+
+def _decide_loc(old, ours, theirs, prefer):
+    """Der Ort einer Datei: ein Pfad relativ zum Basis-Pfad gilt auf jedem Gerät und gewinnt
+    gegen einen festen Pfad, der nur auf einem Gerät stimmt (z. B. von einem Abgleich, bevor die
+    Dateien im Basis-Pfad lagen)."""
+    if ours != theirs and _is_rel(ours) != _is_rel(theirs):
+        return (PUSH if _is_rel(ours) else PULL), False
+    return merge3.decide(old, ours, theirs, None, prefer)
 
 
 def plan(local, remote, base, prefer="ours"):
@@ -245,8 +259,12 @@ def plan(local, remote, base, prefer="ours"):
             record, pull, push = {}, {}, {}
             for name in TRACK_FIELDS:
                 a, b = ours.get(name), theirs.get(name)
-                action, conflict = merge3.decide(old.get(name, MISSING) if old else MISSING, a, b,
-                                                 None, prefer)
+                if name == "loc":
+                    action, conflict = _decide_loc(old.get(name, MISSING) if old else MISSING,
+                                                   a, b, prefer)
+                else:
+                    action, conflict = merge3.decide(old.get(name, MISSING) if old else MISSING,
+                                                     a, b, None, prefer)
                 if conflict:
                     result.conflicts.append((uid, name))
                 if action == PULL:
@@ -295,6 +313,9 @@ def plan(local, remote, base, prefer="ours"):
         elif action == PUSH:
             result.settings_push[key] = a
     result.merged = merged
+    result.unreachable = sum(1 for record in merged["tracks"].values()
+                             if (record.get("loc") or {}).get("abs")
+                             and not os.path.isfile(record["loc"]["abs"]))
     return result
 
 

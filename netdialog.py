@@ -115,6 +115,11 @@ class NetWindow(Gtk.Window):
         if plan.conflicts:
             lines.append(f"Auf beiden Seiten geändert: {len(plan.conflicts)} Feld(er) – es gilt "
                          f"{PREFER[self._prefer.get_selected()][1]}.")
+        if plan.unreachable:
+            lines.append(f"{plan.unreachable} Track(s) verweisen auf Dateien außerhalb eines "
+                         "Basis-Pfads, die es auf diesem Gerät nicht gibt; sie werden nicht kopiert. "
+                         "Abhilfe: auf dem Gerät, dem die Dateien gehören, „Dateien im Basis-Pfad "
+                         "ordnen“ und dort abgleichen.")
         if plan.delete_local:
             lines.append("Entfernte Tracks verschwinden nur aus der Mediathek; ihre Dateien bleiben.")
         if not plan.has_changes():
