@@ -14,9 +14,12 @@ import importer
 import shortcuts
 import storage
 import syncdialog
+import merge3
 import mixxxdb
 import mixxxdialog
 import mixxxsync
+import netdialog
+import netsync
 import exportdialog
 import externalsync
 import keys
@@ -148,6 +151,13 @@ def on_activate(app):
         except OSError as err:
             print("Speichern fehlgeschlagen:", err)
         return GLib.SOURCE_REMOVE
+
+    def save_now():
+        """Sofort speichern (wirft OSError); vor dem Merken eines Abgleich-Stands nötig."""
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+            pending["id"] = 0
+        storage.save(DATA_FILE, library, sl, settings)
 
     def schedule_save(*_args):
         if pending["id"]:
@@ -487,9 +497,10 @@ def on_activate(app):
             return
         new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
         try:
+            save_now()                                          # erst die Mediathek, dann der Stand
             mixxxsync.save_base(mixxx_base_file, new_base)
         except OSError as err:
-            print("Stand des Mixxx-Abgleichs nicht gespeichert:", err)
+            print("Mediathek oder Stand des Mixxx-Abgleichs nicht gespeichert:", err)
         deck.reset()
         library_changed()
         show_info("Abgleich mit Mixxx angewendet",
@@ -497,6 +508,121 @@ def on_activate(app):
                   f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
                   f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
                   f"Sicherungen vorher: {backup}\n{mixxx_backup}")
+
+    # ---- Abgleich im Netzwerk ----
+    net_base_file = os.path.join(os.path.dirname(DATA_FILE), "netz-abgleich.json")
+
+    def net_paths():
+        """(Austauschordner, Audio-Ordner im Netzwerk, Basis-Pfad dieses Geräts)."""
+        folder = settings.get("net_folder", "") or ""
+        audio = settings.get("net_audio", "") or (os.path.join(folder, "Musik") if folder else "")
+        return folder, audio, settings.get("library_folder", "") or ""
+
+    def start_net():
+        folder, audio, base_path = net_paths()
+        if not folder or not os.path.isdir(folder):
+            show_info("Im Netzwerk abgleichen",
+                      "Bitte zuerst in den Einstellungen (Reiter „Netzwerk“) den Austauschordner wählen"
+                      + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
+            open_preferences(tab="network")
+            return
+        device = netsync.device_name(settings)
+        base = netsync.read_json(net_base_file) or {}
+
+        def make_plan(prefer):
+            remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
+            local = netsync.local_state(library, storage._export_nodes(sl.sources[PLAYLISTS]),
+                                        settings, base_path)
+            return netsync.plan(local, remote, base, prefer)
+
+        def audio_jobs(plan):
+            return netsync.audio_plan(plan.merged["tracks"], base_path, audio)
+
+        netdialog.NetWindow(win, folder, device, settings, make_plan,
+                            lambda plan, with_audio: apply_net(plan, with_audio, folder, audio,
+                                                               base_path, device),
+                            audio_jobs, not base).present()
+
+    def remove_from_playlists(item, ids):
+        for i in range(item.children.get_n_items()):
+            child = item.children.get_item(i)
+            if child.kind == "playlist" and any(t in ids for t in child.track_ids):
+                child.track_ids = [t for t in child.track_ids if t not in ids]
+                sl.emit("playlist-changed", child)
+            elif child.children is not None:
+                remove_from_playlists(child, ids)
+
+    def apply_net(plan, with_audio, folder, audio, base_path, device):
+        """Übernimmt den Plan; gibt (Text, Kopieraufträge) zurück oder None bei Abbruch."""
+        state_file = os.path.join(folder, netsync.STATE_FILE)
+        try:
+            netsync.acquire_lock(folder, device)
+        except netsync.LockError as err:
+            show_info("Netzwerk-Abgleich nicht möglich", f"{err}\nBitte später erneut versuchen.")
+            return None
+        except OSError as err:
+            show_info("Netzwerk-Abgleich nicht möglich", f"Austauschordner nicht beschreibbar: {err}")
+            return None
+        try:
+            remote = netsync.read_json(state_file) or {}
+            if remote.get("updated") != plan.remote_info.get("updated"):
+                show_info("Netzwerk-Abgleich abgebrochen",
+                          f"Inzwischen hat „{remote.get('device')}“ abgeglichen. Bitte den Abgleich "
+                          f"erneut öffnen.")
+                return None
+            backup = make_backup()
+            netsync.backup_remote(folder)
+            records = plan.merged["tracks"]
+            by_uid = {t.uid: t for t in library.values()}
+            for uid, changes in plan.pull.items():
+                if uid in by_uid:
+                    netsync.apply_record(by_uid[uid], changes, base_path, audio)
+            for uid in plan.new_local:
+                track = Track(max(library, default=0) + 1, uid=uid)
+                netsync.apply_record(track, records[uid], base_path, audio)
+                library[track.id] = track
+            gone = {by_uid[uid].id for uid in plan.delete_local if uid in by_uid}
+            for track_id in gone:
+                library.pop(track_id, None)
+            if plan.playlists == merge3.PULL:
+                id_of = {t.uid: t.id for t in library.values()}
+                sl.clear_source(PLAYLISTS)
+                storage._import_nodes(sl, netsync.playlists_with_ids(plan.merged["playlists"], id_of), None)
+            elif gone:
+                remove_from_playlists(sl.sources[PLAYLISTS], gone)
+            if plan.settings_pull:
+                settings.update(plan.settings_pull)
+                apply_shared_settings()
+            save_now()                                          # erst die Mediathek, dann die Stände
+            netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
+                                                updated=netsync.now_text()))
+            netsync.write_json(net_base_file, plan.merged)
+        except OSError as err:
+            show_info("Netzwerk-Abgleich fehlgeschlagen", f"{err}")
+            return None
+        finally:
+            netsync.release_lock(folder, device)
+        deck.reset()
+        library_changed()
+        pulled, pushed = plan.track_changes()
+        text = (f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
+                + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
+                   if plan.playlists else "")
+                + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
+                + f".\nSicherung vorher: {backup}")
+        jobs = netsync.audio_plan(plan.merged["tracks"], base_path, audio) if with_audio else []
+        return text, jobs
+
+    def apply_shared_settings():
+        """Nach Übernahme geteilter Einstellungen: Farben, Tonart, Deck und Kürzel neu anwenden."""
+        models.set_color_names(settings.get("color_names"))
+        browser.refresh_color_names()
+        if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+            keys.set_format(settings.get("key_format"))
+            browser.refresh_keys()
+        apply_deck_settings(deck, settings)
+        deck.notify()
+        shortcut_manager._reload()
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
@@ -719,8 +845,12 @@ def on_activate(app):
         entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(),
                                                      start_mixxx() if k == "mixxx" else start_sync(k)))
         sync_box.append(entry)
+    sync_box.append(Gtk.Separator())
+    net_entry = Gtk.Button(label="Im Netzwerk abgleichen …", has_frame=False)
+    net_entry.connect("clicked", lambda _b: (sync_popover.popdown(), start_net()))
+    sync_box.append(net_entry)
     header.pack_start(Gtk.MenuButton(label="Abgleich", popover=sync_popover,
-                                     tooltip_text="Daten mit Rekordbox, iTunes oder Mixxx abgleichen"))
+                                     tooltip_text="Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen"))
     export_button = Gtk.Button(label="Stick …", tooltip_text="Auf USB-Stick für XDJ/CDJ exportieren")
     export_button.connect("clicked", open_export)
     header.pack_start(export_button)

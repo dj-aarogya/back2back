@@ -1,0 +1,368 @@
+"""Abgleich mehrerer Geräte über einen Ordner im Netzwerk (ohne GTK; Fenster in netdialog.py).
+
+Im Austauschordner (eine Freigabe auf dem NAS, ein Syncthing- oder Nextcloud-Ordner …) liegt der
+gemeinsame Stand back2back-netz.json: alle Tracks (über ihre feste Kennung uid), die Playlists und
+die geräteübergreifenden Einstellungen. Jedes Gerät merkt sich lokal den Stand nach seinem letzten
+Abgleich (netz-abgleich.json neben der Mediathek). Daraus folgt je Feld, wer geändert hat
+(merge3); nur wenn beide Seiten dasselbe Feld geändert haben, gewinnt die gewählte Seite.
+
+Pfade: Liegt eine Datei unter dem Basis-Pfad des Geräts, wird sie relativ gespeichert ("rel");
+jedes Gerät setzt seinen eigenen Basis-Pfad davor. Sonst bleibt der Pfad absolut ("abs").
+
+Audiodateien: Der Audio-Ordner im Netzwerk spiegelt den Basis-Pfad. Fehlende Dateien werden in
+die jeweils andere Richtung kopiert, bei Unterschieden gewinnt die neuere; gelöscht wird nichts.
+
+Während ein Gerät abgleicht, liegt die Sperre sperre.json im Austauschordner.
+"""
+import datetime
+import json
+import os
+import platform
+import shutil
+import time
+from dataclasses import dataclass, field
+
+import merge3
+from merge3 import MISSING, PULL, PUSH
+
+STATE_FILE = "back2back-netz.json"
+LOCK_FILE = "sperre.json"
+BACKUP_FOLDER = "sicherungen"
+LOCK_STALE = 15 * 60                     # Sekunden; ältere Sperren gelten als verwaist
+FORMAT = 1
+
+TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration", "date_added", "bpm",
+                "musical_key", "album_artist", "artists", "disc", "compilation", "favorite",
+                "itunes_id", "rekordbox_id", "rating", "color", "copies", "grid", "cues", "loc")
+FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "Beatgrid",
+                "musical_key": "Tonart", "bpm": "BPM", "rating": "Bewertung", "color": "Farbe",
+                "title": "Titel", "artist": "Artist", "album": "Album", "genre": "Genre"}
+# Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
+SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
+                   "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",
+                   "expert_mode", "export_copy", "export_mp3_ms", "export_sync", "key_format",
+                   "reorganize", "rekordbox_mp3_ms", "save_covers", "shortcuts",
+                   "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
+                   "sync_rekordbox", "sync_rekordbox_modes")
+AUDIO_SLACK = 2.0                        # Sekunden Unterschied in der Änderungszeit, die nicht zählen
+
+
+def device_name(settings=None):
+    name = (settings or {}).get("net_device") or platform.node() or "Gerät"
+    return str(name)
+
+
+def now_text():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+# ---------- Pfade ----------
+def _inside(path, folder):
+    try:
+        return bool(folder) and os.path.commonpath([os.path.abspath(path), os.path.abspath(folder)]) \
+            == os.path.abspath(folder)
+    except ValueError:                                  # andere Laufwerke unter Windows
+        return False
+
+
+def location(path, base):
+    """{"rel": "Artist/Album/x.mp3"} unter dem Basis-Pfad, sonst {"abs": Pfad}; None ohne Pfad."""
+    if not path:
+        return None
+    if _inside(path, base):
+        return {"rel": os.path.relpath(os.path.abspath(path), os.path.abspath(base)).replace(os.sep, "/")}
+    return {"abs": path}
+
+
+def local_path(loc, base, net_audio=""):
+    """Pfad auf diesem Gerät zu loc. Ohne Basis-Pfad wird die Datei im Netzwerk benutzt."""
+    if not loc:
+        return ""
+    if "rel" in loc:
+        parts = loc["rel"].split("/")
+        root = base or net_audio
+        return os.path.join(root, *parts) if root else ""
+    return loc.get("abs", "")
+
+
+# ---------- Stand ----------
+def track_record(track, base):
+    record = {f: getattr(track, f) for f in TRACK_FIELDS if f not in ("copies", "grid", "cues", "loc")}
+    record["copies"] = [c.to_dict() for c in track.copies]
+    record["grid"] = track.grid
+    record["cues"] = [c.to_dict() for c in track.cues]
+    record["loc"] = location(track.path, base)
+    return json.loads(json.dumps(record))               # einheitlich (Tupel -> Listen, Floats)
+
+
+def playlists_with_uids(nodes, uid_of):
+    out = []
+    for node in nodes:
+        if node["type"] == "folder":
+            out.append({"type": "folder", "title": node["title"],
+                        "children": playlists_with_uids(node["children"], uid_of)})
+        else:
+            out.append({"type": "playlist", "title": node["title"],
+                        "tracks": [uid_of[i] for i in node["track_ids"] if i in uid_of]})
+    return out
+
+
+def playlists_with_ids(nodes, id_of):
+    out = []
+    for node in nodes:
+        if node["type"] == "folder":
+            out.append({"type": "folder", "title": node["title"],
+                        "children": playlists_with_ids(node.get("children", []), id_of)})
+        else:
+            out.append({"type": "playlist", "title": node["title"],
+                        "track_ids": [id_of[u] for u in node.get("tracks", []) if u in id_of]})
+    return out
+
+
+def local_state(library, playlist_nodes, settings, base):
+    """Der Stand dieses Geräts im Format des Austauschordners."""
+    uid_of = {t.id: t.uid for t in library.values()}
+    return {"tracks": {t.uid: track_record(t, base) for t in library.values()},
+            "playlists": playlists_with_uids(playlist_nodes, uid_of),
+            "settings": {k: settings[k] for k in SHARED_SETTINGS if k in settings}}
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def empty_state():
+    return {"tracks": {}, "playlists": [], "settings": {}}
+
+
+# ---------- Sperre ----------
+class LockError(Exception):
+    pass
+
+
+def acquire_lock(folder, device):
+    """Legt die Sperre an; LockError, wenn ein anderes Gerät gerade abgleicht."""
+    path = os.path.join(folder, LOCK_FILE)
+    holder = read_json(path)
+    if holder and holder.get("device") != device and time.time() - holder.get("time", 0) < LOCK_STALE:
+        raise LockError(f"„{holder.get('device')}“ gleicht gerade ab (seit "
+                        f"{int((time.time() - holder.get('time', 0)) / 60)} min).")
+    write_json(path, {"device": device, "time": time.time()})
+
+
+def release_lock(folder, device):
+    path = os.path.join(folder, LOCK_FILE)
+    holder = read_json(path)
+    if holder is None or holder.get("device") == device:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+# ---------- Plan ----------
+@dataclass
+class Plan:
+    pull: dict = field(default_factory=dict)            # uid -> {Feld: Wert} (geänderte Felder)
+    push: dict = field(default_factory=dict)            # uid -> {Feld: Wert}
+    new_local: list = field(default_factory=list)       # uids, die hier neu angelegt werden
+    new_remote: list = field(default_factory=list)      # uids, die ins Netzwerk kommen
+    delete_local: list = field(default_factory=list)    # uids, die hier entfernt werden
+    delete_remote: list = field(default_factory=list)
+    conflicts: list = field(default_factory=list)       # (uid, Feld)
+    playlists: str = None                               # None, PULL oder PUSH
+    settings_pull: dict = field(default_factory=dict)
+    settings_push: dict = field(default_factory=dict)
+    merged: dict = None                                 # Stand nach dem Abgleich (für beide Seiten)
+    remote_info: dict = field(default_factory=dict)     # wer zuletzt abgeglichen hat
+
+    def track_changes(self):
+        return (len(self.pull) + len(self.new_local) + len(self.delete_local),
+                len(self.push) + len(self.new_remote) + len(self.delete_remote))
+
+    def has_changes(self):
+        return bool(self.pull or self.push or self.new_local or self.new_remote or self.delete_local
+                    or self.delete_remote or self.playlists or self.settings_pull or self.settings_push)
+
+
+def plan(local, remote, base, prefer="ours"):
+    """local, remote, base: Stände (base leer = erster Abgleich dieses Geräts)."""
+    result = Plan(remote_info={k: remote.get(k) for k in ("device", "updated")})
+    merged = {"tracks": {}, "playlists": None, "settings": {}}
+    base_tracks = base.get("tracks", {})
+    ours_all, theirs_all = local.get("tracks", {}), remote.get("tracks", {})
+    for uid in set(ours_all) | set(theirs_all):
+        ours, theirs, old = ours_all.get(uid), theirs_all.get(uid), base_tracks.get(uid)
+        if ours is not None and theirs is not None:
+            record, pull, push = {}, {}, {}
+            for name in TRACK_FIELDS:
+                a, b = ours.get(name), theirs.get(name)
+                action, conflict = merge3.decide(old.get(name, MISSING) if old else MISSING, a, b,
+                                                 None, prefer)
+                if conflict:
+                    result.conflicts.append((uid, name))
+                if action == PULL:
+                    pull[name] = b
+                elif action == PUSH:
+                    push[name] = a
+                record[name] = b if action == PULL else a
+            if pull:
+                result.pull[uid] = pull
+            if push:
+                result.push[uid] = push
+            merged["tracks"][uid] = record
+        elif ours is not None:                           # nur hier
+            if old is not None and ours == old:
+                result.delete_local.append(uid)          # anderswo gelöscht, hier unverändert
+            else:
+                result.new_remote.append(uid)
+                merged["tracks"][uid] = ours
+        else:                                            # nur im Netzwerk
+            if old is not None and theirs == old:
+                result.delete_remote.append(uid)         # hier gelöscht, dort unverändert
+            else:
+                result.new_local.append(uid)
+                merged["tracks"][uid] = theirs
+    action, conflict = merge3.decide(base.get("playlists", MISSING) if base else MISSING,
+                                     local.get("playlists", []), remote.get("playlists", []),
+                                     None, prefer)
+    result.playlists = action
+    if conflict:
+        result.conflicts.append(("", "playlists"))
+    merged["playlists"] = remote.get("playlists", []) if action == PULL else local.get("playlists", [])
+    for key in set(local.get("settings", {})) | set(remote.get("settings", {})):
+        a, b = local["settings"].get(key, MISSING), remote.get("settings", {}).get(key, MISSING)
+        if b is MISSING:
+            merged["settings"][key] = a
+            result.settings_push[key] = a
+            continue
+        if a is MISSING:
+            merged["settings"][key] = b
+            result.settings_pull[key] = b
+            continue
+        action, _c = merge3.decide(base.get("settings", {}).get(key, MISSING), a, b, None, prefer)
+        merged["settings"][key] = b if action == PULL else a
+        if action == PULL:
+            result.settings_pull[key] = b
+        elif action == PUSH:
+            result.settings_push[key] = a
+    result.merged = merged
+    return result
+
+
+# ---------- In die Mediathek übernehmen ----------
+def apply_record(track, changes, base, net_audio=""):
+    """Setzt Felder eines Track-Eintrags (changes: Feld -> Wert) an einem unserer Tracks."""
+    from models import Copy, Cue
+    for name, value in changes.items():
+        if name == "loc":
+            track.path = local_path(value, base, net_audio)
+        elif name == "copies":
+            track.copies = [Copy.from_dict(c) for c in value or []]
+        elif name == "cues":
+            track.cues = [Cue.from_dict(c) for c in value or []]
+        elif name == "grid":
+            track.grid = value
+        elif value is not None:
+            setattr(track, name, value)
+    track.update_summary()
+
+
+# ---------- Audiodateien ----------
+@dataclass
+class AudioJob:
+    source: str
+    target: str
+    upload: bool
+    size: int
+
+
+def audio_plan(records, base, net_audio):
+    """Kopieraufträge für alle Tracks mit relativem Pfad (records: uid -> Track-Eintrag)."""
+    jobs = []
+    if not base or not net_audio:
+        return jobs
+    seen = set()
+    for record in records.values():
+        loc = record.get("loc") or {}
+        rel = loc.get("rel")
+        if not rel or rel in seen:
+            continue
+        seen.add(rel)
+        parts = rel.split("/")
+        here, there = os.path.join(base, *parts), os.path.join(net_audio, *parts)
+        for a, b in ((here, there), (os.path.join(os.path.dirname(here), "cover.png"),
+                                     os.path.join(os.path.dirname(there), "cover.png"))):
+            job = _audio_job(a, b)
+            if job is not None and (job.source, job.target) not in seen:
+                seen.add((job.source, job.target))
+                jobs.append(job)
+    return jobs
+
+
+def _audio_job(here, there):
+    try:
+        a = os.stat(here)
+    except OSError:
+        a = None
+    try:
+        b = os.stat(there)
+    except OSError:
+        b = None
+    if a and not b:
+        return AudioJob(here, there, True, a.st_size)
+    if b and not a:
+        return AudioJob(there, here, False, b.st_size)
+    if a and b and (a.st_size != b.st_size or abs(a.st_mtime - b.st_mtime) > AUDIO_SLACK):
+        if a.st_mtime >= b.st_mtime:
+            return AudioJob(here, there, True, a.st_size)
+        return AudioJob(there, here, False, b.st_size)
+    return None
+
+
+def copy_audio(jobs, progress=None, cancelled=None):
+    """Führt die Kopieraufträge aus (erst in eine .teil-Datei, dann umbenennen). progress(i, n)."""
+    problems = []
+    for i, job in enumerate(jobs):
+        if cancelled and cancelled():
+            break
+        try:
+            os.makedirs(os.path.dirname(job.target), exist_ok=True)
+            tmp = job.target + ".teil"
+            shutil.copy2(job.source, tmp)
+            os.replace(tmp, job.target)
+        except OSError as err:
+            problems.append(f"{job.source}: {err}")
+        if progress:
+            progress(i + 1, len(jobs))
+    return problems
+
+
+def backup_remote(folder, keep=10):
+    """Kopie des gemeinsamen Stands in sicherungen/ (die letzten `keep` bleiben)."""
+    source = os.path.join(folder, STATE_FILE)
+    if not os.path.isfile(source):
+        return ""
+    target_folder = os.path.join(folder, BACKUP_FOLDER)
+    os.makedirs(target_folder, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = os.path.join(target_folder, f"back2back-netz-{stamp}.json")
+    shutil.copy2(source, target)
+    for old in sorted(os.listdir(target_folder))[:-keep]:
+        try:
+            os.remove(os.path.join(target_folder, old))
+        except OSError:
+            pass
+    return target

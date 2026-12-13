@@ -8,6 +8,7 @@ import expert
 import externalsync as ex
 import keys
 import mixxxdb
+import netsync
 import theme
 import shortcuts
 from deck import LOOP_SIZES
@@ -15,7 +16,7 @@ from models import COLOR_NAME_MAX, FORMATS, TRACK_COLORS
 from trackeditor import _wrap_dialog
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "sync", "deck", "colors", "shortcuts")
+TABS = ("general", "sync", "network", "deck", "colors", "shortcuts")
 DEFAULT_BACKUP_KEEP = 10
 DEFAULT_MP3_MS = -50
 
@@ -65,9 +66,9 @@ class PreferencesWindow(Gtk.Window):
         self.connect("close-request", self._on_close_request)
         self._expert = expert.ExpertGroup(settings.get(expert.KEY, False))
 
-        pages = [self._general_page(settings), self._sync_page(settings), self._deck_page(settings),
-                 self._colors_page(settings)]
-        labels = ["Allgemein", "Abgleich", "Deck", "Farben"]
+        pages = [self._general_page(settings), self._sync_page(settings), self._network_page(settings),
+                 self._deck_page(settings), self._colors_page(settings)]
+        labels = ["Allgemein", "Abgleich", "Netzwerk", "Deck", "Farben"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
@@ -75,7 +76,8 @@ class PreferencesWindow(Gtk.Window):
         notebook = Gtk.Notebook()
         for page, text in zip(pages, labels):
             notebook.append_page(page, Gtk.Label(label=text))
-        wanted = {"general": "Allgemein", "sync": "Abgleich", "deck": "Deck", "colors": "Farben",
+        wanted = {"general": "Allgemein", "sync": "Abgleich", "network": "Netzwerk", "deck": "Deck",
+                  "colors": "Farben",
                   "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
         if wanted in labels:
             notebook.set_current_page(labels.index(wanted))
@@ -287,6 +289,50 @@ class PreferencesWindow(Gtk.Window):
             self._expert.watch(self._mp3_ms, "value-changed")
         return section
 
+    def _network_page(self, settings):
+        """Abgleich mehrerer Geräte über einen Ordner im Netzwerk (siehe netsync.py)."""
+        self._net_folder = Gtk.Entry(hexpand=True, text=settings.get("net_folder", "") or "",
+                                     placeholder_text="z. B. /mnt/nas/Back2Back oder \\\\nas\\Back2Back")
+        self._net_audio = Gtk.Entry(hexpand=True, text=settings.get("net_audio", "") or "",
+                                    placeholder_text="leer = Unterordner „Musik“ im Austauschordner")
+        self._net_device = Gtk.Entry(hexpand=True, text=settings.get("net_device", "") or "",
+                                     placeholder_text=netsync.device_name({}))
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (text, entry) in enumerate((("Austauschordner", self._net_folder),
+                                             ("Audio-Ordner im Netzwerk", self._net_audio),
+                                             ("Name dieses Geräts", self._net_device))):
+            grid.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
+            grid.attach(entry, 1, row, 1, 1)
+            if entry is not self._net_device:
+                browse = Gtk.Button(label="…", tooltip_text="Ordner wählen")
+                browse.connect("clicked", self._on_browse_entry, entry)
+                grid.attach(browse, 2, row, 1, 1)
+        return _page(
+            _heading("Mehrere Geräte abgleichen"),
+            _note("Jedes Gerät behält seine eigene Mediathek und eigene Kopien der Audiodateien. "
+                  "„Abgleich → Im Netzwerk abgleichen …“ tauscht über den Austauschordner Tracks, "
+                  "Cues, Raster, Playlists und die gemeinsamen Einstellungen aus (Fenster, Pfade und "
+                  "Lautstärke bleiben je Gerät) und kopiert auf Wunsch fehlende oder neuere "
+                  "Audiodateien zwischen dem Basis-Pfad (Reiter „Allgemein“) und dem Audio-Ordner im "
+                  "Netzwerk."),
+            grid,
+            _note("Der Austauschordner kann eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
+                  "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
+                  "Es gleicht immer nur ein Gerät zur selben Zeit ab."))
+
+    def _on_browse_entry(self, _button, entry):
+        dialog = Gtk.FileDialog(title="Ordner wählen")
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.select_folder_finish(result)
+            except GLib.Error:
+                return
+            if gfile.get_path():
+                entry.set_text(gfile.get_path())
+
+        dialog.select_folder(self, None, done)
+
     def _deck_page(self, settings):
         self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
                                      active=bool(settings.get("deck_snap", True)))
@@ -380,6 +426,9 @@ class PreferencesWindow(Gtk.Window):
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "rekordbox_mp3_ms": self._mp3_ms.get_value(),
             "mixxx_db": os.path.expanduser(self._mixxx_db.get_text().strip()),
+            "net_folder": os.path.expanduser(self._net_folder.get_text().strip()),
+            "net_audio": os.path.expanduser(self._net_audio.get_text().strip()),
+            "net_device": self._net_device.get_text().strip(),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),
