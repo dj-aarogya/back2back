@@ -5,6 +5,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gio, GLib
 
 import externalsync as ex
+import keys
+import theme
 import shortcuts
 from deck import LOOP_SIZES
 from models import COLOR_NAME_MAX, FORMATS, TRACK_COLORS
@@ -115,11 +117,12 @@ class PreferencesWindow(Gtk.Window):
         grid.attach(info, 1, 3, 1, 1)
 
         # Import
-        keys = [key for key, _label in FORMATS]
+        format_keys = [key for key, _label in FORMATS]
         self._formats = Gtk.DropDown.new_from_strings([label for _key, label in FORMATS])
         current = settings.get("default_format", "file")
-        self._formats.set_selected(keys.index(current) if current in keys else keys.index("file"))
-        self._format_keys = keys
+        self._formats.set_selected(format_keys.index(current) if current in format_keys
+                                   else format_keys.index("file"))
+        self._format_keys = format_keys
         self._save_covers = Gtk.CheckButton(
             label="Eingebettete Cover beim Import als cover.png neben die Datei speichern",
             active=bool(settings.get("save_covers", True)))
@@ -140,7 +143,25 @@ class PreferencesWindow(Gtk.Window):
         backup_row.append(self._backup_keep)
         backup_row.append(open_backups)
 
-        return _page(grid, _heading("Import"), import_grid, _heading("Sicherungen"),
+        # Darstellung
+        self._theme = Gtk.DropDown.new_from_strings([label for _key, label in theme.THEMES])
+        current = settings.get("theme", theme.DEFAULT)
+        self._theme.set_selected(theme.THEME_KEYS.index(current) if current in theme.THEME_KEYS else 0)
+        self._key_format = Gtk.DropDown.new_from_strings([label for _key, label in keys.FORMATS])
+        current = settings.get("key_format", keys.DEFAULT_FORMAT)
+        self._key_format.set_selected(keys.FORMAT_KEYS.index(current)
+                                      if current in keys.FORMAT_KEYS else 0)
+        look_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        look_grid.attach(Gtk.Label(label="Erscheinungsbild", xalign=1), 0, 0, 1, 1)
+        look_grid.attach(self._theme, 1, 0, 1, 1)
+        look_grid.attach(Gtk.Label(label="Tonart anzeigen als", xalign=1), 0, 1, 1, 1)
+        look_grid.attach(self._key_format, 1, 1, 1, 1)
+        look_grid.attach(_note("gilt für Tabelle, Editor, Deck und USB-Export; gespeichert bleibt "
+                               "die Tonart, wie sie kam (eine Eingabe im Editor wird umgerechnet)"),
+                         2, 1, 1, 1)
+
+        return _page(_heading("Darstellung"), look_grid, _heading("Mediathek-Ordner"), grid,
+                     _heading("Import"), import_grid, _heading("Sicherungen"),
                      _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
                      backup_row)
 
@@ -209,7 +230,11 @@ class PreferencesWindow(Gtk.Window):
         row = Gtk.Box(spacing=8)
         row.append(Gtk.Label(label="Länge der Auto-Loop beim Start (Beats)"))
         row.append(self._loop_sizes)
-        return _page(self._snap, row,
+        self._analyze_key = Gtk.CheckButton(
+            label="„Analysieren“ bestimmt auch die Tonart, wenn ein Track noch keine hat",
+            active=bool(settings.get("deck_analyze_key", True)))
+        return _page(self._snap, row, self._analyze_key,
+                     _note("„Tonart analysieren“ im Deck ersetzt eine vorhandene Tonart immer."),
                      _note("Die Tastenkürzel (auch Cue- und Hot-Cue-Tasten) stehen im Reiter „Tastenkürzel“."))
 
     def _colors_page(self, settings):
@@ -281,6 +306,8 @@ class PreferencesWindow(Gtk.Window):
         self._saved = True
         self.close()
         self._on_apply({
+            "theme": theme.THEME_KEYS[self._theme.get_selected()],
+            "key_format": keys.FORMAT_KEYS[self._key_format.get_selected()],
             "library_folder": folder, "copy_on_import": self._copy.get_active(),
             "reorganize": self._reorganize.get_active(),
             "default_format": self._format_keys[self._formats.get_selected()],
@@ -295,6 +322,7 @@ class PreferencesWindow(Gtk.Window):
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),
+            "deck_analyze_key": self._analyze_key.get_active(),
             "deck_loop_beats": LOOP_SIZES[self._loop_sizes.get_selected()],
             "artist_exceptions": [line.strip() for line in text.splitlines() if line.strip()],
         })
