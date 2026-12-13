@@ -91,6 +91,13 @@ def is_import_item(item):
     return False
 
 
+def is_import_root(item):
+    """True nur für den Ordner der Abgleich-Quelle selbst (nicht für seinen Inhalt)."""
+    parent = item.parent_item
+    return (item.kind == "folder" and parent is not None and parent.is_source
+            and parent.key == PLAYLISTS and item.title in IMPORT_FOLDERS.values())
+
+
 def is_inside(node, ancestor):
     """True, wenn node gleich ancestor ist oder darunter liegt."""
     while node is not None:
@@ -239,7 +246,7 @@ class SourceList(Gtk.ListView):
         toggle = self._toggle_of(expander)
         toggle.set_visible(False)                       # wird erst beim Hover eingeblendet
 
-        use_label = not item.renamable
+        use_label = not item.renamable or is_import_item(item)   # Abgleich-Playlists: nur lesen
         label.set_visible(use_label)
         editable.set_visible(not use_label)
         editable.set_can_target(editable.get_editing())
@@ -252,6 +259,8 @@ class SourceList(Gtk.ListView):
                 handler_id = row.connect("notify::expanded", self._on_source_expanded, list_item)
             else:
                 label.remove_css_class("heading")
+                bindings.append(item.bind_property("title", label, "label",
+                                                   GObject.BindingFlags.SYNC_CREATE))
         else:
             bindings.append(item.bind_property(
                 "title", editable, "text",
@@ -385,19 +394,22 @@ class SourceList(Gtk.ListView):
                       ("Neuer Ordner", "src.new-folder"))
         edit = section(("Umbenennen", "src.rename"), ("Löschen", "src.delete"))
         derived = section(("Als Playlist sichern", "src.snapshot"))
+        import_root = section(("Als Playlist sichern", "src.snapshot"), ("Löschen", "src.delete"))
         folder = Gio.Menu()
         folder.append_section(None, new)
         folder.append_section(None, edit)
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", new), ("edit", edit), ("folder", folder),
-                                            ("derived", derived))}
+                                            ("derived", derived), ("import", import_root))}
 
 
     def _menu_for(self, item):
         """Schlüssel des Kontextmenüs für dieses Item oder None."""
         if item.kind == "source":
             return "new" if item.key == PLAYLISTS else None
+        if is_import_item(item):         # Abgleich-Playlists: nur sichern (den Ordner auch löschen)
+            return "import" if is_import_root(item) else "derived"
         if item.kind == "folder":
             return "folder"
         if item.kind == "playlist":
@@ -427,8 +439,9 @@ class SourceList(Gtk.ListView):
             self._start_rename(self._ctx_item)
 
     def _on_delete(self):
-        if self._ctx_item is not None:
-            self.remove_item(self._ctx_item)
+        item = self._ctx_item
+        if item is not None and (not is_import_item(item) or is_import_root(item)):
+            self.remove_item(item)
 
     @staticmethod
     def _snapshot_title(item):
@@ -471,7 +484,8 @@ class SourceList(Gtk.ListView):
 
     def _on_new(self, kind):
         parent = self._ctx_item
-        if parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder"):
+        if (parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder")
+                or is_import_item(parent)):
             return
         if kind == "folder":
             item = self.add_folder("Neuer Ordner", parent=parent)
@@ -498,7 +512,7 @@ class SourceList(Gtk.ListView):
         if row.get_item().is_source:                 # Doppelklick auf eine Source: ein-/ausklappen
             row.set_expanded(not row.get_expanded())
             return
-        if not row.get_item().renamable:
+        if not row.get_item().renamable or is_import_item(row.get_item()):
             return
         _image, _label, editable = self._parts(list_item.get_child())
 

@@ -774,8 +774,9 @@ class TrackBrowser(Gtk.Paned):
         self._indicator.clear()
 
     def _drop_playlist(self):
-        """Die angezeigte Playlist, wenn sie Tracks per Drag & Drop aufnimmt (nicht die aus einem
-        Abgleich, die der nächste Abgleich überschreiben würde), sonst None."""
+        """Die angezeigte Playlist, wenn sie sich hier ändern lässt (Tracks ablegen, umsortieren,
+        entfernen) – nicht die aus einem Abgleich, die der nächste Abgleich überschreiben würde;
+        sonst None."""
         ctx = self.context
         if ctx is None or ctx.kind != "playlist" or is_import_item(ctx):
             return None
@@ -880,8 +881,8 @@ class TrackBrowser(Gtk.Paned):
 
     # ---------- Entfernen / Löschen ----------
     def _remove_from_playlist(self, tracks):
-        ctx = self.context
-        if ctx is None or ctx.kind != "playlist":
+        ctx = self._drop_playlist()                     # nicht aus Abgleich-Playlists
+        if ctx is None:
             return
         ids = {t.id for t in tracks}
         if not ids:
@@ -1095,7 +1096,7 @@ class TrackBrowser(Gtk.Paned):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
         ctx = self.context
-        in_playlist = ctx is not None and ctx.kind == "playlist"
+        in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         popup_at(self._popovers[in_playlist], rect)
 
     def _on_activate(self, view, position):
