@@ -234,30 +234,26 @@ class PreferencesWindow(Gtk.Window):
 
         return _page(
             _note("Vorgaben für den Abgleich-Dialog; dort lässt sich jeder Wert noch ändern."),
-            _heading("Rekordbox"),
-            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox"),
-            *rb_boxes,
-            self._mp3_expert(ms_row),
-            _heading("iTunes"),
-            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"),
-            self._it_added, self._it_playlists)
+            _heading("Rekordbox"), *rb_boxes,
+            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
+                               ms_row, lambda: self._mp3_ms.get_value() != DEFAULT_MP3_MS),
+            _heading("iTunes"), self._it_added, self._it_playlists,
+            self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"))
 
-    def _modes_expert(self, grid, boxes, defaults, source):
-        """Feld-Tabelle (Ignorieren / Leere füllen / Ersetzen) als Experteneinstellung."""
+    def _modes_expert(self, grid, boxes, defaults, source, extra=None, extra_changed=None):
+        """Ein Bereich „Experteneinstellungen“ je Quelle: Feld-Tabelle (Ignorieren / Leere füllen /
+        Ersetzen) mit Erklärung, dazu extra (z. B. die MP3-Korrektur)."""
         section = self._expert.section(
             _note(f"Was bei Abweichungen zwischen {source} und der Mediathek geschehen soll: "
                   f"„Leere füllen“ übernimmt nur, wo die Mediathek nichts hat, „Ersetzen“ übernimmt "
                   f"immer (auch leere Werte), „Ignorieren“ lässt das Feld aus."),
-            grid,
+            grid, *([extra] if extra is not None else []),
             changed=lambda: any(ex.MODES[c.get_selected()] != defaults.get(n, "fill")
-                                for n, c in boxes.items()))
+                                for n, c in boxes.items()) or bool(extra_changed and extra_changed()))
         for choice in boxes.values():
             self._expert.watch(choice, "notify::selected")
-        return section
-
-    def _mp3_expert(self, row):
-        section = self._expert.section(row, changed=lambda: self._mp3_ms.get_value() != DEFAULT_MP3_MS)
-        self._expert.watch(self._mp3_ms, "value-changed")
+        if extra is not None:
+            self._expert.watch(self._mp3_ms, "value-changed")
         return section
 
     def _deck_page(self, settings):

@@ -53,6 +53,12 @@ class SyncWindow(Gtk.Window):
         self._field_summary = ""
         self._expert = expert.ExpertGroup(self._settings.get(expert.KEY, False), self._on_expert)
         if kind == "itunes":
+            self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
+                             bool(self._settings.get("sync_itunes_added", True)))
+            self._add_option(box, "playlists", "Übrige Playlists in den Ordner „iTunes-Import“ übernehmen "
+                             "(ohne datePurchased und eingebaute Listen; ein vorhandener Ordner "
+                             "wird aktualisiert)",
+                             bool(self._settings.get("sync_itunes_playlists", True)))
             box.append(self._modes_section(
                 "Was bei Abweichungen zwischen iTunes und der Mediathek geschehen soll "
                 "(„Ersetzen“ löscht auch Werte, die in iTunes leer sind; Titel, Kaufdatum "
@@ -60,20 +66,7 @@ class SyncWindow(Gtk.Window):
                 "„Leere füllen“, es wird nie ein Exemplar gelöscht). Kaufdatum und Händler kommen aus den "
                 "datePurchased-Playlists, bei mehreren gilt das früheste.",
                 ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
-            self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
-                             bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Übrige Playlists in den Ordner „iTunes-Import“ übernehmen "
-                             "(ohne datePurchased und eingebaute Listen; ein vorhandener Ordner "
-                             "wird aktualisiert)",
-                             bool(self._settings.get("sync_itunes_playlists", True)))
         else:
-            box.append(self._modes_section(
-                "Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
-                "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
-                "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
-                "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
-                "als Format eines Exemplars.",
-                ex.REKORDBOX_FIELDS, "sync_rekordbox_modes", ex.REKORDBOX_DEFAULT_MODES))
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
             self._add_option(box, "playlists", "Playlists in den Ordner „Rekordbox-Import“ übernehmen "
@@ -92,8 +85,14 @@ class SyncWindow(Gtk.Window):
             self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", DEFAULT_MP3_MS)))
             self._shift.connect("value-changed", lambda _s: self._refresh())
             shift_row.append(self._shift)
-            box.append(self._expert.section(
-                shift_row, changed=lambda: self._shift.get_value() != DEFAULT_MP3_MS))
+            box.append(self._modes_section(
+                "Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
+                "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
+                "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
+                "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
+                "als Format eines Exemplars.",
+                ex.REKORDBOX_FIELDS, "sync_rekordbox_modes", ex.REKORDBOX_DEFAULT_MODES,
+                shift_row, lambda: self._shift.get_value() != DEFAULT_MP3_MS))
             self._expert.watch(self._shift, "value-changed")
 
         self._effects = _label()
@@ -136,13 +135,15 @@ class SyncWindow(Gtk.Window):
             self._mode_boxes[name], self._mode_labels[name] = choice, label
         return grid
 
-    def _modes_section(self, info, fields, settings_key, defaults):
-        """Info-Text und Feld-Tabelle als Experteneinstellung (zugeklappt, Summe in der Übersicht)."""
+    def _modes_section(self, info, fields, settings_key, defaults, extra=None, extra_changed=None):
+        """Der eine Bereich „Experteneinstellungen“ des Dialogs: Info-Text und Feld-Tabelle, dazu
+        extra (z. B. die MP3-Korrektur). Zugeklappt nennt die Übersicht die geänderten Felder."""
         grid = self._mode_grid(fields, settings_key, defaults)
         self._mode_defaults = {name: defaults.get(name, "fill") for name, _t, _x in fields}
         section = self._expert.section(
-            _label(info), grid,
-            changed=lambda: self._modes() != self._mode_defaults)
+            _label(info), grid, *([extra] if extra is not None else []),
+            changed=lambda: (self._modes() != self._mode_defaults
+                             or bool(extra_changed and extra_changed())))
         for choice in self._mode_boxes.values():
             self._expert.watch(choice, "notify::selected")
         return section
