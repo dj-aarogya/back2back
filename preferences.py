@@ -179,7 +179,7 @@ class PreferencesWindow(Gtk.Window):
             self._mode_boxes[name] = choice
         self._it_added = Gtk.CheckButton(label="Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                                          active=bool(settings.get("sync_itunes_added", True)))
-        self._it_playlists = Gtk.CheckButton(label="Übrige Playlists als Ordner „iTunes-Import“ anlegen",
+        self._it_playlists = Gtk.CheckButton(label="Übrige Playlists in den Ordner „iTunes-Import“ übernehmen und aktualisieren",
                                              active=bool(settings.get("sync_itunes_playlists", True)))
 
         rb_modes = settings.get("sync_rekordbox_modes")
@@ -200,7 +200,7 @@ class PreferencesWindow(Gtk.Window):
         rb_boxes = []
         for name, text, default in (
                 ("added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist", True),
-                ("playlists", "Playlists als Ordner „Rekordbox-Import“ anlegen", False),
+                ("playlists", "Playlists in den Ordner „Rekordbox-Import“ übernehmen und aktualisieren", False),
                 ("bpm", "BPM (Rekordbox gewinnt)", True), ("key", "Tonart (Rekordbox gewinnt)", True),
                 ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
                 ("replace", "Vorhandene Raster und Cues ersetzen", False)):

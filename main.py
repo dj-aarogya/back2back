@@ -14,6 +14,7 @@ import shortcuts
 import storage
 import syncdialog
 import exportdialog
+import externalsync
 import keys
 import theme
 from deck import Deck
@@ -347,12 +348,12 @@ def on_activate(app):
         if moved and settings.get("reorganize", True):
             organize(list(moved.values()))                      # Dateien folgen den neuen Daten
         made = ""
-        if nodes:
-            source = "Rekordbox" if kind == "rekordbox" else "iTunes"
-            title = f"{source}-Import " + datetime.date.today().isoformat()
-            folder = sl.add_folder(title)
-            storage._import_nodes(sl, nodes, folder)
-            made = f"\nPlaylists in „{title}“ angelegt."
+        if options.get("playlists"):                            # Import-Ordner aktualisieren
+            folder = sl.import_folder(kind, create=bool(nodes))
+            if folder is not None:
+                diff = externalsync.diff_playlists(storage._export_nodes(folder), nodes)
+                sl.sync_tree(folder, nodes)
+                made = f"\n{diff.summary()} (Ordner „{folder.title}“)."
         deck.reset()                                            # geladener Track: Cues/Raster neu zeigen
         library_changed()
         counts = {}
@@ -363,7 +364,12 @@ def on_activate(app):
                   f"\nSicherung vorher: {backup}")
 
     def start_sync(kind):
-        syncdialog.start(win, kind, library, show_info, apply_sync, settings)
+        def existing_playlists(kind):
+            folder = sl.import_folder(kind)
+            return storage._export_nodes(folder) if folder is not None else None
+
+        syncdialog.start(win, kind, library, show_info, apply_sync, settings,
+                         existing_playlists=existing_playlists)
 
     def open_export(_button=None):
         exportdialog.ExportWindow(

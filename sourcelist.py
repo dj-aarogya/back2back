@@ -4,6 +4,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
 from autolists import MONTHS, build_date_tree
+from externalsync import IMPORT_FOLDERS, find_import_folder, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
 
 LIBRARY = "library"
@@ -645,6 +646,48 @@ class SourceList(Gtk.ListView):
         found, pos = store.find(item)
         if found:
             store.remove(pos)
+            self.emit("item-removed", item)
+
+    # ---------- API: Playlists aus einem Abgleich ----------
+    def import_folder(self, kind, create=False):
+        """Ordner der Playlists aus Rekordbox bzw. iTunes („Rekordbox-Import“) oder None. Ein
+        datierter Ordner älterer Versionen wird übernommen und umbenannt; mit create wird der
+        Ordner angelegt, wenn es keinen gibt."""
+        top = self.sources[PLAYLISTS].children
+        items = [top.get_item(i) for i in range(top.get_n_items())]
+        index = find_import_folder([(item.kind, item.title) for item in items], kind)
+        if index is not None:
+            folder = items[index]
+            if folder.title != IMPORT_FOLDERS[kind]:
+                folder.title = IMPORT_FOLDERS[kind]
+            return folder
+        return self.add_folder(IMPORT_FOLDERS[kind]) if create else None
+
+    def sync_tree(self, parent, nodes):
+        """Gleicht die Kinder von parent mit dem Baum nodes ab (Format von storage): vorhandene
+        Playlists bekommen die neuen Tracks, Neues wird angelegt, Fehlendes entfernt, die
+        Reihenfolge folgt nodes. Zuordnung wie externalsync.match_nodes."""
+        store = parent.children
+        current = [store.get_item(i) for i in range(store.get_n_items())]
+        pairs, gone = match_nodes(
+            current, nodes,
+            lambda n: n["type"] if isinstance(n, dict) else n.kind,
+            lambda n: n["title"] if isinstance(n, dict) else n.title)
+        ordered = []
+        for node, item in pairs:
+            if item is None:
+                if node["type"] == "folder":
+                    item = self.add_folder(node["title"], parent=parent)
+                else:
+                    item = self.add_playlist(node["title"], track_ids=node["track_ids"], parent=parent)
+            elif node["type"] == "playlist" and item.track_ids != list(node["track_ids"]):
+                item.track_ids = list(node["track_ids"])
+                self.emit("playlist-changed", item)
+            if node["type"] == "folder":
+                self.sync_tree(item, node["children"])
+            ordered.append(item)
+        store.splice(0, store.get_n_items(), ordered)
+        for item in gone:
             self.emit("item-removed", item)
 
     def clear_source(self, source_key):

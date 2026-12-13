@@ -458,6 +458,114 @@ def rekordbox_playlist_nodes(data, track_for_rid):
     return build(data.playlists)
 
 
+# ---------- Playlists aktualisieren ----------
+# Die Playlists einer Quelle landen in einem festen Ordner unter „Playlists“. Ein späterer Abgleich
+# aktualisiert ihn: neue Playlists und Ordner kommen dazu, vorhandene bekommen die Tracks der Quelle
+# (in deren Reihenfolge), was die Quelle nicht mehr hat, wird entfernt. Zugeordnet wird nach Art
+# und Titel innerhalb desselben Ordners (bei gleichen Titeln nach ihrer Reihenfolge).
+IMPORT_FOLDERS = {"rekordbox": "Rekordbox-Import", "itunes": "iTunes-Import"}
+_DATED_IMPORT = re.compile(r"^(Rekordbox|iTunes)-Import \d{4}-\d{2}-\d{2}$")
+
+
+def find_import_folder(titles, kind):
+    """Index des Import-Ordners in einer Liste von (Art, Titel) der obersten Ebene, sonst None.
+    Vorrang hat der Ordner mit festem Namen; sonst der jüngste datierte aus älteren Versionen
+    („Rekordbox-Import 2026-12-13“), der dann weiterverwendet wird."""
+    base = IMPORT_FOLDERS[kind]
+    dated = []
+    for index, (node_kind, title) in enumerate(titles):
+        if node_kind != "folder":
+            continue
+        if title == base:
+            return index
+        if _DATED_IMPORT.match(title) and title.startswith(base):
+            dated.append((title, index))
+    return max(dated)[1] if dated else None
+
+
+def match_nodes(old, new, kind_of, title_of):
+    """Paart Knoten zweier Geschwisterlisten nach (Art, Titel, n-tes Vorkommen).
+    Gibt ([(neuer Knoten, alter Knoten oder None)], [übrige alte Knoten]) zurück."""
+    def keyed(nodes):
+        seen, out = {}, []
+        for node in nodes:
+            base = (kind_of(node), title_of(node))
+            seen[base] = seen.get(base, 0) + 1
+            out.append(((*base, seen[base]), node))
+        return out
+    olds = dict(keyed(old))
+    pairs = [(node, olds.pop(key, None)) for key, node in keyed(new)]
+    return pairs, list(olds.values())
+
+
+@dataclass
+class PlaylistDiff:
+    added: int = 0                      # neue Playlists
+    updated: int = 0                    # Playlists mit geänderter Trackliste
+    unchanged: int = 0
+    removed: int = 0                    # Playlists, die die Quelle nicht mehr hat
+    folders_added: int = 0
+    folders_removed: int = 0
+    lines: list = field(default_factory=list)
+
+    def summary(self):
+        parts = [f"neu {self.added}", f"aktualisiert {self.updated}",
+                 f"unverändert {self.unchanged}", f"entfernt {self.removed}"]
+        if self.folders_added or self.folders_removed:
+            parts.append(f"Ordner neu {self.folders_added} / entfernt {self.folders_removed}")
+        return "Playlists: " + " · ".join(parts)
+
+
+def _count_lists(nodes):
+    lists = folders = 0
+    for node in nodes:
+        if node["type"] == "folder":
+            f, l = _count_lists(node.get("children", []))
+            folders, lists = folders + 1 + f, lists + l
+        else:
+            lists += 1
+    return folders, lists
+
+
+def diff_playlists(old, new, path=""):
+    """Was das Aktualisieren des Import-Ordners ändern würde (beide Bäume im Format von storage:
+    type/title/children bzw. track_ids). old = None: Ordner gibt es noch nicht."""
+    diff = PlaylistDiff()
+    _diff_into(diff, old or [], new, path)
+    return diff
+
+
+def _diff_into(diff, old, new, path):
+    pairs, gone = match_nodes(old, new, lambda n: n["type"], lambda n: n["title"])
+    for node, before in pairs:
+        where = f"{path}{node['title']}"
+        if node["type"] == "folder":
+            if before is None:
+                diff.folders_added += 1
+                diff.lines.append(f"+ {where}/")
+            _diff_into(diff, before.get("children", []) if before else [], node["children"],
+                       where + "/")
+        elif before is None:
+            diff.added += 1
+            diff.lines.append(f"+ {where} ({len(node['track_ids'])} Tracks)")
+        elif list(before.get("track_ids", [])) != list(node["track_ids"]):
+            diff.updated += 1
+            diff.lines.append(f"~ {where} ({len(before.get('track_ids', []))} → "
+                              f"{len(node['track_ids'])} Tracks)")
+        else:
+            diff.unchanged += 1
+    for node in gone:
+        where = f"{path}{node['title']}"
+        if node["type"] == "folder":
+            folders, lists = _count_lists(node.get("children", []))
+            diff.folders_removed += 1 + folders
+            diff.removed += lists
+            diff.lines.append(f"− {where}/ (mit {lists} Playlists)")
+        else:
+            diff.removed += 1
+            diff.lines.append(f"− {where}")
+
+
 # ---------- Zuordnung ----------
 @dataclass
 class MatchResult:
