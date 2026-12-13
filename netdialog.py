@@ -29,11 +29,13 @@ class NetWindow(Gtk.Window):
     """make_plan(prefer) -> netsync.Plan; on_apply(plan, with_audio) -> (Text, Kopieraufträge) oder
     None bei Abbruch (Text steht dann schon in einer Meldung); audio_jobs(plan) -> Aufträge."""
 
-    def __init__(self, parent, folder, device, settings, make_plan, on_apply, audio_jobs, first):
+    def __init__(self, parent, folder, device, settings, make_plan, on_apply, audio_jobs, first,
+                 on_copied=None):
         super().__init__(title="Im Netzwerk abgleichen", transient_for=parent, modal=True)
         self.set_default_size(640, 520)
         self._settings, self._make_plan, self._on_apply, self._audio_jobs = \
             settings, make_plan, on_apply, audio_jobs
+        self._on_copied = on_copied             # nach dem Kopieren: Ansicht neu (Cover sind jetzt da)
         self._plan = None
         self._cancel = threading.Event()
         self._running = False
@@ -54,10 +56,12 @@ class NetWindow(Gtk.Window):
         self._prefer.connect("notify::selected", lambda *_a: self._refresh())
         row.append(self._prefer)
         box.append(row)
+        self._no_base = not settings.get("library_folder")  # dann gibt es nichts zu kopieren
         self._audio = Gtk.CheckButton(
             label="Audiodateien abgleichen (Basis-Pfad ↔ Audio-Ordner im Netzwerk; fehlende "
                   "kopieren, bei Unterschieden gewinnt die neuere; gelöscht wird nichts)",
-            active=bool(settings.get("net_audio_sync", True)))
+            active=bool(settings.get("net_audio_sync", True)) and not self._no_base,
+            sensitive=not self._no_base)
         self._audio.connect("toggled", lambda _c: self._check_audio())
         box.append(self._audio)
 
@@ -122,6 +126,13 @@ class NetWindow(Gtk.Window):
         """Zählt im Hintergrund, welche Audiodateien zu kopieren wären (kann im Netz dauern)."""
         self._audio_check += 1
         check = self._audio_check
+        if self._no_base:
+            self._audio_label.set_label(
+                "Kein Basis-Pfad gesetzt: Tracks aus dem Netzwerk benutzen die Audiodateien direkt "
+                "im Audio-Ordner im Netzwerk, kopiert wird nichts. Für Dateien auf diesem Gerät "
+                "in den Einstellungen einen Basis-Pfad wählen.")
+            self._update_button(0)
+            return
         if not self._audio.get_active():
             self._audio_label.set_label("")
             self._update_button(0)
@@ -160,7 +171,8 @@ class NetWindow(Gtk.Window):
 
     def _apply(self, _button):
         self._settings["net_prefer"] = self._prefer_key()
-        self._settings["net_audio_sync"] = self._audio.get_active()
+        if not self._no_base:
+            self._settings["net_audio_sync"] = self._audio.get_active()
         result = self._on_apply(self._plan, self._audio.get_active())
         if result is None:
             self.close()
@@ -189,6 +201,8 @@ class NetWindow(Gtk.Window):
 
     def _finish(self, text, problems, count=0):
         self._running = False
+        if count and self._on_copied:
+            self._on_copied()
         lines = [text]
         if count:
             lines.append(("Kopieren abgebrochen." if self._cancel.is_set() else

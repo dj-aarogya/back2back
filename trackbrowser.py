@@ -685,6 +685,9 @@ class TrackBrowser(Gtk.Paned):
     def _on_cover_setup(self, factory, list_item):
         strip = CoverStrip()
         list_item.set_child(strip)
+        if not hasattr(self, "_cover_items"):
+            self._cover_items = []
+        self._cover_items.append(list_item)
         self._attach_row_controllers(strip, list_item)
 
     def _on_cell_setup(self, factory, list_item):
@@ -1041,6 +1044,13 @@ class TrackBrowser(Gtk.Paned):
             track = self.track_store.get_item(i)
             if track.color:
                 track.notify("color")           # gebundene Zellen zeichnen sich neu (Tooltip)
+
+    def refresh_covers(self):
+        """Cover der sichtbaren Zeilen neu laden (z. B. wenn cover.png erst nachträglich kam)."""
+        for list_item in getattr(self, "_cover_items", []):
+            track = list_item.get_item()
+            if track is not None:
+                list_item.get_child().show_cover(track.cover_path())
 
     def refresh_keys(self):
         """Nach Änderung der Tonart-Darstellung: Zellen der Tonart-Spalte neu zeichnen."""

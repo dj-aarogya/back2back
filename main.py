@@ -540,7 +540,7 @@ def on_activate(app):
         def make_plan(prefer):
             remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
             local = netsync.local_state(library, storage._export_nodes(sl.sources[PLAYLISTS]),
-                                        settings, base_path)
+                                        settings, base_path, audio)
             return netsync.plan(local, remote, base, prefer)
 
         def audio_jobs(plan):
@@ -549,7 +549,8 @@ def on_activate(app):
         netdialog.NetWindow(win, folder, device, settings, make_plan,
                             lambda plan, with_audio: apply_net(plan, with_audio, folder, audio,
                                                                base_path, device),
-                            audio_jobs, not base).present()
+                            audio_jobs, not base,
+                            on_copied=lambda: (library_changed(), browser.refresh_covers())).present()
 
     def remove_from_playlists(item, ids):
         for i in range(item.children.get_n_items()):

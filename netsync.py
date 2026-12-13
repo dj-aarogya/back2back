@@ -65,12 +65,16 @@ def _inside(path, folder):
         return False
 
 
-def location(path, base):
-    """{"rel": "Artist/Album/x.mp3"} unter dem Basis-Pfad, sonst {"abs": Pfad}; None ohne Pfad."""
+def location(path, base, net_audio=""):
+    """{"rel": "Artist/Album/x.mp3"} unter dem Basis-Pfad, sonst {"abs": Pfad}; None ohne Pfad.
+
+    Ohne Basis-Pfad zeigen Tracks auf die Dateien im Audio-Ordner im Netzwerk (siehe local_path);
+    auch die gelten dann als relativ, damit sie nicht als geänderter Ort zurückgeschrieben werden."""
     if not path:
         return None
-    if _inside(path, base):
-        return {"rel": os.path.relpath(os.path.abspath(path), os.path.abspath(base)).replace(os.sep, "/")}
+    root = base or net_audio
+    if root and _inside(path, root):
+        return {"rel": os.path.relpath(os.path.abspath(path), os.path.abspath(root)).replace(os.sep, "/")}
     return {"abs": path}
 
 
@@ -86,12 +90,12 @@ def local_path(loc, base, net_audio=""):
 
 
 # ---------- Stand ----------
-def track_record(track, base):
+def track_record(track, base, net_audio=""):
     record = {f: getattr(track, f) for f in TRACK_FIELDS if f not in ("copies", "grid", "cues", "loc")}
     record["copies"] = [c.to_dict() for c in track.copies]
     record["grid"] = track.grid
     record["cues"] = [c.to_dict() for c in track.cues]
-    record["loc"] = location(track.path, base)
+    record["loc"] = location(track.path, base, net_audio)
     return json.loads(json.dumps(record))               # einheitlich (Tupel -> Listen, Floats)
 
 
@@ -119,10 +123,10 @@ def playlists_with_ids(nodes, id_of):
     return out
 
 
-def local_state(library, playlist_nodes, settings, base):
+def local_state(library, playlist_nodes, settings, base, net_audio=""):
     """Der Stand dieses Geräts im Format des Austauschordners."""
     uid_of = {t.id: t.uid for t in library.values()}
-    return {"tracks": {t.uid: track_record(t, base) for t in library.values()},
+    return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
             "settings": {k: settings[k] for k in SHARED_SETTINGS if k in settings}}
 
