@@ -95,8 +95,11 @@ class MixxxOptions(Gtk.Box):
         mode = saved["import"] if saved["import"] != "none" else ("base" if has_base else "all")
         self._import.set_selected(next(i for i, (k, _l) in enumerate(IMPORT_MODES) if k == mode))
         self._import.set_visible(self._import_on.get_active())
-        self._import_on.connect("toggled", lambda c: (self._import.set_visible(c.get_active()), self._changed()))
-        self._import.connect("notify::selected", lambda *_a: self._changed())
+        self._base_folder = saved["base_folder"]
+        self._import_touched = False                     # hat der Nutzer hier selbst gewählt?
+        self._setting = False
+        self._import_on.connect("toggled", self._on_import_toggled)
+        self._import.connect("notify::selected", self._on_import_selected)
         row.append(self._import_on)
         row.append(self._import)
         self.append(row)
@@ -117,6 +120,36 @@ class MixxxOptions(Gtk.Box):
             self._playlists.connect("toggled", lambda c: self._tree_box.set_sensitive(c.get_active()))
             self._tree_box.set_sensitive(self._playlists.get_active())
 
+    def _on_import_toggled(self, check):
+        self._import.set_visible(check.get_active())
+        self._import_touched |= not self._setting
+        self._changed()
+
+    def _on_import_selected(self, *_a):
+        self._import_touched |= not self._setting
+        self._changed()
+
+    def set_base_folder(self, folder):
+        """Der Basis-Pfad wurde (in den Einstellungen) geändert: Vorgabe für unbekannte Tracks
+        anpassen, solange der Nutzer sie hier nicht selbst gewählt hat."""
+        folder = folder or ""
+        if bool(folder) == bool(self._base_folder):
+            self._base_folder = folder
+            return
+        self._base_folder = folder
+        base_index = next(i for i, (k, _l) in enumerate(IMPORT_MODES) if k == "base")
+        all_index = next(i for i, (k, _l) in enumerate(IMPORT_MODES) if k == "all")
+        self._setting = True
+        try:
+            if folder and not self._import_touched:
+                self._import.set_selected(base_index)
+                self._import_on.set_active(True)
+            elif not folder and self._import.get_selected() == base_index:
+                self._import_on.set_active(False)        # ohne Basis-Pfad: nichts übernehmen
+                self._import.set_selected(all_index)
+        finally:
+            self._setting = False
+
     def _option(self, text, active):
         check = Gtk.CheckButton(label=text, active=bool(active))
         check.connect("toggled", lambda _c: self._changed())
@@ -129,7 +162,7 @@ class MixxxOptions(Gtk.Box):
                 "create": self._create.get_active(),
                 "import": (IMPORT_MODES[self._import.get_selected()][0]
                            if self._import_on.get_active() else "none"),
-                "base_folder": self._settings.get("library_folder", "") or "",
+                "base_folder": self._base_folder,
                 "playlists": self._playlists.get_active()}
 
     def store(self, settings):

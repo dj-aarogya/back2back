@@ -298,6 +298,11 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
         self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree)
+        # Basis-Pfad im Reiter Allgemein geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
+        base_now = lambda *_a: self._mixxx_opts.set_base_folder(
+            self._folder.get_text().strip() if self._managed.get_active() else "")
+        self._managed.connect("toggled", base_now)
+        self._folder.connect("changed", base_now)
         holder = _box(self._mixxx_opts)
         holder.set_margin_start(24)
         self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
