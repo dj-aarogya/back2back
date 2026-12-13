@@ -20,7 +20,7 @@ TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
 
 
 def default_path():
-    folder = os.path.join(GLib.get_user_data_dir(), "mediathek")
+    folder = os.path.join(GLib.get_user_data_dir(), "back2back")
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, "library.json")
 
