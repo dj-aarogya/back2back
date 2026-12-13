@@ -405,7 +405,7 @@ def fit_constant(beats):
 # ---------- Zwischenspeicher für Wellenformen ----------
 def cache_dir():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    folder = os.path.join(base, "mediathek", "waveforms")
+    folder = os.path.join(base, "back2back", "waveforms")
     os.makedirs(folder, exist_ok=True)
     return folder
 

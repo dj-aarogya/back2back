@@ -391,14 +391,18 @@ def _scrolled(child, parent, reserve):
                               max_content_height=_available_height(parent, reserve))
 
 
-def _wrap_dialog(window, content, on_ok):
-    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster."""
+def _wrap_dialog(window, content, on_ok, start=None):
+    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster.
+    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter)."""
     cancel = Gtk.Button(label="Abbrechen")
     cancel.connect("clicked", lambda b: window.close())
     ok = Gtk.Button(label="Sichern")
     ok.add_css_class("suggested-action")
     ok.connect("clicked", lambda b: on_ok())
-    buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    buttons = Gtk.Box(spacing=8)
+    if start is not None:
+        buttons.append(start)
+    buttons.append(Gtk.Box(hexpand=True))
     buttons.append(cancel)
     buttons.append(ok)
 
@@ -547,13 +551,16 @@ class TrackEditor(Gtk.Window):
 
     # ---------- Exemplarliste (ein Track) ----------
     def _build_copies_page(self):
-        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        # Einfacher Klick markiert, Doppelklick (oder Eingabetaste) bearbeitet
+        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE,
+                                 activate_on_single_click=False)
         self._list.connect("row-activated", lambda lb, row: self._edit_copy())
         scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=150,
                                     min_content_width=420, vexpand=True)
 
         buttons = Gtk.Box(spacing=8)
         for label, callback in (("Hinzufügen …", self._add_copy), ("Bearbeiten …", self._edit_copy),
+                                ("Duplizieren …", self._duplicate_copy),
                                 ("Entfernen", self._remove_copy)):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda b, cb=callback: cb())
@@ -615,6 +622,22 @@ class TrackEditor(Gtk.Window):
             self._refresh_copies(select=index)
 
         CopyEditor(self, copy, apply).present()
+
+    def _duplicate_copy(self):
+        """Legt eine Kopie des markierten Exemplars direkt dahinter an und öffnet sie zum
+        Bearbeiten; Abbrechen verwirft die Kopie."""
+        index = self._selected_index()
+        if index is None:
+            return
+        copy = dataclasses.replace(self._copies[index])
+
+        def apply(changes):
+            for name, value in changes.items():
+                setattr(copy, name, value)
+            self._copies.insert(index + 1, copy)
+            self._refresh_copies(select=index + 1)
+
+        CopyEditor(self, copy, apply, title="Exemplar duplizieren").present()
 
     def _remove_copy(self):
         index = self._selected_index()

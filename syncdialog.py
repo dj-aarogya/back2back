@@ -14,9 +14,8 @@ from gi.repository import Gtk, Gio, GLib
 import expert
 import externalsync as ex
 import importer
-from models import Copy, Cue, color_label, format_rating
+from models import MP3_OFFSET_MS, Copy, Cue, color_label, format_rating
 
-DEFAULT_MP3_MS = -50                                # Rekordbox: MP3-Cues gut 50 ms früher
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "itunes": "Die iTunes-Mediathek"}
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
@@ -78,22 +77,13 @@ class SyncWindow(Gtk.Window):
             self._add_option(box, "cues", "Hot Cues, Memory-Cues und Loops", self._rb_default("cues", True))
             self._add_option(box, "replace", "Vorhandene Raster und Cues ersetzen "
                              "(sonst nur bei Tracks, die noch keine haben)", self._rb_default("replace", False))
-            shift_row = Gtk.Box(spacing=8)
-            shift_row.append(_label("Zeitkorrektur für MP3-Dateien (ms; negativ = früher), "
-                                    "gleicht den Decoder-Versatz von Rekordbox aus:"))
-            self._shift = Gtk.SpinButton.new_with_range(-500, 500, 1)
-            self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", DEFAULT_MP3_MS)))
-            self._shift.connect("value-changed", lambda _s: self._refresh())
-            shift_row.append(self._shift)
             box.append(self._modes_section(
                 "Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
                 "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
                 "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
                 "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
                 "als Format eines Exemplars.",
-                ex.REKORDBOX_FIELDS, "sync_rekordbox_modes", ex.REKORDBOX_DEFAULT_MODES,
-                shift_row, lambda: self._shift.get_value() != DEFAULT_MP3_MS))
-            self._expert.watch(self._shift, "value-changed")
+                ex.REKORDBOX_FIELDS, "sync_rekordbox_modes", ex.REKORDBOX_DEFAULT_MODES))
 
         self._effects = _label()
         box.append(self._effects)
@@ -103,6 +93,7 @@ class SyncWindow(Gtk.Window):
         scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
                                     max_content_height=260, propagate_natural_height=True)
         expander = Gtk.Expander(label="Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
+        expander.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(expander)
 
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
@@ -315,19 +306,22 @@ class SyncWindow(Gtk.Window):
             return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
         return self.rekordbox is not None and any_list(self.rekordbox.playlists)
 
+    def _shrink(self):
+        """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
+        self.set_default_size(self.get_width(), -1)
+
     def _on_expert(self, expanded):
+        self._shrink()
         self._settings[expert.KEY] = expanded           # wird mit dem nächsten Sichern gespeichert
 
     # ---------- Anwenden ----------
     def _shift_for(self, track):
         """Sekunden, um die Raster und Cues dieses Tracks verschoben werden (nur MP3)."""
-        if track.path.lower().endswith(".mp3"):
-            return self._shift.get_value() / 1000.0
+        if track.path.lower().endswith(".mp3"):                # Rekordbox rechnet später: früher setzen
+            return -float(self._settings.get("mp3_offset_ms", MP3_OFFSET_MS)) / 1000.0
         return 0.0
 
     def _apply(self, _button):
-        if self.kind == "rekordbox":
-            self._settings["rekordbox_mp3_ms"] = self._shift.get_value()
         opts = self.options()
         if getattr(self, "_no_source_playlists", False):
             opts["playlists"] = False                   # Import-Ordner nicht leeren

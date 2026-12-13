@@ -31,6 +31,7 @@ from player import PlayerBar
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
+from checktree import CheckTree
 from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_import_item, is_inside
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor
@@ -209,10 +210,10 @@ def on_activate(app):
         dialog.set_buttons(["OK"])
         dialog.show(win)
 
-    def delete_from_library(tracks):
+    def delete_from_library(tracks, with_files=False):
         ids = {t.id for t in tracks}
         folder = settings.get("library_folder", "")
-        files = importer.managed_paths(tracks, library, folder)  # beim Import kopierte Dateien
+        files = importer.managed_paths(tracks, library, folder) if with_files else []
         if player.track is not None and player.track in tracks:
             player.stop()                                       # läuft gerade einer der Tracks
         for tid in ids:
@@ -397,21 +398,42 @@ def on_activate(app):
     # ---- Abgleich mit Mixxx ----
     mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
 
-    def our_playlists():
-        """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] aller Playlists außer „Mixxx-Import“."""
+    def mixxx_tree(marks=None):
+        """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
+        Standard: alles unter „Playlists“; „Mixxx-Import“ fehlt."""
+        playlists = sl.sources[PLAYLISTS]
+        return CheckTree(
+            list(sl.sources.values()), settings.get("mixxx_marks") if marks is None else marks,
+            default=lambda source: source is playlists,
+            skip=lambda item: (item.kind == "folder" and item.parent_item is playlists
+                               and item.title == mixxxsync.IMPORT_FOLDER))
+
+    def our_playlists(tree=None):
+        """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] der angehakten Einträge (siehe mixxx_tree).
+        Playlists stehen mit ihrem Pfad unter „Playlists“; andere Einträge (Favoriten, Formate …)
+        mit dem Titel ihrer Source vorn und nur in Richtung Mixxx."""
+        tree = tree or mixxx_tree()
+        playlists = sl.sources[PLAYLISTS]
         out = []
 
-        def walk(item, path):
-            for i in range(item.children.get_n_items()):
-                child = item.children.get_item(i)
-                if not path and child.kind == "folder" and child.title == mixxxsync.IMPORT_FOLDER:
-                    continue
-                if child.kind == "folder":
-                    walk(child, path + (child.title,))
-                elif child.kind == "playlist":
-                    out.append((path + (child.title,), list(child.track_ids), is_import_item(child)))
+        def walk(item, path, inside):
+            kids = tree.children(item)
+            if inside:
+                if item.kind == "playlist" and item in tree.checked:
+                    out.append((path, list(item.track_ids), is_import_item(item)))
+            elif not kids and item in tree.checked:
+                ids = [t.id for t in browser._tracks_for(item)]
+                if ids:
+                    out.append((path, ids, True))
+            for child in kids:
+                walk(child, path + (child.title,), inside)
 
-        walk(sl.sources[PLAYLISTS], ())
+        for source in tree.sources:
+            if source is playlists:
+                for child in tree.children(source):
+                    walk(child, (child.title,), True)
+            else:
+                walk(source, (source.title,), False)
         return out
 
     def playlist_at(path):
@@ -456,12 +478,39 @@ def on_activate(app):
             return
         base = mixxxsync.load_base(mixxx_base_file, path)
         folder = sl.import_folder("mixxx")
-        mixxxdialog.MixxxWindow(win, library, our_playlists(), mdata, base, settings,
+        mixxxdialog.MixxxWindow(win, library, mixxx_tree(), our_playlists, mdata, base, settings,
                                 lambda plan, opts: apply_mixxx(plan, opts, base),
                                 mixxxdb.is_running,
                                 storage._export_nodes(folder) if folder is not None else None).present()
 
-    def apply_mixxx(plan, opts, base):
+    def auto_mixxx(announce=False):
+        """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
+        dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war)."""
+        title = "Automatischer Abgleich mit Mixxx übersprungen"
+        path = mixxxdb.find_db(settings.get("mixxx_db", ""))
+        if not path:
+            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich).")
+            return GLib.SOURCE_REMOVE
+        if mixxxdb.is_running():
+            show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
+            return GLib.SOURCE_REMOVE
+        base = mixxxsync.load_base(mixxx_base_file, path)
+        try:
+            mdata = mixxxdb.read(path)
+        except (ValueError, OSError, sqlite3.Error) as err:
+            show_info(title, f"Mixxx-Datenbank nicht lesbar: {path}\n{err}")
+            return GLib.SOURCE_REMOVE
+        opts = mixxxdialog.saved_options(settings)
+        folder = sl.import_folder("mixxx")
+        plan = mixxxsync.plan(library, our_playlists(), mdata, base, opts,
+                              storage._export_nodes(folder) if folder is not None else None)
+        if plan.has_changes():
+            apply_mixxx(plan, opts, base, auto=True)
+        elif announce:
+            show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
+        return GLib.SOURCE_REMOVE
+
+    def apply_mixxx(plan, opts, base, auto=False):
         if mixxxdb.is_running():
             show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
             return
@@ -511,7 +560,7 @@ def on_activate(app):
             print("Mediathek oder Stand des Mixxx-Abgleichs nicht gespeichert:", err)
         deck.reset()
         library_changed()
-        show_info("Abgleich mit Mixxx angewendet",
+        show_info("Automatisch mit Mixxx abgeglichen" if auto else "Abgleich mit Mixxx angewendet",
                   f"Aus Mixxx übernommen: {report['pull']} Feld(er), nach Mixxx geschrieben: "
                   f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
                   f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
@@ -640,6 +689,7 @@ def on_activate(app):
 
     def open_preferences(_button=None, tab="general"):
         def apply(values):
+            auto_before = bool(settings.get("mixxx_autosync"))
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
             settings.update(values)
@@ -656,8 +706,11 @@ def on_activate(app):
                 deck.notify()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
             schedule_save()
+            if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
+                GLib.idle_add(lambda: auto_mixxx(announce=True))
 
-        PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder).present()
+        PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
+                          mixxx_tree()).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -695,19 +748,27 @@ def on_activate(app):
         dialog.select_multiple_folders(win, None, done)
 
     def on_delete_requested(_w, tracks):
+        """Rückfrage vor dem Löschen. Liegen Dateien der Tracks im Basis-Pfad, entscheidet die
+        Einstellung „delete_files“: nachfragen (Standard), in den Papierkorb legen oder behalten."""
         n = len(tracks)
         dialog = Gtk.AlertDialog()
         dialog.set_message("Aus der Mediathek löschen?" if n == 1
                            else f"{n} Tracks aus der Mediathek löschen?")
         files = importer.managed_paths(tracks, library, settings.get("library_folder", ""))
+        mode = settings.get("delete_files", "ask") if files else "keep"
         detail = ("Die Auswahl wird auch aus allen Playlists entfernt. "
                   "Das lässt sich nicht rückgängig machen.")
-        if files:
-            detail += (f"\n\n{len(files)} beim Import kopierte Audiodatei(en) im Basis-Pfad werden "
-                       "in den Papierkorb gelegt. Dateien, die nur eingebunden wurden, bleiben "
-                       "unberührt.")
+        if mode == "ask":
+            detail += (f"\n\n{len(files)} Audiodatei(en) der Auswahl liegen im Basis-Pfad. Sollen sie "
+                       "in den Papierkorb gelegt oder beibehalten werden?")
+            buttons = ["Abbrechen", "Dateien behalten", "Dateien löschen"]
+        else:
+            if mode == "trash":
+                detail += (f"\n\n{len(files)} Audiodatei(en) im Basis-Pfad werden in den Papierkorb "
+                           "gelegt.")
+            buttons = ["Abbrechen", "Löschen"]
         dialog.set_detail(detail)
-        dialog.set_buttons(["Abbrechen", "Löschen"])
+        dialog.set_buttons(buttons)
         dialog.set_cancel_button(0)
         dialog.set_default_button(0)
 
@@ -716,8 +777,10 @@ def on_activate(app):
                 choice = dlg.choose_finish(result)
             except GLib.Error:                                  # Dialog geschlossen
                 return
-            if choice == 1:
-                delete_from_library(tracks)
+            if choice == 0:
+                return
+            with_files = (choice == 2) if mode == "ask" else mode == "trash"
+            delete_from_library(tracks, with_files)
 
         dialog.choose(win, None, done)
 
@@ -839,7 +902,8 @@ def on_activate(app):
         deck, player,
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
-            win, shortcut_manager, lambda: open_preferences(tab="shortcuts"))),
+            win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
+        open_preferences=lambda: open_preferences()),
         settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
@@ -855,38 +919,36 @@ def on_activate(app):
 
     # ---- Layout ----
     header = Gtk.HeaderBar()
-    import_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-    import_popover = Gtk.Popover(child=import_box)
-    for label, action in (("Dateien …", import_files), ("Ordner …", import_folders)):
-        entry = Gtk.Button(label=label, has_frame=False)
-        entry.connect("clicked", lambda _b, a=action: (import_popover.popdown(), a()))
-        import_box.append(entry)
-    import_button = Gtk.MenuButton(
-        label="Importieren", popover=import_popover,
-        tooltip_text="Audiodateien oder ganze Ordner importieren (oder aufs Fenster ziehen)")
-    new_button = Gtk.Button(label="Neuer Track …")
-    new_button.connect("clicked", new_track)
-    prefs_button = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Einstellungen")
+
+    def header_menu(label, tooltip, entries):
+        """Knopf mit aufklappender Liste; entries: (Beschriftung, Funktion) oder None (Trennlinie)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        popover = Gtk.Popover(child=box)
+        for entry in entries:
+            if entry is None:
+                box.append(Gtk.Separator())
+                continue
+            text, action = entry
+            button = Gtk.Button(label=text, has_frame=False)
+            button.get_child().set_xalign(0)
+            button.connect("clicked", lambda _b, a=action: (popover.popdown(), a()))
+            box.append(button)
+        header.pack_start(Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip))
+
+    header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
+                       "Track ohne Datei anlegen",
+                [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
+                 None, ("Neuer Track …", new_track)])
+    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen",
+                [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
+                 ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
+                 ("Mit Mixxx abgleichen …", start_mixxx), None,
+                 ("Im Netzwerk abgleichen …", start_net)])
+    header_menu("Export", "Mediathek und Playlists exportieren",
+                [("USB-Stick (Pioneer) …", open_export)])
+    prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
+                              tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
-    header.pack_start(import_button)
-    header.pack_start(new_button)
-    sync_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-    sync_popover = Gtk.Popover(child=sync_box)
-    for label, kind in (("Mit Rekordbox abgleichen …", "rekordbox"), ("Mit iTunes abgleichen …", "itunes"),
-                        ("Mit Mixxx abgleichen …", "mixxx")):
-        entry = Gtk.Button(label=label, has_frame=False)
-        entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(),
-                                                     start_mixxx() if k == "mixxx" else start_sync(k)))
-        sync_box.append(entry)
-    sync_box.append(Gtk.Separator())
-    net_entry = Gtk.Button(label="Im Netzwerk abgleichen …", has_frame=False)
-    net_entry.connect("clicked", lambda _b: (sync_popover.popdown(), start_net()))
-    sync_box.append(net_entry)
-    header.pack_start(Gtk.MenuButton(label="Abgleich", popover=sync_popover,
-                                     tooltip_text="Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen"))
-    export_button = Gtk.Button(label="Stick …", tooltip_text="Auf USB-Stick für XDJ/CDJ exportieren")
-    export_button.connect("clicked", open_export)
-    header.pack_start(export_button)
     header.pack_end(prefs_button)
     win.set_titlebar(header)
 
@@ -951,6 +1013,8 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
+    if settings.get("mixxx_autosync"):
+        GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)

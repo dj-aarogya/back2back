@@ -38,6 +38,7 @@ SHORTCUTS = [
     ("Rückgängig", ["<Control>z"], "undo"),
     ("Wiederholen", ["<Control><Shift>z"], "redo"),
     ("Tastenkürzel anzeigen", ["F1"], "help"),
+    ("Einstellungen öffnen", ["<Control>p"], "preferences"),
 ]
 
 # Diese Aktionen gehören zu ganzen Tastengruppen (die Taste bestimmt den Slot) und sind nicht änderbar
@@ -48,8 +49,11 @@ FIXED = ("hot_cue", "hot_cue_delete")
 # Funktionen sind Paare (gedrückt, losgelassen); losgelassen darf None sein.
 RAW = ("cue_button", "hot_cue", "hot_cue_delete")
 
+# Diese Aktionen gelten auch, wenn ein Textfeld den Fokus hat (dort haben ihre Tasten keine Bedeutung)
+EVERYWHERE = ("preferences",)
 
-def make_actions(deck, player, toggle_deck, show_help):
+
+def make_actions(deck, player, toggle_deck, show_help, open_preferences):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste."""
     def hot(key):
         deck.hot_press(int(key) - 1)
@@ -83,6 +87,7 @@ def make_actions(deck, player, toggle_deck, show_help):
         "undo": lambda key: deck.undo(),
         "redo": lambda key: deck.redo(),
         "help": lambda key: show_help(),
+        "preferences": lambda key: open_preferences(),
     }
 
 
@@ -254,8 +259,8 @@ class ShortcutManager:
             self._on_change()
 
     # --- Einhängen ---
-    def _run(self, function, key):
-        if isinstance(self.window.get_focus(), Gtk.Editable):       # Texteingabe hat Vorrang
+    def _run(self, function, key, everywhere=False):
+        if not everywhere and isinstance(self.window.get_focus(), Gtk.Editable):   # Texteingabe hat Vorrang
             return False
         function(key)
         return True
@@ -311,7 +316,7 @@ class ShortcutManager:
                 if trigger is None:
                     continue
                 action = Gtk.CallbackAction.new(
-                    lambda widget, args, f=function, k=key: self._run(f, k))
+                    lambda widget, args, f=function, k=key, e=name in EVERYWHERE: self._run(f, k, e))
                 shortcut = Gtk.Shortcut.new(trigger, action)
                 self._controller.add_shortcut(shortcut)
                 self._added.append(shortcut)
@@ -328,7 +333,8 @@ def show_help_window(parent, manager, on_customize):
         key_label = Gtk.Label(label=pretty_keys(keys), xalign=0)
         key_label.add_css_class("monospace")
         grid.attach(key_label, 1, row, 1, 1)
-    note = Gtk.Label(label="Die Kürzel gelten nicht, solange ein Textfeld den Fokus hat.",
+    note = Gtk.Label(label="Die Kürzel gelten nicht, solange ein Textfeld den Fokus hat "
+                           "(außer „Einstellungen öffnen“).",
                      xalign=0, margin_start=16, margin_bottom=8)
     note.add_css_class("dim-label")
     customize = Gtk.Button(label="Anpassen …", halign=Gtk.Align.END,

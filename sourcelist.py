@@ -683,17 +683,13 @@ class SourceList(Gtk.ListView):
 
     # ---------- API: Playlists aus einem Abgleich ----------
     def import_folder(self, kind, create=False):
-        """Ordner der Playlists aus Rekordbox bzw. iTunes („Rekordbox-Import“) oder None. Ein
-        datierter Ordner älterer Versionen wird übernommen und umbenannt; mit create wird der
-        Ordner angelegt, wenn es keinen gibt."""
+        """Ordner der Playlists aus Rekordbox, iTunes bzw. Mixxx („Rekordbox-Import“) oder None;
+        mit create wird der Ordner angelegt, wenn es keinen gibt."""
         top = self.sources[PLAYLISTS].children
         items = [top.get_item(i) for i in range(top.get_n_items())]
         index = find_import_folder([(item.kind, item.title) for item in items], kind)
         if index is not None:
-            folder = items[index]
-            if folder.title != IMPORT_FOLDERS[kind]:
-                folder.title = IMPORT_FOLDERS[kind]
-            return folder
+            return items[index]
         return self.add_folder(IMPORT_FOLDERS[kind]) if create else None
 
     def sync_tree(self, parent, nodes):
