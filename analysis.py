@@ -1,11 +1,11 @@
-"""Audioanalyse: Wellenform, Tempo und Beat-Raster.
+"""Audioanalyse: Wellenform, Tempo, Beat-Raster und Tonart.
 
 Benötigt numpy (Debian/Mint: sudo apt install python3-numpy) und zum Dekodieren GStreamer.
 Gerechnet wird mit 22 kHz Mono und 100 Bildern pro Sekunde (ein Bild = 10 ms).
 
 Ablauf: decode_mono() -> analyze_samples() liefert Wellenform, Onset-Verlauf und ein konstantes
-Raster (Tempo plus Zeit des ersten Beats). dynamic_beats() verfolgt auf Wunsch die einzelnen
-Beats, wenn das Tempo schwankt.
+Raster (Tempo plus Zeit des ersten Beats) sowie die Tonart (estimate_key). dynamic_beats()
+verfolgt auf Wunsch die einzelnen Beats, wenn das Tempo schwankt.
 """
 import hashlib
 import os
@@ -225,7 +225,8 @@ def analyze_samples(samples, bpm_range=(70.0, 180.0)):
     """Komplette Analyse: Wellenform, Onset-Verlauf und konstantes Raster.
 
     Gibt ein dict zurück: duration, waveform (uint8, Bilder x 4), bpm, offset (Zeit des ersten
-    Beats, Sekunden), quality sowie beat_env, den Onset-Verlauf für dynamic_beats(): der der
+    Beats, Sekunden), quality, key = (Tonhöhenklasse, Moll?, Sicherheit) sowie beat_env, den
+    Onset-Verlauf für dynamic_beats(): der der
     tiefen Frequenzen, wenn diese die Lage der Beats bestimmt haben, sonst der gesamte.
     """
     onset, onset_low, bands = spectral_features(samples)
@@ -235,9 +236,98 @@ def analyze_samples(samples, bpm_range=(70.0, 180.0)):
     bpm, phase, quality, low_used = refine_grid(env, coarse, env_low=env_low)
     period = 60.0 / bpm
     offset = (phase - ONSET_DELAY) % period
+    key_pitch, key_minor, key_confidence = estimate_key(samples)
     return {"duration": len(samples) / SR, "waveform": make_waveform(samples, bands),
             "beat_env": env_low if low_used else env, "bpm": bpm, "offset": offset,
-            "quality": quality}
+            "quality": quality, "key": (key_pitch, key_minor, key_confidence)}
+
+
+# ---------- Tonart ----------
+KEY_NFFT = 8192                 # 2,7 Hz je Bin: reicht ab etwa 60 Hz für Halbtöne
+KEY_HOP = 4096
+KEY_FMIN, KEY_FMAX = 55.0, 1050.0   # A1 bis C6; höher stören vor allem Obertöne (5. = Dur-Terz)
+KEY_BASS_MAX = 250.0                # der Bass spielt meist den Grundton: zählt doppelt
+# Tonart-Profile (Gewicht je Tonstufe ab dem Grundton): Durchschnitt der Profile von
+# Krumhansl-Kessler und Temperley, je auf Summe 1 gebracht
+_KK_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+_KK_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+_TP_MAJOR = (5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0)
+_TP_MINOR = (5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0)
+
+
+def _profile(*profiles):
+    total = np.zeros(12)
+    for p in profiles:
+        p = np.asarray(p, dtype=np.float64)
+        total += p / p.sum()
+    return total
+
+
+KEY_PROFILES = (_profile(_KK_MAJOR, _TP_MAJOR), _profile(_KK_MINOR, _TP_MINOR))
+
+
+def _chroma_matrix(sr, nfft):
+    """Verteilt die FFT-Bins auf die 12 Tonhöhenklassen (C = 0), mit dreieckigem Übergang
+    zwischen Nachbartönen; Bins außerhalb KEY_FMIN–KEY_FMAX zählen nicht."""
+    freqs = np.arange(nfft // 2 + 1) * sr / nfft
+    matrix = np.zeros((nfft // 2 + 1, 12))
+    valid = (freqs >= KEY_FMIN) & (freqs <= KEY_FMAX)
+    midi = 69.0 + 12.0 * np.log2(np.maximum(freqs, 1e-6) / 440.0)
+    for semitone_offset in (-1, 0, 1):
+        target = np.round(midi) + semitone_offset
+        weight = np.maximum(0.0, 1.0 - np.abs(midi - target))
+        matrix[np.arange(len(freqs)), (target.astype(int) % 12)] += np.where(valid, weight, 0.0)
+    return matrix
+
+
+def chromagram(samples, sr=SR):
+    """Mittleres Chroma (12 Werte, Summe 1) über das ganze Stück. Je Bild wird das Spektrum
+    logarithmisch gestaucht und um seinen gleitenden Mittelwert über die Frequenz bereinigt, damit
+    Schlagzeug und Rauschen (breitbandig) weniger zählen als Töne (schmale Spitzen)."""
+    samples = np.asarray(samples, dtype=np.float32)
+    if len(samples) < KEY_NFFT:
+        return np.zeros(12)
+    window = np.hanning(KEY_NFFT).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(samples, KEY_NFFT)[::KEY_HOP]
+    matrix = _chroma_matrix(sr, KEY_NFFT)
+    freqs = np.arange(KEY_NFFT // 2 + 1) * sr / KEY_NFFT
+    matrix = matrix + matrix * (freqs < KEY_BASS_MAX)[:, None]
+    half = 15                                           # gleitender Mittelwert über 31 Bins
+    total = np.zeros(12)
+    for start in range(0, len(frames), 256):
+        block = np.asarray(frames[start:start + 256]) * window
+        mag = np.abs(np.fft.rfft(block, axis=1))
+        logmag = np.log1p(mag * 10.0)
+        padded = np.pad(logmag, ((0, 0), (half + 1, half)), mode="edge")
+        sums = np.cumsum(padded, axis=1)
+        background = (sums[:, 2 * half + 1:] - sums[:, :-2 * half - 1]) / (2 * half + 1)
+        peaks = np.maximum(logmag - background, 0.0)
+        chroma = peaks @ matrix                         # Bilder x 12
+        norms = chroma.sum(axis=1, keepdims=True)
+        loud = norms[:, 0] > 1e-6
+        total += (chroma[loud] / norms[loud]).sum(axis=0)
+    return total / total.sum() if total.sum() > 0 else total
+
+
+def key_from_chroma(chroma):
+    """Chroma -> (Tonhöhenklasse, Moll?, Sicherheit). Sicherheit = Abstand der besten zur
+    zweitbesten Korrelation (0 = unsicher, ab etwa 0,1 recht klar); (None, None, 0) ohne Töne."""
+    chroma = np.asarray(chroma, dtype=np.float64)
+    if not chroma.any():
+        return None, None, 0.0
+    scores = []
+    for minor, profile in enumerate(KEY_PROFILES):
+        for pitch in range(12):
+            r = np.corrcoef(chroma, np.roll(profile, pitch))[0, 1]
+            scores.append((r, pitch, bool(minor)))
+    scores.sort(reverse=True)
+    best, second = scores[0], scores[1]
+    return best[1], best[2], float(best[0] - second[0])
+
+
+def estimate_key(samples, sr=SR):
+    """Tonart eines Stücks: (Tonhöhenklasse 0 = C … 11 = B, Moll?, Sicherheit)."""
+    return key_from_chroma(chromagram(samples, sr))
 
 
 # ---------- Dynamisches Raster ----------

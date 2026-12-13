@@ -8,12 +8,13 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
 import covers
+import keys
 from autolists import normalize_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
                     STATUS_LABELS, color_choices, format_bpm, format_rating, normalize_genres,
                     parse_genres)
 
-# Art: text, genres, int, float, bool, date, path, choice oder color (dann mit
+# Art: text, genres, artists, key, int, float, bool, date, path, choice oder color (dann mit
 # choices = [(Schlüssel, Beschriftung)] oder einer Funktion, die sie liefert; color zeigt vor der
 # Beschriftung einen farbigen Punkt)
 Field = namedtuple("Field", "name label kind single_only choices", defaults=(False, None))
@@ -29,7 +30,7 @@ TRACK_FIELDS = [
     Field("genre",        "Genre",           "genres"),
     Field("number",       "Track-Nr.",       "text",   True),
     Field("bpm",          "BPM",             "bpm"),
-    Field("musical_key",  "Tonart",          "text"),
+    Field("musical_key",  "Tonart",          "key"),
     Field("compilation",  "Compilation",     "bool"),
     Field("favorite",     "Favorit",         "bool"),
     Field("rating",       "Bewertung",       "choice", False, RATING_CHOICES),
@@ -62,6 +63,7 @@ HINTS = {
                "Die Artist-Tabelle ordnet den Track jedem dieser Künstler zu; ist das Feld leer, "
                "gilt der Artist.",
     "number": "Auch Text ist möglich, z. B. A2",
+    "key": "z. B. Am, F#, 8A oder 1m – wird im eingestellten Tonart-Format gespeichert",
     "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "date_gone": "Wann verkauft oder abgegeben (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
@@ -85,25 +87,35 @@ def copy_summary(copy):
     return " · ".join(parts)
 
 
-class ArtistTable(Gtk.Box):
-    """Tabelle der einzelnen Künstler: ein Name je Zeile, Hinzufügen, Entfernen, Verschieben.
-    get_text() liefert die Namen mit Semikolon getrennt (wie das Feld `artists`)."""
+class NameList(Gtk.Box):
+    """Liste von Namen (Künstler, Genres): ein Eintrag je Zeile, Hinzufügen, Entfernen, Verschieben.
+    get_text() liefert die Einträge mit Semikolon getrennt (wie die Felder `artists` und `genre`)."""
 
-    def __init__(self, names):
+    WORDS = {   # Feldart -> (Platzhalter, Tooltip „hinzufügen“, Hinweis unter der Liste)
+        "artists": ("Name des Künstlers", "Künstler hinzufügen", ""),
+        "genres": ("Genre", "Genre hinzufügen", "Das oberste Genre ist das Hauptgenre."),
+    }
+
+    def __init__(self, names, kind="artists"):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+        self._placeholder, add_tip, note = self.WORDS[kind]
         self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=110, has_frame=True,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=False)
         self.append(scroll)
 
         buttons = Gtk.Box(spacing=6)
-        for label, tip, handler in (("+", "Künstler hinzufügen", self._on_add),
+        for label, tip, handler in (("+", add_tip, self._on_add),
                                     ("−", "Ausgewählten entfernen", self._on_remove),
                                     ("↑", "Nach oben", lambda b: self._move(-1)),
                                     ("↓", "Nach unten", lambda b: self._move(1))):
             button = Gtk.Button(label=label, tooltip_text=tip)
             button.connect("clicked", handler)
             buttons.append(button)
+        if note:
+            hint = Gtk.Label(label=note, xalign=0, hexpand=True, margin_start=6)
+            hint.add_css_class("dim-label")
+            buttons.append(hint)
         self.append(buttons)
         self._fill(names)
 
@@ -119,7 +131,7 @@ class ArtistTable(Gtk.Box):
 
     def _add_row(self, name=""):
         entry = Gtk.Entry(text=name, hexpand=True, has_frame=False,
-                          placeholder_text="Name des Künstlers")
+                          placeholder_text=self._placeholder)
         row = Gtk.ListBoxRow(child=entry)
         focus = Gtk.EventControllerFocus()
         focus.connect("enter", lambda c, row=row: self._list.select_row(row))
@@ -204,9 +216,9 @@ class FieldForm(Gtk.Grid):
                 if field.kind == "color":
                     widget.set_factory(self._color_factory(choices))
                 widget.set_selected([k for k, _ in choices].index(initial))
-            elif field.kind == "artists" and not mixed:
+            elif field.kind in ("artists", "genres") and not mixed:
                 initial = self._to_text(field.kind, value)
-                widget = ArtistTable(parse_genres(initial))
+                widget = NameList(parse_genres(initial), field.kind)
             elif field.kind == "bool":
                 widget = Gtk.CheckButton(halign=Gtk.Align.START)
                 if mixed:
@@ -235,7 +247,7 @@ class FieldForm(Gtk.Grid):
                     holder.append(browse)
 
             caption = Gtk.Label(label=field.label, xalign=1)
-            if isinstance(widget, ArtistTable):
+            if isinstance(widget, NameList):
                 caption.set_valign(Gtk.Align.START)
             self.attach(caption, 0, row, 1, 1)
             self.attach(holder or widget, 1, row, 1, 1)
@@ -270,6 +282,8 @@ class FieldForm(Gtk.Grid):
             return _money(value)
         if kind == "bpm":
             return format_bpm(value)
+        if kind == "key":
+            return keys.convert(value)
         return str(value)
 
     @staticmethod
@@ -283,6 +297,9 @@ class FieldForm(Gtk.Grid):
         if kind in ("genres", "artists"):
             normalized = normalize_genres(text)
             return normalized, normalized
+        if kind == "key":
+            converted = keys.convert(text)
+            return converted, converted
         if kind == "bpm":
             try:
                 number = float(text.replace(",", "."))
@@ -370,7 +387,7 @@ def _wrap_dialog(window, content, on_ok):
     window.set_child(box)
     window.set_default_widget(ok)
 
-    keys = Gtk.EventControllerKey()
+    key_controller = Gtk.EventControllerKey()
 
     def on_key(controller, keyval, keycode, state):
         if keyval == Gdk.KEY_Escape:
@@ -378,8 +395,8 @@ def _wrap_dialog(window, content, on_ok):
             return True
         return False
 
-    keys.connect("key-pressed", on_key)
-    window.add_controller(keys)
+    key_controller.connect("key-pressed", on_key)
+    window.add_controller(key_controller)
 
 
 def _show_error(window, message, detail=""):

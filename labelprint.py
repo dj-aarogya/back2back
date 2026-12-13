@@ -134,7 +134,7 @@ class LabelPrintWindow(Gtk.Window):
         while child is not None:
             self._previews.remove(child)
             child = self._previews.get_first_child()
-        surfaces = self._render_all(color=True)
+        surfaces = self._render_all(color=False)           # Vorschau = Druckbild
         longest = 0
         for index, surface in enumerate(surfaces, 1):
             length = ptouch.dots_to_mm(surface.get_width())
@@ -151,7 +151,8 @@ class LabelPrintWindow(Gtk.Window):
         count = len(surfaces)
         text = (f"{len(self.tracks)} Track{'s' if len(self.tracks) != 1 else ''} auf "
                 f"{count} Label{'s' if count != 1 else ''} (12-mm-Band, zwei Tracks je Label). "
-                "Gedruckt wird schwarzweiß, der Farbpunkt erscheint schwarz.")
+                "Die Vorschau zeigt den Schwarzweiß-Druck: Der Farbpunkt wird zu einer "
+                "Graustufe (Blau am dunkelsten, Gelb am hellsten).")
         if longest > ptouch.MAX_LENGTH_MM:
             text += "\nAchtung: Ein Label ist länger als 49,9 cm – " \
                     "bitte die Höchstbreiten verkleinern."

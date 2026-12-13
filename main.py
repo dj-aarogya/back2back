@@ -15,8 +15,10 @@ import shortcuts
 import storage
 import syncdialog
 import exportdialog
-import smoketest
+import keys
 import labelprint
+import smoketest
+import theme
 from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
@@ -44,6 +46,7 @@ def as_int(value, default):
 def apply_deck_settings(deck, settings):
     """Beat-Einrasten und Länge der Auto-Loop aus den Einstellungen."""
     deck.snap = bool(settings.get("deck_snap", True))
+    deck.analyze_key = bool(settings.get("deck_analyze_key", True))
     beats = as_float(settings.get("deck_loop_beats"), 4.0)
     if beats > 0:
         deck.loop_beats = int(beats) if beats == int(beats) else beats
@@ -60,6 +63,8 @@ def on_activate(app):
     install_css()
     settings = storage.load_settings(DATA_FILE)     # Fenster, Spalten, Lautstärke, Importordner …
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
+    keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
+    theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -370,11 +375,18 @@ def on_activate(app):
 
     def open_preferences(_button=None, tab="general"):
         def apply(values):
-            before = (settings.get("deck_snap"), settings.get("deck_loop_beats"))
+            before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
+                      settings.get("deck_analyze_key"))
             settings.update(values)
             models.set_color_names(settings.get("color_names"))
             browser.refresh_color_names()
-            if before != (settings.get("deck_snap"), settings.get("deck_loop_beats")):
+            theme.apply(settings.get("theme"))
+            if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+                keys.set_format(settings.get("key_format"))
+                browser.refresh_keys()
+                deck.notify()
+            if before != (settings.get("deck_snap"), settings.get("deck_loop_beats"),
+                          settings.get("deck_analyze_key")):
                 apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
                 deck.notify()
             schedule_save()

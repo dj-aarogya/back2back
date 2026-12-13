@@ -3,7 +3,8 @@
 Spalten: Nr. | Interpret | Titel | BPM | Tonart | ● Farbe | Genre | Bewertung | Dauer.
 Gezeichnet wird mit cairo/Pango in der Auflösung des Druckers (180 dpi), quer zum Band
 ptouch.PRINT_HEIGHT Punkte hoch, die Länge ergibt sich aus dem Inhalt. Für den Druck wird das
-Bild schwarzweiß (der Farbpunkt wird schwarz), für die Vorschau wahlweise farbig.
+Bild schwarzweiß; der Farbpunkt wird dabei zu einem Graustufen-Raster (siehe color_gray), für die
+Vorschau gibt es ihn wahlweise farbig.
 """
 import gi
 gi.require_version("Pango", "1.0")
@@ -13,7 +14,8 @@ import cairo
 from gi.repository import Pango, PangoCairo
 
 import ptouch
-from models import COLOR_VALUES, color_label, format_rating, musical_key_name
+import keys
+from models import COLOR_VALUES, color_label, format_rating
 
 HEIGHT = ptouch.PRINT_HEIGHT
 ROWS = 2                                    # Tracks je Label
@@ -23,7 +25,9 @@ FONT_PX = 21                                # Schrifthöhe in Druckpunkten (≈ 
 PAD = 6                                     # Abstand Text–Trennlinie
 LINE = 2                                    # Stärke der Trennlinien
 END_MM = 3                                  # unbedruckter Rand vorn und hinten
-DOT = 14                                    # Durchmesser des Farbpunkts
+DOT = 18                                    # Durchmesser des Farbpunkts
+DOT_RING = 1.5                              # schwarzer Rand (hält auch helle Farben sichtbar)
+BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))   # Raster für Graustufen
 DOT_GAP = 5
 CUT_GAP_MM = 4                              # Abstand zwischen Labels auf einem Streifen
 
@@ -36,6 +40,37 @@ RIGHT_ALIGNED = {"bpm", "duration"}
 DEFAULT_MAX_MM = {"artist": 45, "title": 60, "color": 25, "genre": 25}
 
 
+def _luminance(hexvalue):
+    r, g, b = (int(hexvalue[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def color_gray(key):
+    """Graustufe (0 = schwarz, 1 = weiß) für den Farbpunkt im Schwarzweiß-Druck. Die Farben werden
+    nach ihrer Helligkeit geordnet und gleichmäßig auf 0,1 bis 0,9 verteilt, damit sich auch
+    ähnlich helle Farben (Rot, Pink, Lila) unterscheiden lassen. None ohne Farbe."""
+    if not COLOR_VALUES.get(key):
+        return None
+    ranked = sorted((k for k, v in COLOR_VALUES.items() if v), key=lambda k: _luminance(COLOR_VALUES[k]))
+    return 0.1 + 0.8 * ranked.index(key) / max(len(ranked) - 1, 1)
+
+
+def _dither_pattern(gray):
+    """Wiederholtes 4×4-Raster: Anteil schwarzer Punkte = 1 − gray (geordnetes Dithering)."""
+    tile = cairo.ImageSurface(cairo.FORMAT_RGB24, 4, 4)
+    data = tile.get_data()
+    stride = tile.get_stride()
+    for y in range(4):
+        for x in range(4):
+            value = 0 if BAYER4[y][x] + 0.5 > gray * 16 else 255
+            data[y * stride + x * 4:y * stride + x * 4 + 3] = bytes((value, value, value))
+    tile.mark_dirty()
+    pattern = cairo.SurfacePattern(tile)
+    pattern.set_extend(cairo.EXTEND_REPEAT)
+    pattern.set_filter(cairo.FILTER_NEAREST)
+    return pattern
+
+
 def format_bpm2(value):
     """128 -> "128,00" (immer zwei Nachkommastellen); 0 -> ""."""
     return ("%.2f" % value).replace(".", ",") if value else ""
@@ -43,6 +78,13 @@ def format_bpm2(value):
 
 def format_duration(seconds):
     return f"{seconds // 60}:{seconds % 60:02d}" if seconds else ""
+
+
+def label_key(text):
+    """Tonart im eingestellten Format; bei „wie gespeichert“ einheitlich als Am/E (sonst stünden
+    auf einem Label womöglich verschiedene Schreibweisen)."""
+    fmt = keys.current_format()
+    return keys.convert(text, "musical" if fmt == "original" else fmt)
 
 
 def track_fields(track):
@@ -53,7 +95,7 @@ def track_fields(track):
         "artist": track.artist or "",
         "title": track.title or "",
         "bpm": format_bpm2(track.bpm),
-        "key": musical_key_name(track.musical_key),
+        "key": label_key(track.musical_key),
         "color": track.color or "",
         "genre": genres[0] if genres else "",
         "rating": format_rating(track.rating),
@@ -145,11 +187,19 @@ class LabelRenderer:
             return
         if column == "color":
             hexvalue = COLOR_VALUES.get(value, "")
+            cx, cy, radius = x + DOT / 2, top + ROW_HEIGHT / 2, DOT / 2
             cr.save()
             if color and hexvalue:
                 cr.set_source_rgb(*(int(hexvalue[i:i + 2], 16) / 255 for i in (1, 3, 5)))
-            cr.arc(x + DOT / 2, top + ROW_HEIGHT / 2, DOT / 2, 0, 6.2832)
+            elif hexvalue:
+                cr.set_antialias(cairo.ANTIALIAS_NONE)  # klare Rasterpunkte für den Druck
+                cr.set_source(_dither_pattern(color_gray(value)))
+            cr.arc(cx, cy, radius, 0, 6.2832)
             cr.fill()
+            cr.set_source_rgb(0, 0, 0)
+            cr.set_line_width(DOT_RING)
+            cr.arc(cx, cy, radius - DOT_RING / 2, 0, 6.2832)
+            cr.stroke()
             cr.restore()
             x += DOT + DOT_GAP
             width -= DOT + DOT_GAP

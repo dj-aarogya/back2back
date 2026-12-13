@@ -90,7 +90,7 @@ class SmokeTest:
             track.genre = "Techno"
             tracks.append(track)
         renderer = lr.LabelRenderer()
-        surface = renderer.render(tracks, color=True)
+        surface = renderer.render(tracks)
         path = os.path.join(self.folder, "smoke-label.png")
         surface.write_to_png(path)
         lines = lr.label_lines(renderer.render(tracks))
