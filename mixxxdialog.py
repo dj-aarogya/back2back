@@ -9,9 +9,7 @@ from trackeditor import _available_height
 
 DETAIL_LIMIT = 40
 PREFER = [("ours", "Back2Back"), ("theirs", "Mixxx")]
-IMPORT_MODES = [("none", "nicht in die Mediathek übernehmen"),
-                ("base", "nur aus dem Basis-Pfad übernehmen"),
-                ("all", "alle in die Mediathek übernehmen")]
+IMPORT_MODES = [("base", "nur aus dem Basis-Pfad"), ("all", "alle")]   # sonst "none"
 
 
 def _label(text="", **props):
@@ -38,12 +36,13 @@ def saved_options(settings):
     saved = settings.get("sync_mixxx")
     saved = saved if isinstance(saved, dict) else {}
     fields = saved.get("fields")
-    mode = saved.get("import_mode", "base")
+    base_folder = settings.get("library_folder", "") or ""
+    mode = saved.get("import_mode", "base" if base_folder else "none")   # Standard ohne Basis-Pfad: nichts
     return {"fields": set(fields) if isinstance(fields, list) else {f for f, _l in ms.FIELDS},
             "prefer": "theirs" if saved.get("prefer") == "theirs" else "ours",
             "create": bool(saved.get("create", True)),
-            "import": mode if mode in {k for k, _l in IMPORT_MODES} else "base",
-            "base_folder": settings.get("library_folder", "") or "",
+            "import": mode if mode in ("none", "base", "all") else "none",
+            "base_folder": base_folder,
             "playlists": bool(saved.get("playlists", True))}
 
 
@@ -86,11 +85,19 @@ class MixxxOptions(Gtk.Box):
         self.append(row)
 
         self._create = self._option("Fehlende Tracks in Mixxx anlegen", saved["create"])
+        # Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks): Haken + Auswahl, woher
         row = Gtk.Box(spacing=8)
-        row.append(_label("Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks)"))
+        self._import_on = Gtk.CheckButton(label="Unbekannte Tracks aus Mixxx importieren",
+                                          active=saved["import"] != "none",
+                                          tooltip_text="Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks)")
         self._import = Gtk.DropDown.new_from_strings([label for _k, label in IMPORT_MODES])
-        self._import.set_selected(next(i for i, (k, _l) in enumerate(IMPORT_MODES) if k == saved["import"]))
+        has_base = bool(saved["base_folder"])
+        mode = saved["import"] if saved["import"] != "none" else ("base" if has_base else "all")
+        self._import.set_selected(next(i for i, (k, _l) in enumerate(IMPORT_MODES) if k == mode))
+        self._import.set_visible(self._import_on.get_active())
+        self._import_on.connect("toggled", lambda c: (self._import.set_visible(c.get_active()), self._changed()))
         self._import.connect("notify::selected", lambda *_a: self._changed())
+        row.append(self._import_on)
         row.append(self._import)
         self.append(row)
         self._playlists = self._option(
@@ -120,7 +127,8 @@ class MixxxOptions(Gtk.Box):
         return {"fields": {n for n, c in self._fields.items() if c.get_active()},
                 "prefer": PREFER[self._prefer.get_selected()][0],
                 "create": self._create.get_active(),
-                "import": IMPORT_MODES[self._import.get_selected()][0],
+                "import": (IMPORT_MODES[self._import.get_selected()][0]
+                           if self._import_on.get_active() else "none"),
                 "base_folder": self._settings.get("library_folder", "") or "",
                 "playlists": self._playlists.get_active()}
 

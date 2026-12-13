@@ -290,7 +290,6 @@ class PreferencesWindow(Gtk.Window):
         browse = Gtk.Button(label="…", tooltip_text="mixxxdb.sqlite wählen")
         browse.connect("clicked", self._on_browse_mixxx)
         row = Gtk.Box(spacing=6)
-        row.append(Gtk.Label(label="Datenbank"))
         row.append(self._mixxx_db)
         row.append(browse)
         note = (f"Leer lassen, um sie automatisch zu finden (gefunden: {found})." if found else
@@ -303,7 +302,8 @@ class PreferencesWindow(Gtk.Window):
         holder.set_margin_start(24)
         self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
         holder.set_visible(self._mixxx_auto.get_active())
-        return [row, _note(note + " Mixxx muss beim Abgleich geschlossen sein."), self._mixxx_auto, holder]
+        return [self._mixxx_auto, holder, _heading("Datenbank"), row,
+                _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
 
     def _on_browse_mixxx(self, _button):
         dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")
