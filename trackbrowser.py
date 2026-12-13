@@ -12,7 +12,7 @@ from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
                     Track, color_label, format_bpm, format_rating)
-from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids
+from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids, is_import_item
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
 # Kaskade: jede Spalte zeigt nur Werte, die zu den Auswahlen links davon passen.
@@ -773,9 +773,18 @@ class TrackBrowser(Gtk.Paned):
         self._drag_ids = set()
         self._indicator.clear()
 
+    def _drop_playlist(self):
+        """Die angezeigte Playlist, wenn sie sich hier ändern lässt (Tracks ablegen, umsortieren,
+        entfernen) – nicht die aus einem Abgleich, die der nächste Abgleich überschreiben würde;
+        sonst None."""
+        ctx = self.context
+        if ctx is None or ctx.kind != "playlist" or is_import_item(ctx):
+            return None
+        return ctx
+
     def _on_cell_motion(self, target, x, y, list_item):
         """Einfügelinie vor/hinter der Zeile, wenn hier umsortiert werden kann."""
-        ctx = self.context
+        ctx = self._drop_playlist()
         row_track = list_item.get_item()
         dragged = self._drag_ids or self.results.drag_ids      # eigene Tracks oder Suchtreffer
         if (ctx is None or ctx.kind != "playlist" or row_track is None or self._is_sorted()
@@ -805,7 +814,7 @@ class TrackBrowser(Gtk.Paned):
     def _on_cell_drop(self, target, value, x, y, list_item):
         """Tracks innerhalb einer Playlist umsortieren (nur ohne aktive Spaltensortierung)."""
         self._indicator.clear()
-        ctx = self.context
+        ctx = self._drop_playlist()
         if (ctx is None or ctx.kind != "playlist" or not isinstance(value, str)
                 or not value.startswith(TRACK_DND_PREFIX) or self._is_sorted()):
             return False
@@ -851,13 +860,13 @@ class TrackBrowser(Gtk.Paned):
         self.view.add_controller(drop)
 
     def _on_view_motion(self, target, x, y):
-        ctx = self.context
+        ctx = self._drop_playlist()
         if ctx is not None and ctx.kind == "playlist" and self.results.drag_ids:
             return Gdk.DragAction.COPY
         return 0
 
     def _on_view_drop(self, target, value, x, y):
-        ctx = self.context
+        ctx = self._drop_playlist()
         if (ctx is None or ctx.kind != "playlist" or not isinstance(value, str)
                 or not value.startswith(TRACK_DND_PREFIX)):
             return False
@@ -872,8 +881,8 @@ class TrackBrowser(Gtk.Paned):
 
     # ---------- Entfernen / Löschen ----------
     def _remove_from_playlist(self, tracks):
-        ctx = self.context
-        if ctx is None or ctx.kind != "playlist":
+        ctx = self._drop_playlist()                     # nicht aus Abgleich-Playlists
+        if ctx is None:
             return
         ids = {t.id for t in tracks}
         if not ids:
@@ -1087,7 +1096,7 @@ class TrackBrowser(Gtk.Paned):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
         ctx = self.context
-        in_playlist = ctx is not None and ctx.kind == "playlist"
+        in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         popup_at(self._popovers[in_playlist], rect)
 
     def _on_activate(self, view, position):

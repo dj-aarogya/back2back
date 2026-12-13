@@ -4,6 +4,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
 from autolists import MONTHS, build_date_tree
+from externalsync import IMPORT_FOLDERS, find_import_folder, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
 
 LIBRARY = "library"
@@ -74,6 +75,27 @@ def collect_ids(item):
 
     walk(item)
     return ids
+
+
+def is_import_item(item):
+    """True für den Ordner einer Abgleich-Quelle („Rekordbox-Import“, „iTunes-Import“ direkt unter
+    „Playlists“) und alles darin. Dort wird nichts abgelegt: der nächste Abgleich würde es ohnehin
+    überschreiben."""
+    node = item
+    while node is not None:
+        parent = node.parent_item
+        if (node.kind == "folder" and parent is not None and parent.is_source
+                and parent.key == PLAYLISTS and node.title in IMPORT_FOLDERS.values()):
+            return True
+        node = parent
+    return False
+
+
+def is_import_root(item):
+    """True nur für den Ordner der Abgleich-Quelle selbst (nicht für seinen Inhalt)."""
+    parent = item.parent_item
+    return (item.kind == "folder" and parent is not None and parent.is_source
+            and parent.key == PLAYLISTS and item.title in IMPORT_FOLDERS.values())
 
 
 def is_inside(node, ancestor):
@@ -224,7 +246,7 @@ class SourceList(Gtk.ListView):
         toggle = self._toggle_of(expander)
         toggle.set_visible(False)                       # wird erst beim Hover eingeblendet
 
-        use_label = not item.renamable
+        use_label = not item.renamable or is_import_item(item)   # Abgleich-Playlists: nur lesen
         label.set_visible(use_label)
         editable.set_visible(not use_label)
         editable.set_can_target(editable.get_editing())
@@ -237,6 +259,8 @@ class SourceList(Gtk.ListView):
                 handler_id = row.connect("notify::expanded", self._on_source_expanded, list_item)
             else:
                 label.remove_css_class("heading")
+                bindings.append(item.bind_property("title", label, "label",
+                                                   GObject.BindingFlags.SYNC_CREATE))
         else:
             bindings.append(item.bind_property(
                 "title", editable, "text",
@@ -370,19 +394,22 @@ class SourceList(Gtk.ListView):
                       ("Neuer Ordner", "src.new-folder"))
         edit = section(("Umbenennen", "src.rename"), ("Löschen", "src.delete"))
         derived = section(("Als Playlist sichern", "src.snapshot"))
+        import_root = section(("Als Playlist sichern", "src.snapshot"), ("Löschen", "src.delete"))
         folder = Gio.Menu()
         folder.append_section(None, new)
         folder.append_section(None, edit)
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", new), ("edit", edit), ("folder", folder),
-                                            ("derived", derived))}
+                                            ("derived", derived), ("import", import_root))}
 
 
     def _menu_for(self, item):
         """Schlüssel des Kontextmenüs für dieses Item oder None."""
         if item.kind == "source":
             return "new" if item.key == PLAYLISTS else None
+        if is_import_item(item):         # Abgleich-Playlists: nur sichern (den Ordner auch löschen)
+            return "import" if is_import_root(item) else "derived"
         if item.kind == "folder":
             return "folder"
         if item.kind == "playlist":
@@ -412,8 +439,9 @@ class SourceList(Gtk.ListView):
             self._start_rename(self._ctx_item)
 
     def _on_delete(self):
-        if self._ctx_item is not None:
-            self.remove_item(self._ctx_item)
+        item = self._ctx_item
+        if item is not None and (not is_import_item(item) or is_import_root(item)):
+            self.remove_item(item)
 
     @staticmethod
     def _snapshot_title(item):
@@ -456,7 +484,8 @@ class SourceList(Gtk.ListView):
 
     def _on_new(self, kind):
         parent = self._ctx_item
-        if parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder"):
+        if (parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder")
+                or is_import_item(parent)):
             return
         if kind == "folder":
             item = self.add_folder("Neuer Ordner", parent=parent)
@@ -483,7 +512,7 @@ class SourceList(Gtk.ListView):
         if row.get_item().is_source:                 # Doppelklick auf eine Source: ein-/ausklappen
             row.set_expanded(not row.get_expanded())
             return
-        if not row.get_item().renamable:
+        if not row.get_item().renamable or is_import_item(row.get_item()):
             return
         _image, _label, editable = self._parts(list_item.get_child())
 
@@ -532,6 +561,11 @@ class SourceList(Gtk.ListView):
             return False
         if target.kind in ("group", "entry"):       # automatisch verwaltete Ordner nehmen nichts auf
             return False
+        if zone != "into" and target.parent_item is None:
+            return False
+        destination = target if zone == "into" else target.parent_item
+        if is_import_item(destination):             # Import-Ordner gleicht der Abgleich ab
+            return False
         return zone != "into" or target.kind in ("source", "folder")
 
     def _on_motion_item(self, target, x, y, list_item):
@@ -550,9 +584,9 @@ class SourceList(Gtk.ListView):
         return Gdk.DragAction.MOVE
 
     def _on_motion_tracks(self, target, x, y, list_item):
-        """Tracks lassen sich nur auf Playlists ablegen."""
+        """Tracks lassen sich nur auf Playlists ablegen (nicht auf die aus einem Abgleich)."""
         row = list_item.get_item()
-        if row is None or row.get_item().kind != "playlist":
+        if row is None or row.get_item().kind != "playlist" or is_import_item(row.get_item()):
             self._indicator.clear()
             return 0
         self._indicator.show(row_of(target.get_widget()), "drop-into")
@@ -607,7 +641,7 @@ class SourceList(Gtk.ListView):
         if row is None or not isinstance(value, str) or not value.startswith(TRACK_DND_PREFIX):
             return False
         tgt = row.get_item()
-        if tgt.kind != "playlist":
+        if tgt.kind != "playlist" or is_import_item(tgt):
             return False
         ids = [int(s) for s in value[len(TRACK_DND_PREFIX):].split(",") if s]
         self.add_tracks(tgt, ids)
@@ -645,6 +679,48 @@ class SourceList(Gtk.ListView):
         found, pos = store.find(item)
         if found:
             store.remove(pos)
+            self.emit("item-removed", item)
+
+    # ---------- API: Playlists aus einem Abgleich ----------
+    def import_folder(self, kind, create=False):
+        """Ordner der Playlists aus Rekordbox bzw. iTunes („Rekordbox-Import“) oder None. Ein
+        datierter Ordner älterer Versionen wird übernommen und umbenannt; mit create wird der
+        Ordner angelegt, wenn es keinen gibt."""
+        top = self.sources[PLAYLISTS].children
+        items = [top.get_item(i) for i in range(top.get_n_items())]
+        index = find_import_folder([(item.kind, item.title) for item in items], kind)
+        if index is not None:
+            folder = items[index]
+            if folder.title != IMPORT_FOLDERS[kind]:
+                folder.title = IMPORT_FOLDERS[kind]
+            return folder
+        return self.add_folder(IMPORT_FOLDERS[kind]) if create else None
+
+    def sync_tree(self, parent, nodes):
+        """Gleicht die Kinder von parent mit dem Baum nodes ab (Format von storage): vorhandene
+        Playlists bekommen die neuen Tracks, Neues wird angelegt, Fehlendes entfernt, die
+        Reihenfolge folgt nodes. Zuordnung wie externalsync.match_nodes."""
+        store = parent.children
+        current = [store.get_item(i) for i in range(store.get_n_items())]
+        pairs, gone = match_nodes(
+            current, nodes,
+            lambda n: n["type"] if isinstance(n, dict) else n.kind,
+            lambda n: n["title"] if isinstance(n, dict) else n.title)
+        ordered = []
+        for node, item in pairs:
+            if item is None:
+                if node["type"] == "folder":
+                    item = self.add_folder(node["title"], parent=parent)
+                else:
+                    item = self.add_playlist(node["title"], track_ids=node["track_ids"], parent=parent)
+            elif node["type"] == "playlist" and item.track_ids != list(node["track_ids"]):
+                item.track_ids = list(node["track_ids"])
+                self.emit("playlist-changed", item)
+            if node["type"] == "folder":
+                self.sync_tree(item, node["children"])
+            ordered.append(item)
+        store.splice(0, store.get_n_items(), ordered)
+        for item in gone:
             self.emit("item-removed", item)
 
     def clear_source(self, source_key):

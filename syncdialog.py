@@ -15,6 +15,7 @@ import externalsync as ex
 import importer
 from models import Copy, Cue, color_label, format_rating
 
+SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "itunes": "Die iTunes-Mediathek"}
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
 
@@ -27,7 +28,8 @@ class SyncWindow(Gtk.Window):
     """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
 
     def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None,
-                 rekordbox=None):
+                 rekordbox=None, existing_playlists=None):
+        """existing_playlists: Baum des vorhandenen Import-Ordners (Format von storage) oder None."""
         super().__init__(title=f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
         self.set_default_size(640, -1)
         self.kind, self.records, self.result = kind, records, result
@@ -35,6 +37,8 @@ class SyncWindow(Gtk.Window):
         self.rekordbox = rekordbox                     # ex.RekordboxData (für die Playlists)
         self._settings = settings if settings is not None else {}
         self._changes, self._nodes = [], []
+        self._existing = existing_playlists
+        self._playlist_diff = None
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
@@ -52,8 +56,9 @@ class SyncWindow(Gtk.Window):
             box.append(self._mode_grid(ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
             self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                              bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Übrige Playlists als Ordner „iTunes-Import“ anlegen "
-                             "(ohne datePurchased und eingebaute Listen)",
+            self._add_option(box, "playlists", "Übrige Playlists in den Ordner „iTunes-Import“ übernehmen "
+                             "(ohne datePurchased und eingebaute Listen; ein vorhandener Ordner "
+                             "wird aktualisiert)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
         else:
             box.append(_label("Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
@@ -65,7 +70,8 @@ class SyncWindow(Gtk.Window):
                                        ex.REKORDBOX_DEFAULT_MODES))
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
-            self._add_option(box, "playlists", "Playlists als Ordner „Rekordbox-Import“ anlegen",
+            self._add_option(box, "playlists", "Playlists in den Ordner „Rekordbox-Import“ übernehmen "
+                             "(ein vorhandener Ordner wird aktualisiert)",
                              self._rb_default("playlists", False))
             self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
             self._add_option(box, "key", "Tonart (Rekordbox gewinnt)", self._rb_default("key", True))
@@ -201,10 +207,8 @@ class SyncWindow(Gtk.Window):
             lines = [f"Hinzufügedatum: {counts.get('added', 0)} · Kennungen: {counts.get('id', 0)}",
                      f"Ohne datePurchased-Playlist: {notes['no_purchase']} · "
                      f"ohne File-Exemplar (Kaufdatum nicht setzbar): {notes['no_file_copy']}"]
-            if opts["playlists"]:
-                folders, lists = count_nodes(self._nodes)
-                lines.append(f"Neue Playlists: {lists} in {folders} Ordnern")
             self._change_lines = change_lines(self._changes)
+            self._add_playlist_diff(opts, lines)
             if notes["extras"]:
                 self._change_lines += ["", "Exemplare, die iTunes nicht (mehr) nennt (bleiben bestehen):"]
                 self._change_lines += ["  " + line for line in notes["extras"][:25]]
@@ -226,10 +230,8 @@ class SyncWindow(Gtk.Window):
                 f"BPM: {counts.get('bpm', 0)}", f"Tonart: {counts.get('key', 0)}",
                 f"Raster: {counts.get('grid', 0)}", f"Cues: {counts.get('cues', 0)}",
                 f"Hinzufügedatum: {counts.get('added', 0)}", f"Kennungen: {counts.get('id', 0)}"])]
-            if opts["playlists"]:
-                folders, lists = count_nodes(self._nodes)
-                lines.append(f"Neue Playlists: {lists} in {folders} Ordnern")
             self._change_lines = change_lines(self._changes)
+            self._add_playlist_diff(opts, lines)
             if notes["extras"]:
                 self._change_lines += ["", "Exemplare, die Rekordbox nicht nennt (bleiben bestehen):"]
                 self._change_lines += ["  " + line for line in notes["extras"][:25]]
@@ -243,9 +245,47 @@ class SyncWindow(Gtk.Window):
                 extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
                              f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
             lines.extend(extra)
+        diff = self._playlist_diff
+        can_apply = bool(self._changes) or bool(
+            diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
+        if not can_apply:
+            lines.append("Nichts zu übernehmen: weder Tracks noch Playlists würden sich ändern – "
+                         "deshalb ist „Anwenden“ gesperrt.")
         self._effects.set_text("\n".join(lines))
         self._show_details()
-        self._apply_button.set_sensitive(bool(self._changes or self._nodes))
+        self._apply_button.set_sensitive(can_apply)
+
+    def _add_playlist_diff(self, opts, lines):
+        """Was das Aktualisieren des Import-Ordners ändert: Zeile in der Übersicht, Details unten."""
+        self._playlist_diff = None
+        self._no_source_playlists = False
+        if not opts["playlists"]:
+            return
+        if not self._source_has_playlists():
+            # Ohne Playlists in der Quelle bleibt der Import-Ordner, wie er ist (sonst würde er geleert).
+            self._no_source_playlists = True
+            lines.append(f"Playlists: {SOURCE_FILES[self.kind]} enthält keine Playlists – "
+                         f"der Ordner „{ex.IMPORT_FOLDERS[self.kind]}“ bleibt unverändert.")
+            return
+        diff = ex.diff_playlists(self._existing, self._nodes)
+        self._playlist_diff = diff
+        folder = ex.IMPORT_FOLDERS[self.kind]
+        lines.append(f"{diff.summary()} (Ordner „{folder}“"
+                     + (", wird angelegt)" if self._existing is None else ")"))
+        if diff.lines:
+            shown = diff.lines[:60]
+            more = len(diff.lines) - len(shown)
+            self._change_lines += ([""] if self._change_lines else []) + \
+                [f"Playlists in „{folder}“ (+ neu, ~ andere Tracks, − entfernt):"] + \
+                ["  " + line for line in shown] + ([f"  … und {more} weitere"] if more else [])
+
+    def _source_has_playlists(self):
+        """Enthält die Datei überhaupt Playlists (unabhängig von zugeordneten Tracks)?"""
+        if self.kind == "itunes":
+            return any(not p.special and not p.folder for p in self.itunes.playlists)
+        def any_list(nodes):
+            return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
+        return self.rekordbox is not None and any_list(self.rekordbox.playlists)
 
     # ---------- Anwenden ----------
     def _shift_for(self, track):
@@ -257,7 +297,10 @@ class SyncWindow(Gtk.Window):
     def _apply(self, _button):
         if self.kind == "rekordbox":
             self._settings["rekordbox_mp3_ms"] = self._shift.get_value()
-        self._on_apply(self._changes, self._nodes, self.options())
+        opts = self.options()
+        if getattr(self, "_no_source_playlists", False):
+            opts["playlists"] = False                   # Import-Ordner nicht leeren
+        self._on_apply(self._changes, self._nodes, opts)
         self.close()
 
 
@@ -285,23 +328,11 @@ def _shown(kind, value):
     return value or ""
 
 
-def count_nodes(nodes):
-    folders = lists = 0
-    for node in nodes:
-        if node["type"] == "folder":
-            folders += 1
-            f, p = count_nodes(node["children"])
-            folders += f
-            lists += p
-        else:
-            lists += 1
-    return folders, lists
-
-
-def start(win, kind, library, show_info, on_apply, settings=None):
+def start(win, kind, library, show_info, on_apply, settings=None, existing_playlists=None):
     """Fragt nach der XML-Datei, liest und ordnet zu und zeigt die Vorschau.
 
-    on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen."""
+    on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen;
+    existing_playlists(kind) liefert den Baum des vorhandenen Import-Ordners (oder None)."""
     dialog = Gtk.FileDialog(title=f"{TITLES[kind]}-Datei wählen")
     xml = Gtk.FileFilter(name="XML-Dateien")
     xml.add_suffix("xml")
@@ -354,7 +385,9 @@ def start(win, kind, library, show_info, on_apply, settings=None):
             result = ex.match(records.values(), library.values())
             SyncWindow(win, kind, records, result, library,
                        lambda changes, nodes, options: on_apply(kind, changes, nodes, options),
-                       itunes=data, settings=settings, rekordbox=rekordbox).present()
+                       itunes=data, settings=settings, rekordbox=rekordbox,
+                       existing_playlists=existing_playlists(kind) if existing_playlists else None
+                       ).present()
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=work, daemon=True).start()
