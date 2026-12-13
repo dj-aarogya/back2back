@@ -35,7 +35,7 @@ def color_rows(color_names):
         else:
             rows.append(template[n - 1])
     return rows
-MP3_SHIFT_MS = 51                      # Rekordbox rechnet bei MP3 gut 51 ms später als GStreamer (Referenz-Stick)
+from models import MP3_OFFSET_MS as MP3_SHIFT_MS   # Rekordbox rechnet bei MP3 gut 51 ms später (Referenz-Stick)
 MAX_NAME = 48                          # längster Dateiname, den Rekordbox auf dem Stick verwendet
 FAT32_LIMIT = 4 * 1024 ** 3 - 1
 FILE_TYPES = {".mp3": 1, ".m4a": 4, ".aac": 4, ".flac": 5, ".wav": 11, ".aif": 12, ".aiff": 12}

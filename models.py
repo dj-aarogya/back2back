@@ -49,6 +49,7 @@ TRACK_COLORS = [
     ("purple", "Lila",        "#660099"),
 ]
 COLOR_LABELS = {key: label for key, label, _ in TRACK_COLORS}   # Standardnamen
+MP3_OFFSET_MS = 51                   # Rekordbox/Pioneer rechnen MP3-Positionen gut 51 ms später als GStreamer
 COLOR_NAME_MAX = 32                  # längster eigener Farbname
 _color_names = {}                    # eigene Namen aus den Einstellungen ("color_names"), siehe set_color_names
 COLOR_VALUES = {key: value for key, _, value in TRACK_COLORS}

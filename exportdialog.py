@@ -61,21 +61,12 @@ class ExportWindow(Gtk.Window):
         self._sync = Gtk.CheckButton(label="Abgleichen: Nicht ausgewähltes vom Stick entfernen (mit Rückfrage)")
         self._sync.set_active(bool(settings.get("export_sync", False)))
 
-        self._mp3 = Gtk.SpinButton.new_with_range(0, 120, 1)
-        self._mp3.set_value(float(settings.get("export_mp3_ms", pe.MP3_SHIFT_MS)))
-        row = Gtk.Box(spacing=12)
-        row.append(Gtk.Label(label="MP3-Zeitkorrektur", xalign=0))
-        row.append(self._mp3)
-        row.append(Gtk.Label(label="ms (Rekordbox rechnet MP3 gut 50 ms später)", xalign=0))
-
         self._expert = expert.ExpertGroup(settings.get(expert.KEY, False), self._on_expert)
         box.append(self._expert.section(
-            self._copy, self._sync, row,
-            changed=lambda: (not self._copy.get_active() or self._sync.get_active()
-                             or self._mp3.get_value() != pe.MP3_SHIFT_MS)))
+            self._copy, self._sync,
+            changed=lambda: not self._copy.get_active() or self._sync.get_active()))
         self._expert.watch(self._copy, "toggled")
         self._expert.watch(self._sync, "toggled")
-        self._expert.watch(self._mp3, "value-changed")
 
         self._progress = Gtk.ProgressBar(show_text=True, visible=False)
         box.append(self._progress)
@@ -193,14 +184,13 @@ class ExportWindow(Gtk.Window):
         self.settings["export_folder"] = self._folder
         self.settings["export_copy"] = self._copy.get_active()
         self.settings["export_sync"] = self._sync.get_active()
-        self.settings["export_mp3_ms"] = self._mp3.get_value()
         self._remember()
         self.schedule_save()
 
         export_tracks = pe.export_tracks_from_library(tracks)
         copy_audio = self._copy.get_active()
         sync = self._sync.get_active()
-        mp3_ms = int(self._mp3.get_value())
+        mp3_ms = int(self.settings.get("mp3_offset_ms", pe.MP3_SHIFT_MS))   # Einstellungen → Abgleich
         root = self._folder
         problems = []
         self._running = True

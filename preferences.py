@@ -13,13 +13,12 @@ import netsync
 import theme
 import shortcuts
 from deck import LOOP_SIZES
-from models import COLOR_NAME_MAX, FORMATS, TRACK_COLORS
+from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
 from trackeditor import _wrap_dialog
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 TABS = ("general", "sync", "network", "deck", "colors", "shortcuts")
 DEFAULT_BACKUP_KEEP = 10
-DEFAULT_MP3_MS = -50
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
 
 
@@ -263,18 +262,22 @@ class PreferencesWindow(Gtk.Window):
                 ("replace", "Vorhandene Raster und Cues ersetzen", False)):
             self._rb[name] = Gtk.CheckButton(label=text, active=bool(rb.get(name, default)))
             rb_boxes.append(self._rb[name])
-        self._mp3_ms = Gtk.SpinButton.new_with_range(-500, 500, 1)
-        self._mp3_ms.set_value(float(settings.get("rekordbox_mp3_ms", DEFAULT_MP3_MS)))
+        self._mp3_ms = Gtk.SpinButton.new_with_range(0, 200, 1)
+        self._mp3_ms.set_value(float(settings.get("mp3_offset_ms", MP3_OFFSET_MS)))
         ms_row = Gtk.Box(spacing=8)
-        ms_row.append(Gtk.Label(label="Zeitkorrektur für MP3-Dateien (ms)"))
+        ms_row.append(Gtk.Label(label="MP3-Zeitkorrektur"))
         ms_row.append(self._mp3_ms)
+        ms_row.append(_note(f"ms – so viel später rechnen Rekordbox und die Pioneer-Player bei "
+                            f"MP3-Dateien (Standard {MP3_OFFSET_MS}). Gilt beim Abgleich mit Rekordbox "
+                            f"und beim Export auf den USB-Stick."))
+        self._expert.only(ms_row, "sync", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
+        self._expert.watch(self._mp3_ms, "value-changed")
 
         return _page(
             self._expert.note("sync"),
             _heading("Mixxx"), *self._mixxx_rows(settings),
-            _heading("Rekordbox"), *rb_boxes,
-            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
-                               ms_row, lambda: self._mp3_ms.get_value() != DEFAULT_MP3_MS),
+            _heading("Rekordbox"), *rb_boxes, ms_row,
+            self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox"),
             _heading("iTunes"), self._it_added, self._it_playlists,
             self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes"))
 
@@ -316,21 +319,19 @@ class PreferencesWindow(Gtk.Window):
 
         dialog.open(self, None, done)
 
-    def _modes_expert(self, grid, boxes, defaults, source, extra=None, extra_changed=None):
+    def _modes_expert(self, grid, boxes, defaults, source):
         """Expertenbereich je Quelle: Feld-Tabelle (Ignorieren / Leere füllen / Ersetzen) mit
-        Erklärung, dazu extra (z. B. die MP3-Korrektur)."""
+        Erklärung."""
         section = self._expert.only(
             _box(_note(f"Was bei Abweichungen zwischen {source} und der Mediathek geschehen soll: "
                        f"„Leere füllen“ übernimmt nur, wo die Mediathek nichts hat, „Ersetzen“ übernimmt "
                        f"immer (auch leere Werte), „Ignorieren“ lässt das Feld aus."),
-                 grid, *([extra] if extra is not None else [])),
+                 grid),
             "sync",
             lambda: any(ex.MODES[c.get_selected()] != defaults.get(n, "fill")
-                        for n, c in boxes.items()) or bool(extra_changed and extra_changed()))
+                        for n, c in boxes.items()))
         for choice in boxes.values():
             self._expert.watch(choice, "notify::selected")
-        if extra is not None:
-            self._expert.watch(self._mp3_ms, "value-changed")
         return section
 
     def _network_page(self, settings):
@@ -491,7 +492,7 @@ class PreferencesWindow(Gtk.Window):
             "sync_itunes_playlists": self._it_playlists.get_active(),
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
-            "rekordbox_mp3_ms": self._mp3_ms.get_value(),
+            "mp3_offset_ms": self._mp3_ms.get_value(),
             "mixxx_db": os.path.expanduser(self._mixxx_db.get_text().strip()),
             "net_folder": os.path.expanduser(self._net_folder.get_text().strip()),
             "net_audio": os.path.expanduser(self._net_audio.get_text().strip()),

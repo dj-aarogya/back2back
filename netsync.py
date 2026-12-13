@@ -40,8 +40,8 @@ FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "
 # Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
 SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
                    "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",
-                   "expert_mode", "export_copy", "export_mp3_ms", "export_sync", "key_format",
-                   "reorganize", "rekordbox_mp3_ms", "save_covers", "shortcuts",
+                   "delete_files", "expert_mode", "export_copy", "export_sync", "key_format",
+                   "mp3_offset_ms", "reorganize", "save_covers", "shortcuts",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
                    "sync_rekordbox", "sync_rekordbox_modes")
 AUDIO_SLACK = 2.0                        # Sekunden Unterschied in der Änderungszeit, die nicht zählen
