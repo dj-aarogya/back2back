@@ -9,7 +9,7 @@ from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 import keys
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
-from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
+from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
                     Track, color_label, format_bpm, format_rating)
 from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids, is_import_item
@@ -685,6 +685,9 @@ class TrackBrowser(Gtk.Paned):
     def _on_cover_setup(self, factory, list_item):
         strip = CoverStrip()
         list_item.set_child(strip)
+        if not hasattr(self, "_cover_items"):
+            self._cover_items = []
+        self._cover_items.append(list_item)
         self._attach_row_controllers(strip, list_item)
 
     def _on_cell_setup(self, factory, list_item):
@@ -702,7 +705,7 @@ class TrackBrowser(Gtk.Paned):
         widget.add_controller(drag)
 
         # Drop: Umsortieren innerhalb einer Playlist
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_cell_motion, list_item)
         drop.connect("leave", self._on_cell_leave, list_item)
         drop.connect("drop", self._on_cell_drop, list_item)
@@ -854,7 +857,7 @@ class TrackBrowser(Gtk.Paned):
     def _setup_foreign_drop(self):
         """Suchtreffer lassen sich auch auf freie Fläche der Tabelle (oder bei Sortierung nach
         einer Spalte auf beliebige Stelle) ziehen: sie werden ans Ende der Playlist gehängt."""
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_view_motion)
         drop.connect("drop", self._on_view_drop)
         self.view.add_controller(drop)
@@ -898,6 +901,10 @@ class TrackBrowser(Gtk.Paned):
     def _request_analyze(self, tracks):
         if tracks:
             self.emit("analyze-requested", tracks)
+
+    def set_organize_enabled(self, enabled):
+        """„Dateien im Basis-Pfad ordnen“ gibt es nur, wenn ein Basis-Pfad gesetzt ist."""
+        self._organize_action.set_enabled(enabled)
 
     def _request_organize(self, tracks):
         if tracks:
@@ -965,6 +972,7 @@ class TrackBrowser(Gtk.Paned):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        self._organize_action = group.lookup_action("organize")
         # mit Parameter: tracks.rating(3), tracks.color('red')
         rating = Gio.SimpleAction.new("rating", GLib.VariantType.new("i"))
         rating.connect("activate", lambda a, p: self._set_rating(self._selected_tracks(),
@@ -1005,7 +1013,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Farbe", colors)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
-        edit.append("Datei neu einsortieren", "tracks.organize")
+        edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
         menu.append_section(None, edit)
         remove = Gio.Menu()
         if in_playlist:
@@ -1036,6 +1044,13 @@ class TrackBrowser(Gtk.Paned):
             track = self.track_store.get_item(i)
             if track.color:
                 track.notify("color")           # gebundene Zellen zeichnen sich neu (Tooltip)
+
+    def refresh_covers(self):
+        """Cover der sichtbaren Zeilen neu laden (z. B. wenn cover.png erst nachträglich kam)."""
+        for list_item in getattr(self, "_cover_items", []):
+            track = list_item.get_item()
+            if track is not None:
+                list_item.get_child().show_cover(track.cover_path())
 
     def refresh_keys(self):
         """Nach Änderung der Tonart-Darstellung: Zellen der Tonart-Spalte neu zeichnen."""

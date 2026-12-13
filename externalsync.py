@@ -463,7 +463,7 @@ def rekordbox_playlist_nodes(data, track_for_rid):
 # aktualisiert ihn: neue Playlists und Ordner kommen dazu, vorhandene bekommen die Tracks der Quelle
 # (in deren Reihenfolge), was die Quelle nicht mehr hat, wird entfernt. Zugeordnet wird nach Art
 # und Titel innerhalb desselben Ordners (bei gleichen Titeln nach ihrer Reihenfolge).
-IMPORT_FOLDERS = {"rekordbox": "Rekordbox-Import", "itunes": "iTunes-Import"}
+IMPORT_FOLDERS = {"rekordbox": "Rekordbox-Import", "itunes": "iTunes-Import", "mixxx": "Mixxx-Import"}
 _DATED_IMPORT = re.compile(r"^(Rekordbox|iTunes)-Import \d{4}-\d{2}-\d{2}$")
 
 

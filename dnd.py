@@ -2,7 +2,7 @@
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gtk, Gdk, GLib, Pango
+from gi.repository import Gtk, Gdk, GLib, GObject, Pango
 
 ACCENT = "#3584e4"
 
@@ -119,3 +119,20 @@ class DropIndicator:
         if self._widget is not None:
             self._widget.remove_css_class(self._css)
         self._widget = self._css = None
+
+def text_drop_target(action):
+    """DropTarget für Texte aus der App selbst (Track-Kennungen), der Dateien durchlässt.
+
+    Ein Dateimanager bietet Dateien auch als Text an. Ohne diesen Filter fängt ein Text-Ziel
+    (Tabelle, Source-Liste) den Drop ab, lehnt ihn ab, und das Fenster bekommt ihn nie zum
+    Importieren."""
+    drop = Gtk.DropTarget.new(GObject.TYPE_STRING, action)
+    drop.connect("accept", _accept_without_files)
+    return drop
+
+
+def _accept_without_files(target, drop):
+    formats = drop.get_formats()
+    if formats.contain_gtype(Gdk.FileList) or formats.contain_mime_type("text/uri-list"):
+        return False
+    return formats.match(target.get_formats())

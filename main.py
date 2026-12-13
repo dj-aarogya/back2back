@@ -1,6 +1,7 @@
 import datetime
 import os
 import shutil
+import sqlite3
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -13,6 +14,12 @@ import importer
 import shortcuts
 import storage
 import syncdialog
+import merge3
+import mixxxdb
+import mixxxdialog
+import mixxxsync
+import netdialog
+import netsync
 import exportdialog
 import externalsync
 import keys
@@ -24,7 +31,7 @@ from player import PlayerBar
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
-from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_inside
+from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_import_item, is_inside
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor
 
@@ -145,6 +152,13 @@ def on_activate(app):
             print("Speichern fehlgeschlagen:", err)
         return GLib.SOURCE_REMOVE
 
+    def save_now():
+        """Sofort speichern (wirft OSError); vor dem Merken eines Abgleich-Stands nötig."""
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+            pending["id"] = 0
+        storage.save(DATA_FILE, library, sl, settings)
+
     def schedule_save(*_args):
         if pending["id"]:
             GLib.source_remove(pending["id"])
@@ -226,14 +240,22 @@ def on_activate(app):
             if announce:
                 show_info("Kein Basis-Pfad gesetzt", "Lege ihn in den Einstellungen fest.")
             return
-        moved, outside, problems = importer.organize_tracks(tracks, folder)
+        moved, copied, outside, problems = importer.organize_tracks(
+            tracks, folder, copy_outside=announce)
         if problems or announce:
             notes = []
+            if copied:
+                notes.append(f"{copied} Datei(en) von außerhalb in den Basis-Pfad kopiert "
+                             "(die Originale bleiben liegen).")
             if outside:
-                notes.append(f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
+                notes.append(f"{outside} Datei(en) fehlen und wurden übersprungen."
+                             if announce else
+                             f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
                              "und wurden nicht angefasst.")
             notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
-            show_info(f"{moved} Datei(en) neu einsortiert", "\n".join(notes))
+            title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
+                     else f"{moved} Datei(en) neu einsortiert")
+            show_info(title, "\n".join(notes))
 
     def edit_tracks(tracks):
         def apply(changes):
@@ -372,6 +394,245 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists)
 
+    # ---- Abgleich mit Mixxx ----
+    mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
+
+    def our_playlists():
+        """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] aller Playlists außer „Mixxx-Import“."""
+        out = []
+
+        def walk(item, path):
+            for i in range(item.children.get_n_items()):
+                child = item.children.get_item(i)
+                if not path and child.kind == "folder" and child.title == mixxxsync.IMPORT_FOLDER:
+                    continue
+                if child.kind == "folder":
+                    walk(child, path + (child.title,))
+                elif child.kind == "playlist":
+                    out.append((path + (child.title,), list(child.track_ids), is_import_item(child)))
+
+        walk(sl.sources[PLAYLISTS], ())
+        return out
+
+    def playlist_at(path):
+        item = sl.sources[PLAYLISTS]
+        for title in path:
+            store = item.children
+            item = next((store.get_item(i) for i in range(store.get_n_items())
+                         if store.get_item(i).title == title), None)
+            if item is None or item.children is None and title != path[-1]:
+                return None
+        return item if item is not None and item.kind == "playlist" else None
+
+    def start_mixxx():
+        path = mixxxdb.find_db(settings.get("mixxx_db", ""))
+        if path:
+            open_mixxx(path)
+            return
+        dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        sqlite_filter = Gtk.FileFilter(name="Mixxx-Datenbank")
+        sqlite_filter.add_pattern("*.sqlite")
+        filters.append(sqlite_filter)
+        dialog.set_filters(filters)
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if gfile.get_path():
+                settings["mixxx_db"] = gfile.get_path()
+                schedule_save()
+                open_mixxx(gfile.get_path())
+
+        dialog.open(win, None, done)
+
+    def open_mixxx(path):
+        try:
+            mdata = mixxxdb.read(path)
+        except (ValueError, OSError, sqlite3.Error) as err:
+            show_info("Mixxx-Datenbank nicht lesbar", f"{path}\n{err}")
+            return
+        base = mixxxsync.load_base(mixxx_base_file, path)
+        folder = sl.import_folder("mixxx")
+        mixxxdialog.MixxxWindow(win, library, our_playlists(), mdata, base, settings,
+                                lambda plan, opts: apply_mixxx(plan, opts, base),
+                                mixxxdb.is_running,
+                                storage._export_nodes(folder) if folder is not None else None).present()
+
+    def apply_mixxx(plan, opts, base):
+        if mixxxdb.is_running():
+            show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
+            return
+        try:
+            backup = make_backup()
+            mixxx_backup = mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx"))
+        except (OSError, sqlite3.Error) as err:
+            show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
+            return
+
+        def import_tracks(paths):
+            result = importer.import_paths(
+                paths, library, default_format=settings.get("default_format", "file"),
+                artist_exceptions=artistnames.exceptions_from(settings),
+                save_covers=bool(settings.get("save_covers", True)))
+            for track in result.new:
+                library[track.id] = track
+            return result.new
+
+        def set_playlist(path, ids, in_mixxx):
+            item = playlist_at(path)
+            if item is None:
+                return
+            keep = [i for i in item.track_ids if i not in in_mixxx and i not in ids]
+            if item.track_ids != ids + keep:
+                item.track_ids = ids + keep
+                sl.emit("playlist-changed", item)
+
+        def import_tree(nodes):
+            folder = sl.import_folder("mixxx", create=bool(nodes))
+            if folder is not None:
+                sl.sync_tree(folder, nodes)
+
+        try:
+            report, new_base = mixxxsync.execute(plan, library, base, opts, import_tracks,
+                                                 set_playlist, import_tree)
+        except (OSError, sqlite3.Error) as err:
+            library_changed()
+            show_info("Abgleich mit Mixxx fehlgeschlagen",
+                      f"{err}\nMixxx blieb unverändert; Sicherungen: {backup}, {mixxx_backup}")
+            return
+        new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
+        try:
+            save_now()                                          # erst die Mediathek, dann der Stand
+            mixxxsync.save_base(mixxx_base_file, new_base)
+        except OSError as err:
+            print("Mediathek oder Stand des Mixxx-Abgleichs nicht gespeichert:", err)
+        deck.reset()
+        library_changed()
+        show_info("Abgleich mit Mixxx angewendet",
+                  f"Aus Mixxx übernommen: {report['pull']} Feld(er), nach Mixxx geschrieben: "
+                  f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
+                  f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
+                  f"Sicherungen vorher: {backup}\n{mixxx_backup}")
+
+    # ---- Abgleich im Netzwerk ----
+    net_base_file = os.path.join(os.path.dirname(DATA_FILE), "netz-abgleich.json")
+
+    def net_paths():
+        """(Austauschordner, Audio-Ordner im Netzwerk, Basis-Pfad dieses Geräts)."""
+        folder = settings.get("net_folder", "") or ""
+        audio = settings.get("net_audio", "") or (os.path.join(folder, "Musik") if folder else "")
+        return folder, audio, settings.get("library_folder", "") or ""
+
+    def start_net():
+        folder, audio, base_path = net_paths()
+        if not folder or not os.path.isdir(folder):
+            show_info("Im Netzwerk abgleichen",
+                      "Bitte zuerst in den Einstellungen (Reiter „Netzwerk“) den Austauschordner wählen"
+                      + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
+            open_preferences(tab="network")
+            return
+        device = netsync.device_name(settings)
+        base = netsync.read_json(net_base_file) or {}
+
+        def make_plan(prefer):
+            remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
+            local = netsync.local_state(library, storage._export_nodes(sl.sources[PLAYLISTS]),
+                                        settings, base_path, audio)
+            return netsync.plan(local, remote, base, prefer)
+
+        def audio_jobs(plan):
+            return netsync.audio_plan(plan.merged["tracks"], base_path, audio)
+
+        netdialog.NetWindow(win, folder, device, settings, make_plan,
+                            lambda plan, with_audio: apply_net(plan, with_audio, folder, audio,
+                                                               base_path, device),
+                            audio_jobs, not base,
+                            on_copied=lambda: (library_changed(), browser.refresh_covers())).present()
+
+    def remove_from_playlists(item, ids):
+        for i in range(item.children.get_n_items()):
+            child = item.children.get_item(i)
+            if child.kind == "playlist" and any(t in ids for t in child.track_ids):
+                child.track_ids = [t for t in child.track_ids if t not in ids]
+                sl.emit("playlist-changed", child)
+            elif child.children is not None:
+                remove_from_playlists(child, ids)
+
+    def apply_net(plan, with_audio, folder, audio, base_path, device):
+        """Übernimmt den Plan; gibt (Text, Kopieraufträge) zurück oder None bei Abbruch."""
+        state_file = os.path.join(folder, netsync.STATE_FILE)
+        try:
+            netsync.acquire_lock(folder, device)
+        except netsync.LockError as err:
+            show_info("Netzwerk-Abgleich nicht möglich", f"{err}\nBitte später erneut versuchen.")
+            return None
+        except OSError as err:
+            show_info("Netzwerk-Abgleich nicht möglich", f"Austauschordner nicht beschreibbar: {err}")
+            return None
+        try:
+            remote = netsync.read_json(state_file) or {}
+            if remote.get("updated") != plan.remote_info.get("updated"):
+                show_info("Netzwerk-Abgleich abgebrochen",
+                          f"Inzwischen hat „{remote.get('device')}“ abgeglichen. Bitte den Abgleich "
+                          f"erneut öffnen.")
+                return None
+            backup = make_backup()
+            netsync.backup_remote(folder)
+            records = plan.merged["tracks"]
+            by_uid = {t.uid: t for t in library.values()}
+            for uid, changes in plan.pull.items():
+                if uid in by_uid:
+                    netsync.apply_record(by_uid[uid], changes, base_path, audio)
+            for uid in plan.new_local:
+                track = Track(max(library, default=0) + 1, uid=uid)
+                netsync.apply_record(track, records[uid], base_path, audio)
+                library[track.id] = track
+            gone = {by_uid[uid].id for uid in plan.delete_local if uid in by_uid}
+            for track_id in gone:
+                library.pop(track_id, None)
+            if plan.playlists == merge3.PULL:
+                id_of = {t.uid: t.id for t in library.values()}
+                sl.clear_source(PLAYLISTS)
+                storage._import_nodes(sl, netsync.playlists_with_ids(plan.merged["playlists"], id_of), None)
+            elif gone:
+                remove_from_playlists(sl.sources[PLAYLISTS], gone)
+            if plan.settings_pull:
+                settings.update(plan.settings_pull)
+                apply_shared_settings()
+            save_now()                                          # erst die Mediathek, dann die Stände
+            netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
+                                                updated=netsync.now_text()))
+            netsync.write_json(net_base_file, plan.merged)
+        except OSError as err:
+            show_info("Netzwerk-Abgleich fehlgeschlagen", f"{err}")
+            return None
+        finally:
+            netsync.release_lock(folder, device)
+        deck.reset()
+        library_changed()
+        pulled, pushed = plan.track_changes()
+        text = (f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
+                + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
+                   if plan.playlists else "")
+                + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
+                + f".\nSicherung vorher: {backup}")
+        jobs = netsync.audio_plan(plan.merged["tracks"], base_path, audio) if with_audio else []
+        return text, jobs
+
+    def apply_shared_settings():
+        """Nach Übernahme geteilter Einstellungen: Farben, Tonart, Deck und Kürzel neu anwenden."""
+        models.set_color_names(settings.get("color_names"))
+        browser.refresh_color_names()
+        if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+            keys.set_format(settings.get("key_format"))
+            browser.refresh_keys()
+        apply_deck_settings(deck, settings)
+        deck.notify()
+        shortcut_manager._reload()
+
     def open_export(_button=None):
         exportdialog.ExportWindow(
             win, library, list(sl.sources.values()), browser._tracks_for,
@@ -393,6 +654,7 @@ def on_activate(app):
                           settings.get("deck_analyze_key")):
                 apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
                 deck.notify()
+            browser.set_organize_enabled(bool(settings.get("library_folder")))
             schedule_save()
 
         PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder).present()
@@ -416,6 +678,21 @@ def on_activate(app):
                        if files.get_item(i).get_path()])
 
         dialog.open_multiple(win, None, done)
+
+    def import_folders(_button=None):
+        """Ganze Ordner importieren (samt Unterordnern); der Dateidialog kann nur eines von
+        beidem, Dateien oder Ordner, auswählen."""
+        dialog = Gtk.FileDialog(title="Ordner importieren")
+
+        def done(dlg, result):
+            try:
+                folders = dlg.select_multiple_folders_finish(result)
+            except GLib.Error:                                  # abgebrochen
+                return
+            do_import([folders.get_item(i).get_path() for i in range(folders.get_n_items())
+                       if folders.get_item(i).get_path()])
+
+        dialog.select_multiple_folders(win, None, done)
 
     def on_delete_requested(_w, tracks):
         n = len(tracks)
@@ -470,6 +747,7 @@ def on_activate(app):
         library_changed()
 
     browser.connect("organize-requested", on_organize_requested)
+    browser.set_organize_enabled(bool(settings.get("library_folder")))
 
     def on_artists_requested(_w, tracks):
         """Künstlerliste aus Artist, Album-Interpret und Titel ableiten (erweiterte Stufe)."""
@@ -577,8 +855,15 @@ def on_activate(app):
 
     # ---- Layout ----
     header = Gtk.HeaderBar()
-    import_button = Gtk.Button(label="Importieren …")
-    import_button.connect("clicked", import_files)
+    import_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    import_popover = Gtk.Popover(child=import_box)
+    for label, action in (("Dateien …", import_files), ("Ordner …", import_folders)):
+        entry = Gtk.Button(label=label, has_frame=False)
+        entry.connect("clicked", lambda _b, a=action: (import_popover.popdown(), a()))
+        import_box.append(entry)
+    import_button = Gtk.MenuButton(
+        label="Importieren", popover=import_popover,
+        tooltip_text="Audiodateien oder ganze Ordner importieren (oder aufs Fenster ziehen)")
     new_button = Gtk.Button(label="Neuer Track …")
     new_button.connect("clicked", new_track)
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Einstellungen")
@@ -587,12 +872,18 @@ def on_activate(app):
     header.pack_start(new_button)
     sync_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     sync_popover = Gtk.Popover(child=sync_box)
-    for label, kind in (("Mit Rekordbox abgleichen …", "rekordbox"), ("Mit iTunes abgleichen …", "itunes")):
+    for label, kind in (("Mit Rekordbox abgleichen …", "rekordbox"), ("Mit iTunes abgleichen …", "itunes"),
+                        ("Mit Mixxx abgleichen …", "mixxx")):
         entry = Gtk.Button(label=label, has_frame=False)
-        entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(), start_sync(k)))
+        entry.connect("clicked", lambda _b, k=kind: (sync_popover.popdown(),
+                                                     start_mixxx() if k == "mixxx" else start_sync(k)))
         sync_box.append(entry)
+    sync_box.append(Gtk.Separator())
+    net_entry = Gtk.Button(label="Im Netzwerk abgleichen …", has_frame=False)
+    net_entry.connect("clicked", lambda _b: (sync_popover.popdown(), start_net()))
+    sync_box.append(net_entry)
     header.pack_start(Gtk.MenuButton(label="Abgleich", popover=sync_popover,
-                                     tooltip_text="Daten aus Rekordbox oder iTunes übernehmen"))
+                                     tooltip_text="Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen"))
     export_button = Gtk.Button(label="Stick …", tooltip_text="Auf USB-Stick für XDJ/CDJ exportieren")
     export_button.connect("clicked", open_export)
     header.pack_start(export_button)
