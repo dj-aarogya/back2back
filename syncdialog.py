@@ -11,10 +11,12 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gio, GLib
 
+import expert
 import externalsync as ex
 import importer
 from models import Copy, Cue, color_label, format_rating
 
+DEFAULT_MP3_MS = -50                                # Rekordbox: MP3-Cues gut 50 ms früher
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "itunes": "Die iTunes-Mediathek"}
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
@@ -83,10 +85,13 @@ class SyncWindow(Gtk.Window):
             shift_row.append(_label("Zeitkorrektur für MP3-Dateien (ms; negativ = früher), "
                                     "gleicht den Decoder-Versatz von Rekordbox aus:"))
             self._shift = Gtk.SpinButton.new_with_range(-500, 500, 1)
-            self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", -50)))
+            self._shift.set_value(float(self._settings.get("rekordbox_mp3_ms", DEFAULT_MP3_MS)))
             self._shift.connect("value-changed", lambda _s: self._refresh())
             shift_row.append(self._shift)
-            box.append(shift_row)
+            self._expert = expert.ExpertGroup(self._settings.get(expert.KEY, False), self._on_expert)
+            box.append(self._expert.section(
+                shift_row, changed=lambda: self._shift.get_value() != DEFAULT_MP3_MS))
+            self._expert.watch(self._shift, "value-changed")
 
         self._effects = _label()
         box.append(self._effects)
@@ -286,6 +291,9 @@ class SyncWindow(Gtk.Window):
         def any_list(nodes):
             return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
         return self.rekordbox is not None and any_list(self.rekordbox.playlists)
+
+    def _on_expert(self, expanded):
+        self._settings[expert.KEY] = expanded           # wird mit dem nächsten Sichern gespeichert
 
     # ---------- Anwenden ----------
     def _shift_for(self, track):

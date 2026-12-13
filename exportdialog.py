@@ -12,6 +12,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gio, GLib
 
 import analysis
+import expert
 import pioneerexport as pe
 
 SEPARATOR = "\x1f"
@@ -64,7 +65,7 @@ class ExportWindow(Gtk.Window):
         scroller = Gtk.ScrolledWindow(child=tree, vexpand=True, min_content_height=240,
                                       has_frame=True)
         box.append(scroller)
-        self._restore(settings.get("export_selection"))
+        self._restore(settings.get("export_marks"), settings.get("export_selection"))
         self._count = _label()
         box.append(self._count)
 
@@ -79,10 +80,8 @@ class ExportWindow(Gtk.Window):
 
         self._copy = Gtk.CheckButton(label="Audiodateien kopieren (vorhandene Dateien gleicher Größe bleiben)")
         self._copy.set_active(bool(settings.get("export_copy", True)))
-        box.append(self._copy)
         self._sync = Gtk.CheckButton(label="Abgleichen: Nicht ausgewähltes vom Stick entfernen (mit Rückfrage)")
         self._sync.set_active(bool(settings.get("export_sync", False)))
-        box.append(self._sync)
 
         self._mp3 = Gtk.SpinButton.new_with_range(0, 120, 1)
         self._mp3.set_value(float(settings.get("export_mp3_ms", pe.MP3_SHIFT_MS)))
@@ -90,7 +89,15 @@ class ExportWindow(Gtk.Window):
         row.append(Gtk.Label(label="MP3-Zeitkorrektur", xalign=0))
         row.append(self._mp3)
         row.append(Gtk.Label(label="ms (Rekordbox rechnet MP3 gut 50 ms später)", xalign=0))
-        box.append(row)
+
+        self._expert = expert.ExpertGroup(settings.get(expert.KEY, False), self._on_expert)
+        box.append(self._expert.section(
+            self._copy, self._sync, row,
+            changed=lambda: (not self._copy.get_active() or self._sync.get_active()
+                             or self._mp3.get_value() != pe.MP3_SHIFT_MS)))
+        self._expert.watch(self._copy, "toggled")
+        self._expert.watch(self._sync, "toggled")
+        self._expert.watch(self._mp3, "value-changed")
 
         self._progress = Gtk.ProgressBar(show_text=True, visible=False)
         box.append(self._progress)
@@ -106,7 +113,7 @@ class ExportWindow(Gtk.Window):
         buttons.append(self._start)
         box.append(buttons)
         self.set_child(box)
-        self.connect("close-request", lambda *_a: self._running)   # während des Exports nicht schließen
+        self.connect("close-request", self._on_close_request)
         self._refresh()
 
     # ---------- Baum mit Häkchen ----------
@@ -179,20 +186,74 @@ class ExportWindow(Gtk.Window):
             yield item
             stack.extend(_children(item))
 
-    def _restore(self, saved):
-        wanted = set(saved or [])
-        if not wanted:
-            return
+    def _restore(self, marks, old_selection=None):
+        """Häkchen wie beim letzten Export. Standard: alles angehakt.
+
+        marks: Pfad -> angehakt, für alle Einträge beim letzten Export. Neue Einträge sind angehakt,
+        außer ihre schon bekannten Geschwister sind alle abgehakt (bzw., ohne solche, der Eintrag
+        darüber). old_selection: Liste der angehakten Pfade aus älteren Versionen."""
+        marks = dict(marks) if isinstance(marks, dict) else {}
+        if not marks and old_selection:
+            wanted = set(old_selection)
+            marks = {self._path(i): self._path(i) in wanted for i in self._all_items()}
+            for item in self._all_items():                 # angehakte Ordner: Inhalt mit
+                if _children(item) and marks[self._path(item)]:
+                    for sub in self._subtree(item):
+                        marks[self._path(sub)] = True
+        cache = {}
+
+        def default(item):
+            if item in cache:
+                return cache[item]
+            path = self._path(item)
+            if path in marks:
+                value = bool(marks[path])
+            else:
+                parent = self._parent.get(item)
+                known = [marks[p] for p in (self._path(c) for c in _children(parent)) if p in marks] \
+                    if parent is not None else []
+                if known:
+                    value = any(known)
+                elif parent is not None:
+                    value = default(parent)
+                else:
+                    value = True
+            cache[item] = value
+            return value
+
+        def settle(item):                                  # Blätter laut default, Ordner aus den Kindern
+            kids = _children(item)
+            value = all([settle(c) for c in kids]) if kids else default(item)
+            self._apply(item, value)
+            return value
+
         self._updating = True
         try:
-            for item in self._all_items():
-                if self._path(item) in wanted and not _children(item):
-                    self._apply(item, True)
-            for item in self._all_items():                 # Eltern: angehakt, wenn alle Kinder es sind
-                if _children(item) and self._path(item) in wanted:
-                    self._set_down(item, True)
+            for source in self.sources:
+                settle(source)
         finally:
             self._updating = False
+
+    def _subtree(self, item):
+        for child in _children(item):
+            yield child
+            yield from self._subtree(child)
+
+    def _remember(self):
+        """Häkchen für den nächsten Export merken (auch beim Schließen ohne Export)."""
+        self.settings["export_marks"] = {self._path(i): i in self._checked for i in self._all_items()}
+        self.settings.pop("export_selection", None)
+
+    def _on_close_request(self, _window):
+        if self._running:
+            return True                                    # während des Exports nicht schließen
+        self._remember()
+        self.schedule_save()
+        return False
+
+    def _on_expert(self, expanded):
+        self.settings[expert.KEY] = expanded
+        self.schedule_save()
 
     def _top_checked(self):
         return [i for i in self._all_items()
@@ -283,7 +344,7 @@ class ExportWindow(Gtk.Window):
         self.settings["export_copy"] = self._copy.get_active()
         self.settings["export_sync"] = self._sync.get_active()
         self.settings["export_mp3_ms"] = self._mp3.get_value()
-        self.settings["export_selection"] = [self._path(i) for i in self._all_items() if i in self._checked]
+        self._remember()
         self.schedule_save()
 
         export_tracks = pe.export_tracks_from_library(tracks)
