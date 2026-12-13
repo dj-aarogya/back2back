@@ -5,7 +5,7 @@ from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
 from autolists import MONTHS, build_date_tree
 from externalsync import IMPORT_FOLDERS, find_import_folder, match_nodes
-from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
+from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
 LIBRARY = "library"
 PLAYLISTS = "playlists"
@@ -217,7 +217,7 @@ class SourceList(Gtk.ListView):
         expander.add_controller(drop)
 
         # Drop 2: Tracks aus der Track-Tabelle (Text mit Präfix)
-        drop_tracks = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop_tracks = text_drop_target(Gdk.DragAction.COPY)
         drop_tracks.connect("motion", self._on_motion_tracks, list_item)
         drop_tracks.connect("leave", self._on_drop_leave, list_item)
         drop_tracks.connect("drop", self._on_drop_tracks, list_item)

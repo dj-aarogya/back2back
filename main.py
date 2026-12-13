@@ -678,6 +678,21 @@ def on_activate(app):
 
         dialog.open_multiple(win, None, done)
 
+    def import_folders(_button=None):
+        """Ganze Ordner importieren (samt Unterordnern); der Dateidialog kann nur eines von
+        beidem, Dateien oder Ordner, auswählen."""
+        dialog = Gtk.FileDialog(title="Ordner importieren")
+
+        def done(dlg, result):
+            try:
+                folders = dlg.select_multiple_folders_finish(result)
+            except GLib.Error:                                  # abgebrochen
+                return
+            do_import([folders.get_item(i).get_path() for i in range(folders.get_n_items())
+                       if folders.get_item(i).get_path()])
+
+        dialog.select_multiple_folders(win, None, done)
+
     def on_delete_requested(_w, tracks):
         n = len(tracks)
         dialog = Gtk.AlertDialog()
@@ -839,8 +854,15 @@ def on_activate(app):
 
     # ---- Layout ----
     header = Gtk.HeaderBar()
-    import_button = Gtk.Button(label="Importieren …")
-    import_button.connect("clicked", import_files)
+    import_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    import_popover = Gtk.Popover(child=import_box)
+    for label, action in (("Dateien …", import_files), ("Ordner …", import_folders)):
+        entry = Gtk.Button(label=label, has_frame=False)
+        entry.connect("clicked", lambda _b, a=action: (import_popover.popdown(), a()))
+        import_box.append(entry)
+    import_button = Gtk.MenuButton(
+        label="Importieren", popover=import_popover,
+        tooltip_text="Audiodateien oder ganze Ordner importieren (oder aufs Fenster ziehen)")
     new_button = Gtk.Button(label="Neuer Track …")
     new_button.connect("clicked", new_track)
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Einstellungen")

@@ -9,7 +9,7 @@ from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 import keys
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
-from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
+from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
                     Track, color_label, format_bpm, format_rating)
 from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids, is_import_item
@@ -702,7 +702,7 @@ class TrackBrowser(Gtk.Paned):
         widget.add_controller(drag)
 
         # Drop: Umsortieren innerhalb einer Playlist
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_cell_motion, list_item)
         drop.connect("leave", self._on_cell_leave, list_item)
         drop.connect("drop", self._on_cell_drop, list_item)
@@ -854,7 +854,7 @@ class TrackBrowser(Gtk.Paned):
     def _setup_foreign_drop(self):
         """Suchtreffer lassen sich auch auf freie Fläche der Tabelle (oder bei Sortierung nach
         einer Spalte auf beliebige Stelle) ziehen: sie werden ans Ende der Playlist gehängt."""
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_view_motion)
         drop.connect("drop", self._on_view_drop)
         self.view.add_controller(drop)
