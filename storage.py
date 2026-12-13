@@ -6,11 +6,10 @@ Playlists mit Track-Referenzen) und Einstellungen. Die Gruppen unter den Sources
 """
 import json
 import os
-import shutil
 
 from gi.repository import GLib
 
-from models import Copy, Cue, Track, normalize_color, normalize_rating
+from models import Copy, Cue, Track
 from sourcelist import PLAYLISTS
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
@@ -88,20 +87,11 @@ def load(path, sidebar):
     library = {}
     for entry in data.get("tracks", []):
         props = {k: v for k, v in entry.items() if k in TRACK_FIELDS}
-        if "rating" in props:                       # ältere Dateien kennen beides noch nicht
-            props["rating"] = normalize_rating(props["rating"])
-        if "color" in props:
-            props["color"] = normalize_color(props["color"])
         copies = [Copy.from_dict(c) for c in entry.get("copies", [])]
         cues = [Cue.from_dict(c) for c in entry.get("cues", [])]
         track = Track(int(entry["id"]), uid=entry.get("uid"), copies=copies, grid=entry.get("grid"),
-                      cues=cues, **props)                 # ohne uid (ältere Dateien): neue Kennung
+                      cues=cues, **props)
         library[track.id] = track
 
     _import_nodes(sidebar, data.get("playlists", []), None)
-    if any(not entry.get("uid") for entry in data.get("tracks", [])):
-        # Neue feste Kennungen sofort sichern, damit sie beim nächsten Start dieselben sind
-        # (Mixxx- und Netzwerk-Abgleich merken sich Tracks über sie). Die alte Datei bleibt daneben.
-        shutil.copy2(path, path + ".vor-kennungen")
-        save(path, library, sidebar, data.get("settings"))
     return library

@@ -71,12 +71,6 @@ def normalize_rating(value):
     return min(max(rating, 0), RATING_MAX)
 
 
-def normalize_color(value):
-    """Schlüssel einer Farbmarkierung (auch "Red", " red ") -> "red"; Unbekanntes wird ""."""
-    key = str(value or "").strip().casefold()
-    return key if key in COLOR_LABELS else ""
-
-
 def set_color_names(names):
     """Übernimmt eigene Farbnamen (dict Schlüssel -> Name, z. B. {"yellow": "Warm-up"}). Leere oder
     unbekannte Einträge entfallen; "Keine Farbe" lässt sich nicht umbenennen."""

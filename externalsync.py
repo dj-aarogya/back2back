@@ -464,23 +464,16 @@ def rekordbox_playlist_nodes(data, track_for_rid):
 # (in deren Reihenfolge), was die Quelle nicht mehr hat, wird entfernt. Zugeordnet wird nach Art
 # und Titel innerhalb desselben Ordners (bei gleichen Titeln nach ihrer Reihenfolge).
 IMPORT_FOLDERS = {"rekordbox": "Rekordbox-Import", "itunes": "iTunes-Import", "mixxx": "Mixxx-Import"}
-_DATED_IMPORT = re.compile(r"^(Rekordbox|iTunes)-Import \d{4}-\d{2}-\d{2}$")
 
 
 def find_import_folder(titles, kind):
-    """Index des Import-Ordners in einer Liste von (Art, Titel) der obersten Ebene, sonst None.
-    Vorrang hat der Ordner mit festem Namen; sonst der jüngste datierte aus älteren Versionen
-    („Rekordbox-Import 2026-12-13“), der dann weiterverwendet wird."""
+    """Index des Import-Ordners („Rekordbox-Import“) in einer Liste von (Art, Titel) der obersten
+    Ebene, sonst None."""
     base = IMPORT_FOLDERS[kind]
-    dated = []
     for index, (node_kind, title) in enumerate(titles):
-        if node_kind != "folder":
-            continue
-        if title == base:
+        if node_kind == "folder" and title == base:
             return index
-        if _DATED_IMPORT.match(title) and title.startswith(base):
-            dated.append((title, index))
-    return max(dated)[1] if dated else None
+    return None
 
 
 def match_nodes(old, new, kind_of, title_of):

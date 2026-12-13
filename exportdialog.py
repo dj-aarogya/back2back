@@ -65,7 +65,7 @@ class ExportWindow(Gtk.Window):
         scroller = Gtk.ScrolledWindow(child=tree, vexpand=True, min_content_height=240,
                                       has_frame=True)
         box.append(scroller)
-        self._restore(settings.get("export_marks"), settings.get("export_selection"))
+        self._restore(settings.get("export_marks"))
         self._count = _label()
         box.append(self._count)
 
@@ -186,20 +186,13 @@ class ExportWindow(Gtk.Window):
             yield item
             stack.extend(_children(item))
 
-    def _restore(self, marks, old_selection=None):
+    def _restore(self, marks):
         """Häkchen wie beim letzten Export. Standard: alles angehakt.
 
         marks: Pfad -> angehakt, für alle Einträge beim letzten Export. Neue Einträge sind angehakt,
         außer ihre schon bekannten Geschwister sind alle abgehakt (bzw., ohne solche, der Eintrag
-        darüber). old_selection: Liste der angehakten Pfade aus älteren Versionen."""
+        darüber)."""
         marks = dict(marks) if isinstance(marks, dict) else {}
-        if not marks and old_selection:
-            wanted = set(old_selection)
-            marks = {self._path(i): self._path(i) in wanted for i in self._all_items()}
-            for item in self._all_items():                 # angehakte Ordner: Inhalt mit
-                if _children(item) and marks[self._path(item)]:
-                    for sub in self._subtree(item):
-                        marks[self._path(sub)] = True
         cache = {}
 
         def default(item):
@@ -234,15 +227,9 @@ class ExportWindow(Gtk.Window):
         finally:
             self._updating = False
 
-    def _subtree(self, item):
-        for child in _children(item):
-            yield child
-            yield from self._subtree(child)
-
     def _remember(self):
         """Häkchen für den nächsten Export merken (auch beim Schließen ohne Export)."""
         self.settings["export_marks"] = {self._path(i): i in self._checked for i in self._all_items()}
-        self.settings.pop("export_selection", None)
 
     def _on_close_request(self, _window):
         if self._running:
