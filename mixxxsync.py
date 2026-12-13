@@ -135,6 +135,12 @@ def save_base(path, base):
     os.replace(tmp, path)
 
 
+def _inside(path, folder):
+    """Liegt path im Ordner folder (Groß/klein unter Windows egal)?"""
+    a, b = mixxxdb.norm_path(path), mixxxdb.norm_path(folder).rstrip("/")
+    return a.startswith(b + "/")
+
+
 # ---------- Plan ----------
 @dataclass
 class FieldAction:
@@ -154,6 +160,7 @@ class Plan:
     to_mixxx: list = field(default_factory=list)       # Tracks, die in Mixxx neu angelegt werden
     from_mixxx: list = field(default_factory=list)     # MixxxTracks, die in die Mediathek kommen
     missing_files: int = 0                             # Mixxx-Tracks ohne Datei (bleiben außen vor)
+    only_mixxx: int = 0                                # Tracks, die nur Mixxx kennt
     pl_create: list = field(default_factory=list)      # (Pfad-Tupel, Track-ids)
     pl_push: list = field(default_factory=list)        # (Pfad-Tupel, Mixxx-id, Track-ids)
     pl_pull: list = field(default_factory=list)        # (Pfad-Tupel, Mixxx-Track-ids)
@@ -177,7 +184,8 @@ class Plan:
 
 def plan(library, our_playlists, mdata, base, opts, existing_import=None):
     """opts: fields (Menge der abzugleichenden Felder), prefer ("ours"/"theirs"), create (fehlende
-    Tracks in Mixxx anlegen), import (neue Mixxx-Tracks übernehmen), playlists (bool).
+    Tracks in Mixxx anlegen), import (Tracks, die nur Mixxx kennt: "none" = nicht übernehmen,
+    "base" = nur solche unter base_folder, dem Basis-Pfad, "all" = alle), playlists (bool).
     our_playlists: [(Pfad-Tupel, [Track-ids], schreibgeschützt?)] ohne „Mixxx-Import“;
     existing_import: Inhalt des Ordners „Mixxx-Import“ (Knoten wie storage) oder None."""
     result = Plan()
@@ -209,14 +217,20 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
             if action:
                 result.actions.append(FieldAction(track, mt, name, action, conflict,
                                                   ours[name], theirs[name]))
-    if opts.get("import"):
-        for mt in mdata.tracks.values():
-            if mt.id in matched_mixxx or mt.deleted:
-                continue
-            if os.path.isfile(mt.location):
-                result.from_mixxx.append(mt)
-            else:
-                result.missing_files += 1
+    mode = opts.get("import", "none")
+    folder = opts.get("base_folder") or ""
+    for mt in mdata.tracks.values():
+        if mt.id in matched_mixxx or mt.deleted:
+            continue
+        result.only_mixxx += 1
+        if mode == "base" and not (folder and _inside(mt.location, folder)):
+            continue                                      # z. B. von einem USB-Stick
+        if mode not in ("base", "all"):
+            continue
+        if os.path.isfile(mt.location):
+            result.from_mixxx.append(mt)
+        else:
+            result.missing_files += 1
     if opts.get("playlists"):
         _plan_playlists(result, library, our_playlists, mdata, base, opts)
         ours_of = {mt.id: t.id for t, mt in result.pairs}

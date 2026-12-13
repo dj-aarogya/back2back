@@ -8,6 +8,9 @@ from merge3 import PULL
 
 DETAIL_LIMIT = 40
 PREFER = [("ours", "Back2Back"), ("theirs", "Mixxx")]
+IMPORT_MODES = [("none", "nicht in die Mediathek übernehmen"),
+                ("base", "nur aus dem Basis-Pfad übernehmen"),
+                ("all", "alle in die Mediathek übernehmen")]
 
 
 def _label(text="", **props):
@@ -83,8 +86,14 @@ class MixxxWindow(Gtk.Window):
         box.append(row)
 
         self._create = self._option(box, "Fehlende Tracks in Mixxx anlegen", saved.get("create", True))
-        self._import = self._option(box, "Tracks, die nur Mixxx kennt, in die Mediathek übernehmen "
-                                    "(Dateien bleiben, wo sie sind)", saved.get("import", True))
+        row = Gtk.Box(spacing=8)
+        row.append(_label("Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks)"))
+        self._import = Gtk.DropDown.new_from_strings([label for _k, label in IMPORT_MODES])
+        mode = saved.get("import_mode", "none")
+        self._import.set_selected(next((i for i, (k, _l) in enumerate(IMPORT_MODES) if k == mode), 0))
+        self._import.connect("notify::selected", lambda *_a: self._refresh())
+        row.append(self._import)
+        box.append(row)
         self._playlists = self._option(
             box, "Playlists abgleichen (in Mixxx als „Ordner / Playlist“; übrige Mixxx-Playlists und "
             f"Crates kommen schreibgeschützt in „{ms.IMPORT_FOLDER}“)", saved.get("playlists", True))
@@ -118,7 +127,9 @@ class MixxxWindow(Gtk.Window):
     def options(self):
         return {"fields": {n for n, c in self._fields.items() if c.get_active()},
                 "prefer": PREFER[self._prefer.get_selected()][0],
-                "create": self._create.get_active(), "import": self._import.get_active(),
+                "create": self._create.get_active(),
+                "import": IMPORT_MODES[self._import.get_selected()][0],
+                "base_folder": self._settings.get("library_folder", "") or "",
                 "playlists": self._playlists.get_active()}
 
     def _refresh(self):
@@ -144,6 +155,12 @@ class MixxxWindow(Gtk.Window):
             lines.append(f"Neu in Mixxx: {len(plan.to_mixxx)} Track(s)")
         if plan.from_mixxx:
             lines.append(f"Neu in der Mediathek: {len(plan.from_mixxx)} Track(s) aus Mixxx")
+        skipped = plan.only_mixxx - len(plan.from_mixxx) - plan.missing_files
+        if skipped:
+            lines.append(f"{skipped} Track(s), die nur Mixxx kennt, bleiben außerhalb der Mediathek "
+                         f"(auch in „{ms.IMPORT_FOLDER}“ fehlen sie).")
+        if opts["import"] == "base" and not opts["base_folder"]:
+            lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Allgemein) – es wird nichts übernommen.")
         if plan.missing_files:
             lines.append(f"{plan.missing_files} Mixxx-Track(s) ohne Datei bleiben außen vor.")
         if opts["playlists"]:
@@ -189,6 +206,7 @@ class MixxxWindow(Gtk.Window):
             self._refresh()
             return
         opts = self.options()
-        self._settings["sync_mixxx"] = dict(opts, fields=sorted(opts["fields"]))
+        saved = {k: v for k, v in opts.items() if k not in ("import", "base_folder")}
+        self._settings["sync_mixxx"] = dict(saved, fields=sorted(opts["fields"]), import_mode=opts["import"])
         self.close()
         self._on_apply(self._plan, opts)
