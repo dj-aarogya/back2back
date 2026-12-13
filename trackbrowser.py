@@ -899,6 +899,10 @@ class TrackBrowser(Gtk.Paned):
         if tracks:
             self.emit("analyze-requested", tracks)
 
+    def set_organize_enabled(self, enabled):
+        """„Dateien im Basis-Pfad ordnen“ gibt es nur, wenn ein Basis-Pfad gesetzt ist."""
+        self._organize_action.set_enabled(enabled)
+
     def _request_organize(self, tracks):
         if tracks:
             self.emit("organize-requested", tracks)
@@ -965,6 +969,7 @@ class TrackBrowser(Gtk.Paned):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        self._organize_action = group.lookup_action("organize")
         # mit Parameter: tracks.rating(3), tracks.color('red')
         rating = Gio.SimpleAction.new("rating", GLib.VariantType.new("i"))
         rating.connect("activate", lambda a, p: self._set_rating(self._selected_tracks(),
@@ -1005,7 +1010,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Farbe", colors)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
-        edit.append("Datei neu einsortieren", "tracks.organize")
+        edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
         menu.append_section(None, edit)
         remove = Gio.Menu()
         if in_playlist:

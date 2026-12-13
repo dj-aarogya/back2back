@@ -240,14 +240,22 @@ def on_activate(app):
             if announce:
                 show_info("Kein Basis-Pfad gesetzt", "Lege ihn in den Einstellungen fest.")
             return
-        moved, outside, problems = importer.organize_tracks(tracks, folder)
+        moved, copied, outside, problems = importer.organize_tracks(
+            tracks, folder, copy_outside=announce)
         if problems or announce:
             notes = []
+            if copied:
+                notes.append(f"{copied} Datei(en) von außerhalb in den Basis-Pfad kopiert "
+                             "(die Originale bleiben liegen).")
             if outside:
-                notes.append(f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
+                notes.append(f"{outside} Datei(en) fehlen und wurden übersprungen."
+                             if announce else
+                             f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
                              "und wurden nicht angefasst.")
             notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
-            show_info(f"{moved} Datei(en) neu einsortiert", "\n".join(notes))
+            title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
+                     else f"{moved} Datei(en) neu einsortiert")
+            show_info(title, "\n".join(notes))
 
     def edit_tracks(tracks):
         def apply(changes):
@@ -645,6 +653,7 @@ def on_activate(app):
                           settings.get("deck_analyze_key")):
                 apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
                 deck.notify()
+            browser.set_organize_enabled(bool(settings.get("library_folder")))
             schedule_save()
 
         PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder).present()
@@ -722,6 +731,7 @@ def on_activate(app):
         library_changed()
 
     browser.connect("organize-requested", on_organize_requested)
+    browser.set_organize_enabled(bool(settings.get("library_folder")))
 
     def on_artists_requested(_w, tracks):
         """Künstlerliste aus Artist, Album-Interpret und Titel ableiten (erweiterte Stufe)."""

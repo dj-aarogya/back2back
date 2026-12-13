@@ -108,9 +108,9 @@ class PreferencesWindow(Gtk.Window):
                   "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt, "
                   "wenn keine Track-Nr. gesetzt ist; bei gesetzter Disc-Nr. heißt es „Disc-Track - “ "
                   "(z. B. 2-05 - Titel). Die Originale bleiben unverändert; eine "
-                  "cover.png neben der Quelle wird mitkopiert. Neu einsortiert werden nur Dateien "
-                  "unter dem Basis-Pfad; der Eintrag „Datei neu einsortieren“ im Rechtsklick-Menü "
-                  "der Tracks stößt das auch von Hand an. Löschst du einen Track aus der Mediathek, "
+                  "cover.png neben der Quelle wird mitkopiert. Automatisch neu einsortiert werden nur "
+                  "Dateien unter dem Basis-Pfad; „Dateien im Basis-Pfad ordnen“ im Rechtsklick-Menü "
+                  "der Tracks sortiert von Hand ein und kopiert Dateien von außerhalb hinein. Löschst du einen Track aus der Mediathek, "
                   "wird seine beim Import kopierte Datei in den Papierkorb gelegt; nur eingebundene "
                   "Dateien bleiben unberührt.",
             xalign=0, wrap=True)

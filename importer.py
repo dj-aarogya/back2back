@@ -461,14 +461,32 @@ def organize_track(track, base):
     return candidate
 
 
-def organize_tracks(tracks, base):
+def organize_tracks(tracks, base, copy_outside=False):
     """Sortiert die Dateien der Tracks (soweit sie unter `base` liegen) neu ein und setzt
-    track.path. Gibt (Anzahl verschoben, Anzahl außerhalb von base oder fehlend,
+    track.path. Mit `copy_outside` werden Dateien außerhalb von `base` dorthin kopiert (wie beim
+    Import: das Original bleibt, `origin` merkt sich den alten Ort).
+
+    Gibt (Anzahl verschoben, Anzahl kopiert, Anzahl außerhalb von base oder fehlend,
     Liste von Fehlermeldungen) zurück."""
-    moved, outside, problems = 0, 0, []
+    moved, copied, outside, problems = 0, 0, 0, []
     for track in tracks:
-        if not track.path or not _inside(track.path, base) or not os.path.isfile(track.path):
+        if not track.path or not os.path.isfile(track.path):
             outside += 1
+            continue
+        if not _inside(track.path, base):
+            if not copy_outside:
+                outside += 1
+                continue
+            try:
+                dest = copy_into_library(track.path, track, base)
+            except OSError as err:
+                problems.append(f"{os.path.basename(track.path)}: {err}")
+                continue
+            if dest != track.path:
+                if not track.origin:
+                    track.origin = track.path
+                track.path = dest
+                copied += 1
             continue
         try:
             new_path = organize_track(track, base)
@@ -478,7 +496,7 @@ def organize_tracks(tracks, base):
         if new_path != track.path:
             track.path = new_path
             moved += 1
-    return moved, outside, problems
+    return moved, copied, outside, problems
 
 
 # ---------- Import ----------
