@@ -369,6 +369,28 @@ class FieldForm(Gtk.Grid):
         dialog.open(self._window, None, done)
 
 
+def _available_height(parent, reserve):
+    """Höhe, die ein Dialog-Inhalt auf dem Bildschirm des Hauptfensters haben darf
+    (Bildschirmhöhe minus `reserve` für Titelleiste, Reiter, Schaltflächen und Leisten)."""
+    display = Gdk.Display.get_default()
+    monitor = None
+    surface = parent.get_surface() if parent is not None else None
+    if display is not None and surface is not None:
+        monitor = display.get_monitor_at_surface(surface)
+    if monitor is None and display is not None and display.get_monitors().get_n_items():
+        monitor = display.get_monitors().get_item(0)
+    height = monitor.get_geometry().height if monitor is not None else 800
+    return max(240, height - reserve)
+
+
+def _scrolled(child, parent, reserve):
+    """Scrollt `child` senkrecht, sobald es höher wird, als der Bildschirm Platz hat."""
+    return Gtk.ScrolledWindow(child=child, propagate_natural_height=True,
+                              propagate_natural_width=True,
+                              hscrollbar_policy=Gtk.PolicyType.NEVER,
+                              max_content_height=_available_height(parent, reserve))
+
+
 def _wrap_dialog(window, content, on_ok):
     """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster."""
     cancel = Gtk.Button(label="Abbrechen")
@@ -415,10 +437,7 @@ class CopyEditor(Gtk.Window):
         self.set_default_size(640, -1)
         self._on_apply = on_apply
         self._form = FieldForm(COPY_FIELDS, [copy], self)
-        scroll = Gtk.ScrolledWindow(child=self._form, propagate_natural_height=True,
-                                    max_content_height=560,
-                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
-        _wrap_dialog(self, scroll, self._on_ok)
+        _wrap_dialog(self, _scrolled(self._form, parent, 180), self._on_ok)
 
     def _on_ok(self):
         changes, valid = self._form.collect()
@@ -452,13 +471,14 @@ class TrackEditor(Gtk.Window):
 
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
         notebook = Gtk.Notebook()
+        reserve = 220                        # Titelleiste, Reiter, Schaltflächen, Ränder, Leisten
         if multi:
-            notebook.append_page(self._form, Gtk.Label(label="Track"))
+            notebook.append_page(_scrolled(self._form, parent, reserve), Gtk.Label(label="Track"))
         else:
-            page = Gtk.Box(spacing=16)
+            page = Gtk.Box(spacing=16, margin_end=12)       # Platz für die Bildlaufleiste
             page.append(self._form)
             page.append(self._build_cover_box(tracks[0]))
-            notebook.append_page(page, Gtk.Label(label="Track"))
+            notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
 
         if multi:
             primaries = [t.primary_copy() or Copy() for t in tracks]
@@ -467,8 +487,7 @@ class TrackEditor(Gtk.Window):
             page.append(Gtk.Label(
                 label="Änderungen gelten für das erste Exemplar jedes Tracks.",
                 xalign=0, wrap=True))
-            page.append(Gtk.ScrolledWindow(child=self._copy_form, propagate_natural_height=True,
-                                           max_content_height=480))
+            page.append(_scrolled(self._copy_form, parent, reserve + 40))
             notebook.append_page(page, Gtk.Label(label="Erstes Exemplar"))
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
