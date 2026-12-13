@@ -360,7 +360,8 @@ def on_activate(app):
         for change in changes:
             counts[change.kind] = counts.get(change.kind, 0) + 1
         show_info("Abgleich angewendet",
-                  ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())) + made +
+                  (", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+                   or "Keine Track-Änderungen.") + made +
                   f"\nSicherung vorher: {backup}")
 
     def start_sync(kind):

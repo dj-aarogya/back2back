@@ -244,11 +244,15 @@ class SyncWindow(Gtk.Window):
                 extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
                              f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
             lines.extend(extra)
+        # Mit Playlist-Option darf immer abgeglichen werden, auch wenn sich nichts ändert:
+        # das schadet nicht und benennt z. B. einen alten, datierten Import-Ordner um.
+        can_apply = bool(self._changes) or self._playlist_diff is not None
+        if not can_apply:
+            lines.append("Nichts zu übernehmen: keine Track-Änderungen, und Playlists sind nicht "
+                         "ausgewählt – deshalb ist „Anwenden“ gesperrt.")
         self._effects.set_text("\n".join(lines))
         self._show_details()
-        diff = self._playlist_diff
-        self._apply_button.set_sensitive(bool(self._changes) or bool(
-            diff and (diff.added or diff.updated or diff.removed or diff.folders_added)))
+        self._apply_button.set_sensitive(can_apply)
 
     def _add_playlist_diff(self, opts, lines):
         """Was das Aktualisieren des Import-Ordners ändert: Zeile in der Übersicht, Details unten."""
