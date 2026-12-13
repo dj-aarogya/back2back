@@ -15,6 +15,7 @@ import externalsync as ex
 import importer
 from models import Copy, Cue, color_label, format_rating
 
+SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "itunes": "Die iTunes-Mediathek"}
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
 DETAIL_LIMIT = 150
 
@@ -244,12 +245,12 @@ class SyncWindow(Gtk.Window):
                 extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
                              f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
             lines.extend(extra)
-        # Mit Playlist-Option darf immer abgeglichen werden, auch wenn sich nichts ändert:
-        # das schadet nicht und benennt z. B. einen alten, datierten Import-Ordner um.
-        can_apply = bool(self._changes) or self._playlist_diff is not None
+        diff = self._playlist_diff
+        can_apply = bool(self._changes) or bool(
+            diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
         if not can_apply:
-            lines.append("Nichts zu übernehmen: keine Track-Änderungen, und Playlists sind nicht "
-                         "ausgewählt – deshalb ist „Anwenden“ gesperrt.")
+            lines.append("Nichts zu übernehmen: weder Tracks noch Playlists würden sich ändern – "
+                         "deshalb ist „Anwenden“ gesperrt.")
         self._effects.set_text("\n".join(lines))
         self._show_details()
         self._apply_button.set_sensitive(can_apply)
@@ -257,7 +258,14 @@ class SyncWindow(Gtk.Window):
     def _add_playlist_diff(self, opts, lines):
         """Was das Aktualisieren des Import-Ordners ändert: Zeile in der Übersicht, Details unten."""
         self._playlist_diff = None
+        self._no_source_playlists = False
         if not opts["playlists"]:
+            return
+        if not self._source_has_playlists():
+            # Ohne Playlists in der Quelle bleibt der Import-Ordner, wie er ist (sonst würde er geleert).
+            self._no_source_playlists = True
+            lines.append(f"Playlists: {SOURCE_FILES[self.kind]} enthält keine Playlists – "
+                         f"der Ordner „{ex.IMPORT_FOLDERS[self.kind]}“ bleibt unverändert.")
             return
         diff = ex.diff_playlists(self._existing, self._nodes)
         self._playlist_diff = diff
@@ -271,6 +279,14 @@ class SyncWindow(Gtk.Window):
                 [f"Playlists in „{folder}“ (+ neu, ~ andere Tracks, − entfernt):"] + \
                 ["  " + line for line in shown] + ([f"  … und {more} weitere"] if more else [])
 
+    def _source_has_playlists(self):
+        """Enthält die Datei überhaupt Playlists (unabhängig von zugeordneten Tracks)?"""
+        if self.kind == "itunes":
+            return any(not p.special and not p.folder for p in self.itunes.playlists)
+        def any_list(nodes):
+            return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
+        return self.rekordbox is not None and any_list(self.rekordbox.playlists)
+
     # ---------- Anwenden ----------
     def _shift_for(self, track):
         """Sekunden, um die Raster und Cues dieses Tracks verschoben werden (nur MP3)."""
@@ -281,7 +297,10 @@ class SyncWindow(Gtk.Window):
     def _apply(self, _button):
         if self.kind == "rekordbox":
             self._settings["rekordbox_mp3_ms"] = self._shift.get_value()
-        self._on_apply(self._changes, self._nodes, self.options())
+        opts = self.options()
+        if getattr(self, "_no_source_playlists", False):
+            opts["playlists"] = False                   # Import-Ordner nicht leeren
+        self._on_apply(self._changes, self._nodes, opts)
         self.close()
 
 
