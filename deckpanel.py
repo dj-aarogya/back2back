@@ -13,10 +13,14 @@ from gi.repository import Gtk, GLib
 
 import analysis
 import beatgrid
+import keys
 from deck import LOOP_SIZES
 from deckcontrols import size_label
 from models import HOT_CUE_COUNT, MEMORY_CUE_COUNT
 from waveform import WaveformView, cue_color, cue_letter
+
+
+KEY_SURE = 0.03     # Sicherheit der Tonart-Analyse, ab der sie nicht als „unsicher“ gilt
 
 
 def fmt_time(seconds):
@@ -111,6 +115,10 @@ class DeckPanel(Gtk.Box):
             self._button("Analysieren", lambda: self._analyze(dynamic=False)),
             self._button("Dynamisch analysieren", lambda: self._analyze(dynamic=True)),
             self._button("Raster löschen", lambda: self.deck.clear_grid())))
+        self._key_label = Gtk.Label(xalign=0)
+        grid_box.append(self._row(
+            Gtk.Label(label="Tonart"), self._key_label,
+            self._button("Tonart analysieren", self._analyze_key)))
         grid_box.append(self._row(
             Gtk.Label(label="Raster verschieben"),
             self._button("−10 ms", lambda: self.deck.nudge(-0.010)),
@@ -119,7 +127,7 @@ class DeckPanel(Gtk.Box):
             self._button("+10 ms", lambda: self.deck.nudge(0.010)),
             self._button("Beat hier", lambda: self.deck.beat_here(self._bpm_spin.get_value())),
             self._button("Takt 1 hier", lambda: self.deck.downbeat_here())))
-        self.append(Gtk.Frame(label="Beatgrid", child=grid_box))
+        self.append(Gtk.Frame(label="Beatgrid und Tonart", child=grid_box))
 
         # ----- Loops -----
         self._loop_size = Gtk.DropDown.new_from_strings([size_label(s) for s in LOOP_SIZES])
@@ -239,7 +247,8 @@ class DeckPanel(Gtk.Box):
         self._detail.set_data(waveform, duration)
 
     def _run_job(self, then):
-        """Dekodiert und analysiert die Datei im Hintergrund; `then`: "constant", "dynamic" oder None."""
+        """Dekodiert und analysiert die Datei im Hintergrund; `then`: "constant", "dynamic", "key"
+        oder None."""
         if self._busy or self._loaded_track is None:
             return
         self._busy = True
@@ -271,7 +280,9 @@ class DeckPanel(Gtk.Box):
             return
         self._result = result
         self._show_waveform(result["waveform"], result["duration"])
-        if then:
+        if then == "key":
+            self._status.set_label(self._apply_key(replace=True))
+        elif then:
             self._apply_result(dynamic=(then == "dynamic"))
         else:
             self._status.set_label("Wellenform fertig. „Analysieren“ ermittelt Tempo und Raster."
@@ -299,7 +310,38 @@ class DeckPanel(Gtk.Box):
             self._status.set_label(
                 f"Analyse: {result['bpm']:.2f} BPM (Güte {result['quality']:.1f}). Bitte prüfen; "
                 "bei halbem oder doppeltem Tempo helfen ½ und 2×, den Takt legt „Takt 1 hier“ fest.")
+        if self.deck.analyze_key and not track.musical_key:        # mit dem Raster gekoppelt
+            self._status.set_label(self._status.get_label() + " " + self._apply_key(replace=False))
         self.deck.set_grid(grid)
+
+    def _analyze_key(self):
+        if self._busy or self._loaded_track is None:
+            return
+        if self._result is None:
+            self._run_job("key")
+        else:
+            self._status.set_label(self._apply_key(replace=True))
+
+    def _apply_key(self, replace):
+        """Übernimmt die erkannte Tonart (nur in einen leeren Eintrag, außer replace) und gibt eine
+        Meldung zurück. Gespeichert wird im eingestellten Tonart-Format (sonst als „Am“)."""
+        track = self._loaded_track
+        pitch, minor, confidence = self._result.get("key", (None, None, 0.0))
+        if pitch is None:
+            return "Keine Tonart erkennbar."
+        fmt = keys.current_format()
+        found = keys.name(pitch, minor, fmt if fmt != "original" else "musical")
+        sure = "" if confidence >= KEY_SURE else " (unsicher)"
+        before = track.musical_key
+        if before and not replace:
+            return ""
+        if keys.parse(before) == (pitch, minor):
+            return f"Tonart: {found}{sure} – wie bisher."
+        track.musical_key = found
+        self.deck.touch()                               # speichern
+        self._rebuild()
+        was = f" (vorher {keys.convert(before)})" if before else ""
+        return f"Tonart: {found}{sure}{was}."
 
     # ---------- Anzeige auffrischen ----------
     def _rebuild(self):
@@ -321,6 +363,9 @@ class DeckPanel(Gtk.Box):
             self._grid_mode.set_label(f"dynamisch ({len(grid['beats'])} Beats)")
         else:
             self._grid_mode.set_label(f"konstant, erster Beat bei {fmt_time(grid['offset'])}")
+
+        key = track.musical_key if track else ""
+        self._key_label.set_label(keys.convert(key) if key else "–")
 
         self._undo_button.set_sensitive(self.deck.can_undo)
         self._redo_button.set_sensitive(self.deck.can_redo)

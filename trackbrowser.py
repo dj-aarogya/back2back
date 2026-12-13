@@ -6,6 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
+import keys
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
@@ -79,7 +80,7 @@ def values_of(track, attr):
 
 # Track-Tabelle: (Attribut, Titel, feste Breite oder None, Formatierer, Sortierart)
 # Sortierart: "text", "num" (Zahl), "natural" (Text mit Zahlen, z. B. "A2"), "bool" oder
-# "color" (Reihenfolge der Farben wie in rekordbox, ohne Farbe zuerst).
+# "color" (Reihenfolge der Farben wie in rekordbox, ohne Farbe zuerst) oder "key" (Quintenzirkel).
 # "#" ist die Position in der angezeigten Liste (bei Playlists die Playlist-Reihenfolge),
 # "Track" die Track-Nr. auf dem Album. Label, Kat.-Nr. (Katalognummer), Gekauft, Erschienen
 # und Formate stammen vom (ersten) Exemplar des Tracks.
@@ -104,7 +105,7 @@ TRACK_COLUMNS = [
     ("date_released",  "Erschienen",      95,   str,           "text"),
     ("date_added",     "Hinzugefügt",     95,   str,           "text"),
     ("bpm",            "BPM",             60,   format_bpm,    "num"),
-    ("musical_key",    "Tonart",          65,   str,           "text"),
+    ("musical_key",    "Tonart",          65,   keys.convert,  "key"),
     ("duration",       "Dauer",           70,   _fmt_duration, "num"),
 ]
 
@@ -118,7 +119,8 @@ ALWAYS_VISIBLE = {"title", "position"}
 def search_text(track):
     """Alles, worin die Suche sucht (klein geschrieben): Track-Felder und Angaben der Exemplare."""
     parts = [track.title, track.artist, track.artists, track.album_artist, track.album,
-             track.genre, track.label, track.catalog_number, track.musical_key, track.formats]
+             track.genre, track.label, track.catalog_number, track.musical_key,
+             keys.convert(track.musical_key), track.formats]
     for copy in track.copies:
         parts += [copy.label, copy.catalog_number, copy.merchant, copy.note, copy.location]
     return " ".join(p for p in parts if p).casefold()
@@ -275,9 +277,9 @@ class TrackBrowser(Gtk.Paned):
         self._reset_sort()
         self.view.connect("activate", self._on_activate)
 
-        keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", self._on_key)
-        self.view.add_controller(keys)
+        key_controller = Gtk.EventControllerKey()
+        key_controller.connect("key-pressed", self._on_key)
+        self.view.add_controller(key_controller)
 
         self._setup_context_menu()
 
@@ -666,8 +668,8 @@ class TrackBrowser(Gtk.Paned):
             sorter = Gtk.NumericSorter.new(expr)
         elif kind == "text":
             sorter = Gtk.StringSorter.new(expr)
-        else:                           # "natural", "bool" und "color": eigener Vergleich
-            key = {"natural": natural_key, "bool": bool,
+        else:                           # "natural", "bool", "color", "key": eigener Vergleich
+            key = {"natural": natural_key, "bool": bool, "key": keys.sort_key,
                    "color": lambda c: COLOR_ORDER.get(c, len(COLOR_ORDER))}[kind]
             sorter = Gtk.CustomSorter.new(
                 lambda a, b, _data, attr=attr, key=key:
@@ -1025,6 +1027,13 @@ class TrackBrowser(Gtk.Paned):
             track = self.track_store.get_item(i)
             if track.color:
                 track.notify("color")           # gebundene Zellen zeichnen sich neu (Tooltip)
+
+    def refresh_keys(self):
+        """Nach Änderung der Tonart-Darstellung: Zellen der Tonart-Spalte neu zeichnen."""
+        for i in range(self.track_store.get_n_items()):
+            track = self.track_store.get_item(i)
+            if track.musical_key:
+                track.notify("musical-key")
 
     def _color_entry(self, popover, key, value):
         """Menüeintrag „● Farbname“ mit farbigem Punkt (GTK-4-Menüs zeigen weder Symbole noch

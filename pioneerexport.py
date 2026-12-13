@@ -11,6 +11,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Optional
 
+import keys
 import pioneerdata
 import pioneeranlz as anlz
 import pioneerpdb as pdb
@@ -477,7 +478,7 @@ def export_tracks_from_library(tracks):
             id=n, src=track.path, title=track.title, artist=track.artist, album=track.album,
             album_artist=track.album_artist, genre=genres[0] if genres else "",
             label=copy.label if copy else "", comment=copy.catalog_number if copy else "",
-            key=track.musical_key, number=_digits(track.number), disc=_digits(track.disc),
+            key=keys.convert(track.musical_key), number=_digits(track.number), disc=_digits(track.disc),
             year=_year(copy.date_released if copy else ""), bpm=track.bpm, duration=float(track.duration or 0),
             date_added=track.date_added, grid=track.grid, cues=list(track.cues),
             rating=track.rating, color=COLOR_IDS.get(track.color, 0),

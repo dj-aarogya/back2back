@@ -30,6 +30,7 @@ class Deck:
         und clear_loop()."""
         self.player = player
         self.snap = True                     # Cues und Loops auf den Beat einrasten
+        self.analyze_key = True              # „Analysieren“ bestimmt auch die Tonart (wenn leer)
         self.loop_beats = 4                  # Länge der nächsten Auto-Loop
         self._structure_listeners = []       # Oberfläche muss neu aufgebaut werden
         self._data_listeners = []            # Daten haben sich geändert (speichern)
