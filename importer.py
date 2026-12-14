@@ -36,7 +36,7 @@ import shutil
 from collections import namedtuple
 
 import artistnames
-from models import RATING_MAX, Copy, Track, normalize_genres, normalize_rating
+from models import RATING_MAX, Copy, Track, normalize_genres, normalize_isrc, normalize_rating
 from autolists import normalize_date
 
 # Schreibweisen in den Tags -> interner Schlüssel des Formats
@@ -56,12 +56,12 @@ FRONT_COVER = 3                      # Bildtyp "Cover (vorne)" in ID3 und FLAC
 _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
                "tracknumber": "TRCK", "composer": "TCOM", "composersort": "TSOC",
                "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
-               "discnumber": "TPOS"}
+               "discnumber": "TPOS", "isrc": "TSRC"}
 
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers")
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
-COPY_KEYS = ("label", "catalog_number", "date_released")
+COPY_KEYS = ("label", "catalog_number")
 
 COMPILATIONS_FOLDER = "Compilations"
 TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahlen); 0 = aus
@@ -126,6 +126,12 @@ def _register_id3_keys():
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
     EasyID3.RegisterKey("popm_rating", _popm_rating)
+    try:                                               # m4a: ISRC als iTunes-Freiform-Atom
+        from mutagen.easymp4 import EasyMP4Tags
+        if "isrc" not in EasyMP4Tags.Get:
+            EasyMP4Tags.RegisterFreeformKey("isrc", "ISRC")
+    except ImportError:
+        pass
     _id3_keys_registered = True
 
 
@@ -239,9 +245,15 @@ def read_tags(path):
     if lines and lines[0].strip():
         props["catalog_number"] = lines[0].strip()
 
+    for text in values("isrc"):                    # erste gültige ISRC
+        isrc = normalize_isrc(text)
+        if isrc:
+            props["isrc"] = isrc
+            break
+
     released = normalize_date(first("date")[:10])  # "1969", "1969-09" oder "1969-09-26"
     if released:
-        props["date_released"] = released
+        props["year"] = released[:4]              # Erscheinungsjahr des Tracks (Original)
 
     formats = []
     composer_format = format_from_tag(first("composer"))
@@ -461,14 +473,32 @@ def organize_track(track, base):
     return candidate
 
 
-def organize_tracks(tracks, base):
+def organize_tracks(tracks, base, copy_outside=False):
     """Sortiert die Dateien der Tracks (soweit sie unter `base` liegen) neu ein und setzt
-    track.path. Gibt (Anzahl verschoben, Anzahl außerhalb von base oder fehlend,
+    track.path. Mit `copy_outside` werden Dateien außerhalb von `base` dorthin kopiert (wie beim
+    Import: das Original bleibt, `origin` merkt sich den alten Ort).
+
+    Gibt (Anzahl verschoben, Anzahl kopiert, Anzahl außerhalb von base oder fehlend,
     Liste von Fehlermeldungen) zurück."""
-    moved, outside, problems = 0, 0, []
+    moved, copied, outside, problems = 0, 0, 0, []
     for track in tracks:
-        if not track.path or not _inside(track.path, base) or not os.path.isfile(track.path):
+        if not track.path or not os.path.isfile(track.path):
             outside += 1
+            continue
+        if not _inside(track.path, base):
+            if not copy_outside:
+                outside += 1
+                continue
+            try:
+                dest = copy_into_library(track.path, track, base)
+            except OSError as err:
+                problems.append(f"{os.path.basename(track.path)}: {err}")
+                continue
+            if dest != track.path:
+                if not track.origin:
+                    track.origin = track.path
+                track.path = dest
+                copied += 1
             continue
         try:
             new_path = organize_track(track, base)
@@ -478,7 +508,7 @@ def organize_tracks(tracks, base):
         if new_path != track.path:
             track.path = new_path
             moved += 1
-    return moved, outside, problems
+    return moved, copied, outside, problems
 
 
 # ---------- Import ----------
@@ -560,9 +590,8 @@ def import_paths(paths, library, default_format="file", library_folder="",
 def managed_paths(tracks, library, base):
     """Dateien, die mit `tracks` aus der Mediathek verschwinden dürfen.
 
-    Das sind nur Dateien, die beim Import unter `base` kopiert wurden (der Track kennt seinen
-    Ursprungspfad in `origin`), dort noch liegen und von keinem anderen Track in `library`
-    benutzt werden. Dateien, die an ihrem Ort referenziert werden, gehören nie dazu."""
+    Das sind nur Dateien unter dem Basis-Pfad `base`, die von keinem anderen Track in `library`
+    benutzt werden. Dateien außerhalb des Basis-Pfads gehören nie dazu."""
     if not base:
         return []
     leaving = {id(t) for t in tracks}
@@ -570,7 +599,7 @@ def managed_paths(tracks, library, base):
     paths = []
     for track in tracks:
         path = track.path
-        if (track.origin and path and _inside(path, base) and os.path.isfile(path)
+        if (path and _inside(path, base) and os.path.isfile(path)
                 and path not in in_use and path not in paths):
             paths.append(path)
     return paths

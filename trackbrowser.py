@@ -9,10 +9,10 @@ from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 import keys
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
-from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
+from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
                     Track, color_label, format_bpm, format_rating)
-from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, collect_ids
+from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, collect_ids, is_import_item
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
 # Kaskade: jede Spalte zeigt nur Werte, die zu den Auswahlen links davon passen.
@@ -104,11 +104,16 @@ TRACK_COLUMNS = [
     ("date_purchased", "Gekauft",         95,   str,           "text"),
     ("date_released",  "Erschienen",      95,   str,           "text"),
     ("date_added",     "Hinzugefügt",     95,   str,           "text"),
+    ("isrc",           "ISRC",            115,  str,           "text"),
     ("bpm",            "BPM",             60,   format_bpm,    "num"),
     ("musical_key",    "Tonart",          65,   keys.convert,  "key"),
     ("duration",       "Dauer",           70,   _fmt_duration, "num"),
 ]
 
+
+# Spalten, die erst eingeblendet werden, wenn man sie im Spaltenmenü wählt (auch bei gespeicherten
+# Tabellen-Einstellungen, die sie noch nicht kennen)
+HIDDEN_BY_DEFAULT = ("isrc",)
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
 COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "♥ Favorit", "number": "Track-Nr.",
@@ -403,15 +408,15 @@ class TrackBrowser(Gtk.Paned):
     def _source_tracks(self, key):
         """Tracks einer festen Source (Mediathek, Format oder Abgegeben)."""
         lib = self.library
-        if key == LIBRARY:
-            return list(lib.values())
+        if key == LIBRARY:                       # ohne Tracks, die nur auf der Wunschliste stehen
+            return [t for t in lib.values() if not t.is_wanted()]
         if key == GONE:                          # Tracks mit verkauften/verschenkten/verlorenen Exemplaren
             return [t for t in lib.values() if t.has_gone_copy()]
         return [t for t in lib.values() if t.has_owned_copy(key)]
 
     def _tracks_for(self, item):
         lib = self.library
-        if item.kind == "source" and item.key != PLAYLISTS:
+        if item.kind == "source" and item.key not in (PLAYLISTS, SYNC):
             return self._source_tracks(item.key)
         # Playlist, Ordner, Datumsgruppe oder Source "Playlists": über Referenzen
         return [lib[i] for i in collect_ids(item) if i in lib]
@@ -439,6 +444,8 @@ class TrackBrowser(Gtk.Paned):
         show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
                                                for attr in self._column_checks])
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
+        for attr in HIDDEN_BY_DEFAULT:
+            self.set_column_visible(attr, False)
         buttons = Gtk.Box(spacing=8, margin_top=8, homogeneous=True)
         buttons.append(show_all)
         buttons.append(done)
@@ -600,8 +607,10 @@ class TrackBrowser(Gtk.Paned):
                 self.view.insert_column(index, column)
         hidden = state.get("hidden")
         if isinstance(hidden, list):
+            known = order if isinstance(order, list) else []
             for attr in self._column_checks:
-                self.set_column_visible(attr, attr not in hidden)
+                new = attr in HIDDEN_BY_DEFAULT and attr not in known and attr not in hidden
+                self.set_column_visible(attr, attr not in hidden and not new)
         for attr, width in (state.get("widths") or {}).items():
             if attr in by_attr and isinstance(width, int) and width > 0:
                 by_attr[attr].set_fixed_width(width)
@@ -687,6 +696,9 @@ class TrackBrowser(Gtk.Paned):
     def _on_cover_setup(self, factory, list_item):
         strip = CoverStrip()
         list_item.set_child(strip)
+        if not hasattr(self, "_cover_items"):
+            self._cover_items = []
+        self._cover_items.append(list_item)
         self._attach_row_controllers(strip, list_item)
 
     def _on_cell_setup(self, factory, list_item):
@@ -704,16 +716,17 @@ class TrackBrowser(Gtk.Paned):
         widget.add_controller(drag)
 
         # Drop: Umsortieren innerhalb einer Playlist
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_cell_motion, list_item)
         drop.connect("leave", self._on_cell_leave, list_item)
         drop.connect("drop", self._on_cell_drop, list_item)
         widget.add_controller(drop)
 
-        # Rechtsklick: Kontextmenü
+        # Rechtsklick: Kontextmenü (den Rand der Zelle fängt _on_table_right_click auf)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_cell_right_click, list_item)
         widget.add_controller(click)
+        widget._b2b_list_item = list_item
 
     def _on_cell_bind(self, factory, list_item, attr, fmt):
         track = list_item.get_item()
@@ -775,9 +788,18 @@ class TrackBrowser(Gtk.Paned):
         self._drag_ids = set()
         self._indicator.clear()
 
+    def _drop_playlist(self):
+        """Die angezeigte Playlist, wenn sie sich hier ändern lässt (Tracks ablegen, umsortieren,
+        entfernen) – nicht die aus einem Abgleich, die der nächste Abgleich überschreiben würde;
+        sonst None."""
+        ctx = self.context
+        if ctx is None or ctx.kind != "playlist" or is_import_item(ctx):
+            return None
+        return ctx
+
     def _on_cell_motion(self, target, x, y, list_item):
         """Einfügelinie vor/hinter der Zeile, wenn hier umsortiert werden kann."""
-        ctx = self.context
+        ctx = self._drop_playlist()
         row_track = list_item.get_item()
         dragged = self._drag_ids or self.results.drag_ids      # eigene Tracks oder Suchtreffer
         if (ctx is None or ctx.kind != "playlist" or row_track is None or self._is_sorted()
@@ -807,7 +829,7 @@ class TrackBrowser(Gtk.Paned):
     def _on_cell_drop(self, target, value, x, y, list_item):
         """Tracks innerhalb einer Playlist umsortieren (nur ohne aktive Spaltensortierung)."""
         self._indicator.clear()
-        ctx = self.context
+        ctx = self._drop_playlist()
         if (ctx is None or ctx.kind != "playlist" or not isinstance(value, str)
                 or not value.startswith(TRACK_DND_PREFIX) or self._is_sorted()):
             return False
@@ -847,19 +869,19 @@ class TrackBrowser(Gtk.Paned):
     def _setup_foreign_drop(self):
         """Suchtreffer lassen sich auch auf freie Fläche der Tabelle (oder bei Sortierung nach
         einer Spalte auf beliebige Stelle) ziehen: sie werden ans Ende der Playlist gehängt."""
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_view_motion)
         drop.connect("drop", self._on_view_drop)
         self.view.add_controller(drop)
 
     def _on_view_motion(self, target, x, y):
-        ctx = self.context
+        ctx = self._drop_playlist()
         if ctx is not None and ctx.kind == "playlist" and self.results.drag_ids:
             return Gdk.DragAction.COPY
         return 0
 
     def _on_view_drop(self, target, value, x, y):
-        ctx = self.context
+        ctx = self._drop_playlist()
         if (ctx is None or ctx.kind != "playlist" or not isinstance(value, str)
                 or not value.startswith(TRACK_DND_PREFIX)):
             return False
@@ -874,8 +896,8 @@ class TrackBrowser(Gtk.Paned):
 
     # ---------- Entfernen / Löschen ----------
     def _remove_from_playlist(self, tracks):
-        ctx = self.context
-        if ctx is None or ctx.kind != "playlist":
+        ctx = self._drop_playlist()                     # nicht aus Abgleich-Playlists
+        if ctx is None:
             return
         ids = {t.id for t in tracks}
         if not ids:
@@ -891,6 +913,10 @@ class TrackBrowser(Gtk.Paned):
     def _request_analyze(self, tracks):
         if tracks:
             self.emit("analyze-requested", tracks)
+
+    def set_organize_enabled(self, enabled):
+        """„Dateien im Basis-Pfad ordnen“ gibt es nur, wenn ein Basis-Pfad gesetzt ist."""
+        self._organize_action.set_enabled(enabled)
 
     def _request_organize(self, tracks):
         if tracks:
@@ -946,6 +972,9 @@ class TrackBrowser(Gtk.Paned):
 
     # ---------- Kontextmenü der Tabelle ----------
     def _setup_context_menu(self):
+        table_click = Gtk.GestureClick(button=3)          # Bubble: Zellen haben Vorrang
+        table_click.connect("pressed", self._on_table_right_click)
+        self.view.add_controller(table_click)
         group = Gio.SimpleActionGroup()
         actions = (
             ("edit", lambda a, p: self._request_edit(self._selected_tracks())),
@@ -963,6 +992,7 @@ class TrackBrowser(Gtk.Paned):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        self._organize_action = group.lookup_action("organize")
         # mit Parameter: tracks.rating(3), tracks.color('red')
         rating = Gio.SimpleAction.new("rating", GLib.VariantType.new("i"))
         rating.connect("activate", lambda a, p: self._set_rating(self._selected_tracks(),
@@ -1003,7 +1033,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Farbe", colors)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
-        edit.append("Datei neu einsortieren", "tracks.organize")
+        edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
         menu.append_section(None, edit)
         output = Gio.Menu()
         output.append("Labels drucken …", "tracks.labels")
@@ -1037,6 +1067,13 @@ class TrackBrowser(Gtk.Paned):
             track = self.track_store.get_item(i)
             if track.color:
                 track.notify("color")           # gebundene Zellen zeichnen sich neu (Tooltip)
+
+    def refresh_covers(self):
+        """Cover der sichtbaren Zeilen neu laden (z. B. wenn cover.png erst nachträglich kam)."""
+        for list_item in getattr(self, "_cover_items", []):
+            track = list_item.get_item()
+            if track is not None:
+                list_item.get_child().show_cover(track.cover_path())
 
     def refresh_keys(self):
         """Nach Änderung der Tonart-Darstellung: Zellen der Tonart-Spalte neu zeichnen."""
@@ -1083,7 +1120,22 @@ class TrackBrowser(Gtk.Paned):
             self.show_item(self.context, keep_selection=True)
         self.emit("tracks-edited", changed)
 
-    def _on_cell_right_click(self, gesture, n_press, x, y, list_item):
+    def _on_table_right_click(self, gesture, n_press, x, y):
+        """Rechtsklick in der Tabelle außerhalb einer Beschriftung (Rand einer Zelle, Fläche unter
+        den Zeilen): Zeile über den Zellen-Widget finden, sonst das Menü für die Auswahl."""
+        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not self.view:
+            child = widget.get_first_child()
+            list_item = getattr(child, "_b2b_list_item", None) if child is not None else None
+            if list_item is not None:
+                self._on_cell_right_click(gesture, n_press, x, y, list_item, origin=self.view)
+                return
+            widget = widget.get_parent()
+        if self.selection.get_selection().get_size():
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self._popup_menu(x, y)
+
+    def _on_cell_right_click(self, gesture, n_press, x, y, list_item, origin=None):
         if list_item.get_item() is None:
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
@@ -1091,13 +1143,15 @@ class TrackBrowser(Gtk.Paned):
         if not self.selection.is_selected(pos):
             self.selection.select_item(pos, True)        # Rechtsklick markiert die Zeile
 
-        ok, pt = gesture.get_widget().compute_point(self.view, Graphene.Point().init(x, y))
+        ok, pt = (origin or gesture.get_widget()).compute_point(self.view, Graphene.Point().init(x, y))
         if not ok:
             return
+        self._popup_menu(pt.x, pt.y)
+
+    def _popup_menu(self, x, y):
         rect = Gdk.Rectangle()
-        rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
-        ctx = self.context
-        in_playlist = ctx is not None and ctx.kind == "playlist"
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         popup_at(self._popovers[in_playlist], rect)
 
     def _on_activate(self, view, position):

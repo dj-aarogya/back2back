@@ -12,7 +12,7 @@ import keys
 from autolists import normalize_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
                     STATUS_LABELS, color_choices, format_bpm, format_rating, normalize_genres,
-                    parse_genres)
+                    normalize_isrc, parse_genres)
 
 # Art: text, genres, artists, key, int, float, bool, date, path, choice oder color (dann mit
 # choices = [(Schlüssel, Beschriftung)] oder einer Funktion, die sie liefert; color zeigt vor der
@@ -35,6 +35,8 @@ TRACK_FIELDS = [
     Field("favorite",     "Favorit",         "bool"),
     Field("rating",       "Bewertung",       "choice", False, RATING_CHOICES),
     Field("color",        "Farbe",           "color",  False, color_choices),   # eigene Namen
+    Field("year",         "Erscheinungsjahr", "year"),
+    Field("isrc",         "ISRC",            "isrc"),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -51,13 +53,16 @@ COPY_FIELDS = [
     Field("date_gone",        "Abgangsdatum",      "date"),
     Field("label",            "Label",             "text"),
     Field("catalog_number",   "Katalognummer",     "text"),
-    Field("date_released",    "Erschienen",        "date"),
+    Field("date_released",    "Erschienen (Ausgabe)", "date"),
     Field("location",         "Standort",          "text"),
     Field("note",             "Notiz",             "text"),
 ]
 
 HINTS = {
     "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
+    "year": "Jahr der Originalveröffentlichung (JJJJ)",
+    "isrc": "Kennung der Aufnahme, 12 Zeichen, z. B. DEA123456789 (Bindestriche werden entfernt)",
+    "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
     "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
                "Die Artist-Tabelle ordnet den Track jedem dieser Künstler zu; ist das Feld leer, "
@@ -294,6 +299,13 @@ class FieldForm(Gtk.Grid):
         if kind == "date":
             normalized = normalize_date(text)
             return None if normalized is None else (normalized, normalized)
+        if kind == "isrc":
+            normalized = normalize_isrc(text)
+            return None if normalized is None else (normalized, normalized)
+        if kind == "year":
+            text = text.strip()
+            ok = len(text) == 4 and text.isascii() and text.isdigit()
+            return (text, text) if ok else None
         if kind in ("genres", "artists"):
             normalized = normalize_genres(text)
             return normalized, normalized
@@ -369,14 +381,40 @@ class FieldForm(Gtk.Grid):
         dialog.open(self._window, None, done)
 
 
-def _wrap_dialog(window, content, on_ok):
-    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster."""
+def _available_height(parent, reserve):
+    """Höhe, die ein Dialog-Inhalt auf dem Bildschirm des Hauptfensters haben darf
+    (Bildschirmhöhe minus `reserve` für Titelleiste, Reiter, Schaltflächen und Leisten)."""
+    display = Gdk.Display.get_default()
+    monitor = None
+    surface = parent.get_surface() if parent is not None else None
+    if display is not None and surface is not None:
+        monitor = display.get_monitor_at_surface(surface)
+    if monitor is None and display is not None and display.get_monitors().get_n_items():
+        monitor = display.get_monitors().get_item(0)
+    height = monitor.get_geometry().height if monitor is not None else 800
+    return max(240, height - reserve)
+
+
+def _scrolled(child, parent, reserve):
+    """Scrollt `child` senkrecht, sobald es höher wird, als der Bildschirm Platz hat."""
+    return Gtk.ScrolledWindow(child=child, propagate_natural_height=True,
+                              propagate_natural_width=True,
+                              hscrollbar_policy=Gtk.PolicyType.NEVER,
+                              max_content_height=_available_height(parent, reserve))
+
+
+def _wrap_dialog(window, content, on_ok, start=None):
+    """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster.
+    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter)."""
     cancel = Gtk.Button(label="Abbrechen")
     cancel.connect("clicked", lambda b: window.close())
     ok = Gtk.Button(label="Sichern")
     ok.add_css_class("suggested-action")
     ok.connect("clicked", lambda b: on_ok())
-    buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    buttons = Gtk.Box(spacing=8)
+    if start is not None:
+        buttons.append(start)
+    buttons.append(Gtk.Box(hexpand=True))
     buttons.append(cancel)
     buttons.append(ok)
 
@@ -415,10 +453,7 @@ class CopyEditor(Gtk.Window):
         self.set_default_size(640, -1)
         self._on_apply = on_apply
         self._form = FieldForm(COPY_FIELDS, [copy], self)
-        scroll = Gtk.ScrolledWindow(child=self._form, propagate_natural_height=True,
-                                    max_content_height=560,
-                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
-        _wrap_dialog(self, scroll, self._on_ok)
+        _wrap_dialog(self, _scrolled(self._form, parent, 180), self._on_ok)
 
     def _on_ok(self):
         changes, valid = self._form.collect()
@@ -452,13 +487,14 @@ class TrackEditor(Gtk.Window):
 
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
         notebook = Gtk.Notebook()
+        reserve = 220                        # Titelleiste, Reiter, Schaltflächen, Ränder, Leisten
         if multi:
-            notebook.append_page(self._form, Gtk.Label(label="Track"))
+            notebook.append_page(_scrolled(self._form, parent, reserve), Gtk.Label(label="Track"))
         else:
-            page = Gtk.Box(spacing=16)
+            page = Gtk.Box(spacing=16, margin_end=12)       # Platz für die Bildlaufleiste
             page.append(self._form)
             page.append(self._build_cover_box(tracks[0]))
-            notebook.append_page(page, Gtk.Label(label="Track"))
+            notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
 
         if multi:
             primaries = [t.primary_copy() or Copy() for t in tracks]
@@ -467,8 +503,7 @@ class TrackEditor(Gtk.Window):
             page.append(Gtk.Label(
                 label="Änderungen gelten für das erste Exemplar jedes Tracks.",
                 xalign=0, wrap=True))
-            page.append(Gtk.ScrolledWindow(child=self._copy_form, propagate_natural_height=True,
-                                           max_content_height=480))
+            page.append(_scrolled(self._copy_form, parent, reserve + 40))
             notebook.append_page(page, Gtk.Label(label="Erstes Exemplar"))
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
@@ -528,13 +563,16 @@ class TrackEditor(Gtk.Window):
 
     # ---------- Exemplarliste (ein Track) ----------
     def _build_copies_page(self):
-        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        # Einfacher Klick markiert, Doppelklick (oder Eingabetaste) bearbeitet
+        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE,
+                                 activate_on_single_click=False)
         self._list.connect("row-activated", lambda lb, row: self._edit_copy())
         scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=150,
                                     min_content_width=420, vexpand=True)
 
         buttons = Gtk.Box(spacing=8)
         for label, callback in (("Hinzufügen …", self._add_copy), ("Bearbeiten …", self._edit_copy),
+                                ("Duplizieren …", self._duplicate_copy),
                                 ("Entfernen", self._remove_copy)):
             button = Gtk.Button(label=label)
             button.connect("clicked", lambda b, cb=callback: cb())
@@ -596,6 +634,22 @@ class TrackEditor(Gtk.Window):
             self._refresh_copies(select=index)
 
         CopyEditor(self, copy, apply).present()
+
+    def _duplicate_copy(self):
+        """Legt eine Kopie des markierten Exemplars direkt dahinter an und öffnet sie zum
+        Bearbeiten; Abbrechen verwirft die Kopie."""
+        index = self._selected_index()
+        if index is None:
+            return
+        copy = dataclasses.replace(self._copies[index])
+
+        def apply(changes):
+            for name, value in changes.items():
+                setattr(copy, name, value)
+            self._copies.insert(index + 1, copy)
+            self._refresh_copies(select=index + 1)
+
+        CopyEditor(self, copy, apply, title="Exemplar duplizieren").present()
 
     def _remove_copy(self):
         index = self._selected_index()

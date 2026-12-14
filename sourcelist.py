@@ -3,12 +3,14 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
-from autolists import MONTHS, build_date_tree
-from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card
+from autolists import MONTHS, build_date_tree, time_nodes
+from externalsync import IMPORT_FOLDERS, match_nodes
+from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
 LIBRARY = "library"
 PLAYLISTS = "playlists"
 GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exemplare
+SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordbox, iTunes, Mixxx
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
 
 # Feste Sources: (key, Titel, Icon-Name)
@@ -20,7 +22,14 @@ SOURCES = [
     ("cassette",  "Cassette",  "media-tape-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
+    (SYNC,        "Abgleich",  "emblem-synchronizing-symbolic"),   # nur sichtbar, wenn nicht leer
 ]
+
+# Listen je Abgleich-Quelle (Stand des letzten Abgleichs): (Schlüssel, Titel; {} = Name der Quelle)
+SYNC_LISTS = (("missing", "Fehlt in {}"), ("ambiguous", "Unklar zugeordnet"), ("lost", "Datei fehlt"))
+SYNC_ICONS = {"ambiguous": "dialog-question-symbolic", "lost": "dialog-warning-symbolic"}
+# Einträge unter „Abgleich“ in dieser Reihenfolge; „Dateien“ prüft die Mediathek selbst
+SYNC_FOLDERS = {"files": "Dateien", **IMPORT_FOLDERS}
 
 SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
 
@@ -76,6 +85,21 @@ def collect_ids(item):
     return ids
 
 
+def is_import_item(item):
+    """True für alles unter der Source „Abgleich“ (Einträge der Quellen, ihre Playlists und
+    Listen). Dort wird nichts abgelegt: der nächste Abgleich würde es ohnehin überschreiben."""
+    node = item
+    while node.parent_item is not None:
+        node = node.parent_item
+    return node is not item and node.is_source and node.key == SYNC
+
+
+def is_import_root(item):
+    """True nur für den Eintrag einer Abgleich-Quelle selbst („Abgleich → Rekordbox“)."""
+    parent = item.parent_item
+    return parent is not None and parent.is_source and parent.key == SYNC
+
+
 def is_inside(node, ancestor):
     """True, wenn node gleich ancestor ist oder darunter liegt."""
     while node is not None:
@@ -109,8 +133,17 @@ class SourceList(Gtk.ListView):
         self.sources = {}
         for key, title, icon in sources:
             src = Item(title, icon, key=key, kind="source")
-            self.root.append(src)
+            if key != SYNC:                  # „Abgleich“ erscheint erst, wenn es etwas enthält
+                self.root.append(src)
             self.sources[key] = src
+        if SYNC in self.sources:
+            self.sources[SYNC].children.connect("items-changed", lambda *_a: self._show_sync())
+        # Rechtsklick irgendwo in einer Zeile (auch auf ihrem Rand): schon in der Capture-Phase,
+        # sonst nimmt das Zeilen-Widget der Liste den Klick am Rand für sich
+        list_click = Gtk.GestureClick(button=3)
+        list_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        list_click.connect("pressed", self._on_list_right_click)
+        self.add_controller(list_click)
 
         self.tree = Gtk.TreeListModel.new(
             self.root, False, False,         # passthrough=False, autoexpand=False
@@ -168,10 +201,11 @@ class SourceList(Gtk.ListView):
         hover.connect("notify::contains-pointer", self._on_hover, list_item)
         expander.add_controller(hover)
 
-        # Rechtsklick -> Kontextmenü
+        # Rechtsklick -> Kontextmenü (den Rand der Zeile fängt _on_list_right_click auf)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click, list_item)
         expander.add_controller(click)
+        expander._b2b_list_item = list_item
 
         # Doppelklick -> Umbenennen
         dbl = Gtk.GestureClick(button=1)
@@ -195,7 +229,7 @@ class SourceList(Gtk.ListView):
         expander.add_controller(drop)
 
         # Drop 2: Tracks aus der Track-Tabelle (Text mit Präfix)
-        drop_tracks = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop_tracks = text_drop_target(Gdk.DragAction.COPY)
         drop_tracks.connect("motion", self._on_motion_tracks, list_item)
         drop_tracks.connect("leave", self._on_drop_leave, list_item)
         drop_tracks.connect("drop", self._on_drop_tracks, list_item)
@@ -224,7 +258,7 @@ class SourceList(Gtk.ListView):
         toggle = self._toggle_of(expander)
         toggle.set_visible(False)                       # wird erst beim Hover eingeblendet
 
-        use_label = not item.renamable
+        use_label = not item.renamable or is_import_item(item)   # Abgleich-Playlists: nur lesen
         label.set_visible(use_label)
         editable.set_visible(not use_label)
         editable.set_can_target(editable.get_editing())
@@ -237,6 +271,8 @@ class SourceList(Gtk.ListView):
                 handler_id = row.connect("notify::expanded", self._on_source_expanded, list_item)
             else:
                 label.remove_css_class("heading")
+                bindings.append(item.bind_property("title", label, "label",
+                                                   GObject.BindingFlags.SYNC_CREATE))
         else:
             bindings.append(item.bind_property(
                 "title", editable, "text",
@@ -305,6 +341,22 @@ class SourceList(Gtk.ListView):
             if row is not None:
                 row.set_expanded(False)
 
+    def visible_sources(self):
+        """Die Sources, die gerade in der Seitenleiste stehen (ohne leeres „Abgleich“)."""
+        return [self.root.get_item(i) for i in range(self.root.get_n_items())]
+
+    def _show_sync(self):
+        """Source „Abgleich“ nur zeigen, wenn sie Einträge hat."""
+        source = self.sources[SYNC]
+        found, pos = self.root.find(source)
+        if source.children.get_n_items() and not found:
+            self.root.append(source)
+            _pos, row = self._find_row(source)
+            if row is not None:
+                row.set_expanded(True)
+        elif not source.children.get_n_items() and found:
+            self.root.remove(pos)
+
     # ---------- Hilfen ----------
     def _find_row(self, item):
         for pos in range(self.tree.get_n_items()):
@@ -370,26 +422,44 @@ class SourceList(Gtk.ListView):
                       ("Neuer Ordner", "src.new-folder"))
         edit = section(("Umbenennen", "src.rename"), ("Löschen", "src.delete"))
         derived = section(("Als Playlist sichern", "src.snapshot"))
+        import_root = section(("Als Playlist sichern", "src.snapshot"), ("Löschen", "src.delete"))
         folder = Gio.Menu()
         folder.append_section(None, new)
         folder.append_section(None, edit)
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", new), ("edit", edit), ("folder", folder),
-                                            ("derived", derived))}
+                                            ("derived", derived), ("import", import_root))}
 
 
     def _menu_for(self, item):
         """Schlüssel des Kontextmenüs für dieses Item oder None."""
         if item.kind == "source":
             return "new" if item.key == PLAYLISTS else None
+        if is_import_item(item):         # Abgleich-Playlists: nur sichern (den Ordner auch löschen)
+            return "import" if is_import_root(item) else "derived"
         if item.kind == "folder":
             return "folder"
         if item.kind == "playlist":
             return "edit"
         return "derived"                 # automatisch verwaltete Gruppen und Listen
 
-    def _on_right_click(self, gesture, n_press, x, y, list_item):
+    def _on_list_right_click(self, gesture, n_press, x, y):
+        """Rechtsklick irgendwo auf der Höhe einer Zeile (auch auf ihrem Rand oder dem Rand der
+        Liste daneben): wie auf die Zeile selbst."""
+        for px in (x, self.get_width() / 2):
+            widget = self.pick(px, y, Gtk.PickFlags.DEFAULT)
+            while widget is not None and widget is not self:
+                child = widget.get_first_child()
+                list_item = getattr(child, "_b2b_list_item", None) if child is not None else None
+                if list_item is None:
+                    list_item = getattr(widget, "_b2b_list_item", None)
+                if list_item is not None:
+                    self._on_right_click(gesture, n_press, x, y, list_item, origin=self)
+                    return
+                widget = widget.get_parent()
+
+    def _on_right_click(self, gesture, n_press, x, y, list_item, origin=None):
         row = list_item.get_item()
         if row is None:
             return
@@ -400,7 +470,7 @@ class SourceList(Gtk.ListView):
         self._ctx_item = item
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
 
-        ok, pt = gesture.get_widget().compute_point(self, Graphene.Point().init(x, y))
+        ok, pt = (origin or gesture.get_widget()).compute_point(self, Graphene.Point().init(x, y))
         if not ok:
             return
         rect = Gdk.Rectangle()
@@ -412,8 +482,9 @@ class SourceList(Gtk.ListView):
             self._start_rename(self._ctx_item)
 
     def _on_delete(self):
-        if self._ctx_item is not None:
-            self.remove_item(self._ctx_item)
+        item = self._ctx_item
+        if item is not None and (not is_import_item(item) or is_import_root(item)):
+            self.remove_item(item)
 
     @staticmethod
     def _snapshot_title(item):
@@ -456,7 +527,8 @@ class SourceList(Gtk.ListView):
 
     def _on_new(self, kind):
         parent = self._ctx_item
-        if parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder"):
+        if (parent is None or parent.key != PLAYLISTS or parent.kind not in ("source", "folder")
+                or is_import_item(parent)):
             return
         if kind == "folder":
             item = self.add_folder("Neuer Ordner", parent=parent)
@@ -483,7 +555,7 @@ class SourceList(Gtk.ListView):
         if row.get_item().is_source:                 # Doppelklick auf eine Source: ein-/ausklappen
             row.set_expanded(not row.get_expanded())
             return
-        if not row.get_item().renamable:
+        if not row.get_item().renamable or is_import_item(row.get_item()):
             return
         _image, _label, editable = self._parts(list_item.get_child())
 
@@ -502,7 +574,7 @@ class SourceList(Gtk.ListView):
         if row is None:
             return None
         item = row.get_item()
-        if not item.renamable:
+        if not item.renamable or is_import_item(item):     # Abgleich-Einträge bleiben, wo sie sind
             return None
         self._drag_item = item
         return Gdk.ContentProvider.new_for_value(GObject.Value(Item, item))
@@ -532,6 +604,11 @@ class SourceList(Gtk.ListView):
             return False
         if target.kind in ("group", "entry"):       # automatisch verwaltete Ordner nehmen nichts auf
             return False
+        if zone != "into" and target.parent_item is None:
+            return False
+        destination = target if zone == "into" else target.parent_item
+        if is_import_item(destination):             # Import-Ordner gleicht der Abgleich ab
+            return False
         return zone != "into" or target.kind in ("source", "folder")
 
     def _on_motion_item(self, target, x, y, list_item):
@@ -550,9 +627,9 @@ class SourceList(Gtk.ListView):
         return Gdk.DragAction.MOVE
 
     def _on_motion_tracks(self, target, x, y, list_item):
-        """Tracks lassen sich nur auf Playlists ablegen."""
+        """Tracks lassen sich nur auf Playlists ablegen (nicht auf die aus einem Abgleich)."""
         row = list_item.get_item()
-        if row is None or row.get_item().kind != "playlist":
+        if row is None or row.get_item().kind != "playlist" or is_import_item(row.get_item()):
             self._indicator.clear()
             return 0
         self._indicator.show(row_of(target.get_widget()), "drop-into")
@@ -607,7 +684,7 @@ class SourceList(Gtk.ListView):
         if row is None or not isinstance(value, str) or not value.startswith(TRACK_DND_PREFIX):
             return False
         tgt = row.get_item()
-        if tgt.kind != "playlist":
+        if tgt.kind != "playlist" or is_import_item(tgt):
             return False
         ids = [int(s) for s in value[len(TRACK_DND_PREFIX):].split(",") if s]
         self.add_tracks(tgt, ids)
@@ -617,7 +694,7 @@ class SourceList(Gtk.ListView):
     def add_item(self, source_key, title, icon="", track_ids=None,
                  parent=None, kind="entry"):
         parent = parent or self.sources[source_key]
-        item = Item(title, icon, key=source_key, kind=kind, track_ids=track_ids)
+        item = Item(title, icon, key=parent.key, kind=kind, track_ids=track_ids)
         item.parent_item = parent
         item.connect("notify::title", self._on_title_notify)
         parent.children.append(item)
@@ -645,6 +722,83 @@ class SourceList(Gtk.ListView):
         found, pos = store.find(item)
         if found:
             store.remove(pos)
+            self.emit("item-removed", item)
+
+    # ---------- API: Playlists aus einem Abgleich ----------
+    def import_folder(self, kind, create=False):
+        """Eintrag der Quelle unter „Abgleich“ („Abgleich → Rekordbox“) oder None; mit create
+        wird er angelegt (in der Reihenfolge Rekordbox, iTunes, Mixxx)."""
+        source = self.sources[SYNC]
+        store = source.children
+        items = [store.get_item(i) for i in range(store.get_n_items())]
+        title = SYNC_FOLDERS[kind]
+        for item in items:
+            if item.title == title:
+                return item
+        if not create:
+            return None
+        order = list(SYNC_FOLDERS.values())
+        item = Item(title, "folder-symbolic", key=SYNC, kind="folder")
+        item.parent_item = source
+        position = sum(1 for i in items if i.title in order and order.index(i.title) < order.index(title))
+        store.insert(position, item)
+        return item
+
+    def set_sync_lists(self, kind, lists):
+        """Setzt die Listen einer Abgleich-Quelle (siehe SYNC_LISTS): lists = {Schlüssel: Track-ids}.
+        Leere Listen entfallen; der Eintrag der Quelle wird bei Bedarf angelegt."""
+        folder = self.import_folder(kind, create=any(lists.values()))
+        if folder is None:
+            return
+        store = folder.children
+        for i in reversed(range(store.get_n_items())):
+            if store.get_item(i).kind == "entry":
+                store.remove(i)
+        position = 0
+        for key, title in SYNC_LISTS:
+            ids = list(lists.get(key) or [])
+            if ids:
+                entry = Item(title.format(folder.title), SYNC_ICONS.get(key, "edit-find-symbolic"),
+                             key=SYNC, kind="entry", track_ids=ids)
+                entry.parent_item = folder
+                entry.list_key = key
+                store.insert(position, entry)
+                position += 1
+
+    def sync_lists(self, folder):
+        """{Schlüssel: Track-ids} der Listen eines Abgleich-Eintrags (Gegenstück zu set_sync_lists)."""
+        store = folder.children
+        return {getattr(item, "list_key", ""): list(item.track_ids)
+                for item in (store.get_item(i) for i in range(store.get_n_items()))
+                if item.kind == "entry"}
+
+    def sync_tree(self, parent, nodes):
+        """Gleicht die Kinder von parent mit dem Baum nodes ab (Format von storage): vorhandene
+        Playlists bekommen die neuen Tracks, Neues wird angelegt, Fehlendes entfernt, die
+        Reihenfolge folgt nodes. Zuordnung wie externalsync.match_nodes."""
+        store = parent.children
+        current = [store.get_item(i) for i in range(store.get_n_items())]
+        lists = [item for item in current if item.kind == "entry"]          # bleiben vorn stehen
+        current = [item for item in current if item.kind != "entry"]
+        pairs, gone = match_nodes(
+            current, nodes,
+            lambda n: n["type"] if isinstance(n, dict) else n.kind,
+            lambda n: n["title"] if isinstance(n, dict) else n.title)
+        ordered = []
+        for node, item in pairs:
+            if item is None:
+                if node["type"] == "folder":
+                    item = self.add_folder(node["title"], parent=parent)
+                else:
+                    item = self.add_playlist(node["title"], track_ids=node["track_ids"], parent=parent)
+            elif node["type"] == "playlist" and item.track_ids != list(node["track_ids"]):
+                item.track_ids = list(node["track_ids"])
+                self.emit("playlist-changed", item)
+            if node["type"] == "folder":
+                self.sync_tree(item, node["children"])
+            ordered.append(item)
+        store.splice(0, store.get_n_items(), lists + ordered)
+        for item in gone:
             self.emit("item-removed", item)
 
     def clear_source(self, source_key):
@@ -680,15 +834,20 @@ class SourceList(Gtk.ListView):
                 node = self._add_node(parent, spec.title, "group", "folder-symbolic")
                 self._add_specs(node, spec.children, leaf_icon)
 
-    def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=()):
+    def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=(),
+                       undigitized=None, wanted=None):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
         owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
-        gone:         Iterable von (status, track_id) für verkaufte/verschenkte/verlorene Exemplare
+        gone:         Iterable von (status, Abgangsdatum, track_id) für verkaufte/verschenkte/verlorene
+                      Exemplare; je Status Jahre des Abgangs (autolists.time_nodes)
         date_sources: Schlüssel der Sources, die eine Struktur Jahr > Monat > Tag bekommen
         library_specs:  Jahre unter "Mediathek" (autolists.time_nodes)
         favorite_specs: Inhalt des automatischen Ordners "Favoriten" unter "Playlists"
                         (autolists.favorites_nodes); der Ordner steht ganz oben
+        undigitized:  {source_key: Track-ids} ohne Audiodatei; als Liste „Nicht digitalisiert“
+                      ganz oben in der Source
+        wanted:       Track-ids mit gesuchtem Exemplar: Liste „Wunschliste“ ganz oben in der Mediathek
         Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum". Die Auswahl in der
         Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
@@ -700,11 +859,9 @@ class SourceList(Gtk.ListView):
         rows = {}
         for key, date_text, tid in owned:
             rows.setdefault(key, []).append((date_text, tid))
-        gone_ids = {}
-        for status, tid in gone:
-            ids = gone_ids.setdefault(status, [])
-            if tid not in ids:
-                ids.append(tid)
+        gone_rows = {}                                  # Status -> [(Abgangsdatum, Track-id)]
+        for status, date_gone, tid in gone:
+            gone_rows.setdefault(status, []).append((date_gone, tid))
 
         self._quiet = True
         try:
@@ -714,6 +871,9 @@ class SourceList(Gtk.ListView):
                     continue
                 src.children.remove_all()
                 tree, rest = build_date_tree(rows.get(key, []))
+                if (undigitized or {}).get(key):
+                    self._add_node(src, "Nicht digitalisiert", "entry", "folder-download-symbolic",
+                                   track_ids=undigitized[key])
 
                 for year in sorted(tree, reverse=True):               # neueste zuerst
                     y = tree[year]
@@ -736,12 +896,21 @@ class SourceList(Gtk.ListView):
             if gone_src is not None:
                 gone_src.children.remove_all()
                 for status, title in GONE_GROUPS:
-                    if gone_ids.get(status):
-                        self._add_node(gone_src, title, "entry", track_ids=gone_ids[status])
+                    if not gone_rows.get(status):
+                        continue
+                    specs = time_nodes(gone_rows[status])        # Jahre des Abgangs, neueste zuerst
+                    if len(specs) == 1 and specs[0].children is None and specs[0].title == "Ohne Datum":
+                        self._add_node(gone_src, title, "entry", track_ids=specs[0].ids)
+                    else:
+                        group = self._add_node(gone_src, title, "group", "folder-symbolic")
+                        self._add_specs(group, specs)
 
             library_src = self.sources.get(LIBRARY)
             if library_src is not None:
                 library_src.children.remove_all()
+                if wanted:
+                    self._add_node(library_src, "Wunschliste", "entry", "bookmark-new-symbolic",
+                                   track_ids=list(wanted))
                 self._add_specs(library_src, library_specs)
 
             playlists = self.sources.get(PLAYLISTS)

@@ -6,8 +6,10 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
          mehrere Exemplare haben, z. B. LP und CD, oder zwei gleiche LPs. Ist ein Exemplar verkauft,
          verschenkt oder verloren (status), bleibt der Track samt Datei in der Mediathek.
 """
+import re
 import dataclasses
 import os
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 
@@ -17,7 +19,7 @@ import beatgrid
 
 # (Schlüssel, Beschriftung)
 FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Cassette")]
-STATUSES = [("owned", "Im Besitz"), ("sold", "Verkauft"), ("other", "Andere")]
+STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("other", "Andere")]
 FORMAT_LABELS = dict(FORMATS)
 STATUS_LABELS = dict(STATUSES)
 
@@ -48,6 +50,7 @@ TRACK_COLORS = [
     ("purple", "Lila",        "#660099"),
 ]
 COLOR_LABELS = {key: label for key, label, _ in TRACK_COLORS}   # Standardnamen
+MP3_OFFSET_MS = 51                   # Rekordbox/Pioneer rechnen MP3-Positionen gut 51 ms später als GStreamer
 COLOR_NAME_MAX = 32                  # längster eigener Farbname
 _color_names = {}                    # eigene Namen aus den Einstellungen ("color_names"), siehe set_color_names
 COLOR_VALUES = {key: value for key, _, value in TRACK_COLORS}
@@ -68,12 +71,6 @@ def normalize_rating(value):
     except (TypeError, ValueError, OverflowError):
         return 0
     return min(max(rating, 0), RATING_MAX)
-
-
-def normalize_color(value):
-    """Schlüssel einer Farbmarkierung (auch "Red", " red ") -> "red"; Unbekanntes wird ""."""
-    key = str(value or "").strip().casefold()
-    return key if key in COLOR_LABELS else ""
 
 
 def set_color_names(names):
@@ -144,7 +141,7 @@ class Cue:
 @dataclass
 class Copy:
     format: str = "file"                 # Format = Quelle: vinyl, file, cd, cassette
-    status: str = "owned"                # owned, sold, other (verschenkt, verloren …)
+    status: str = "owned"                # owned, wanted (Wunschliste), sold, other (verschenkt …)
     date_purchased: str = ""             # JJJJ, JJJJ-MM oder JJJJ-MM-TT
     price: Optional[float] = None        # Kaufpreis
     merchant: str = ""                   # Händler
@@ -184,6 +181,8 @@ class Track(GObject.Object):
     duration = GObject.Property(type=int, default=0)           # Sekunden
     path = GObject.Property(type=str, default="")              # Audiodatei
     date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
+    year = GObject.Property(type=str, default="")              # Erscheinungsjahr (Original, JJJJ)
+    isrc = GObject.Property(type=str, default="")              # International Standard Recording Code
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart
@@ -195,12 +194,13 @@ class Track(GObject.Object):
     label = GObject.Property(type=str, default="")             # vom ersten Exemplar
     catalog_number = GObject.Property(type=str, default="")
     date_purchased = GObject.Property(type=str, default="")
-    date_released = GObject.Property(type=str, default="")
+    date_released = GObject.Property(type=str, default="")     # Erscheinungsjahr, sonst vom ersten Exemplar
     position = GObject.Property(type=int, default=0)           # Position in der angezeigten Liste
 
     def __init__(self, track_id, **props):
         super().__init__()
-        self.id = track_id
+        self.id = track_id                              # Nummer in dieser Mediathek (Playlists verweisen darauf)
+        self.uid = props.pop("uid", None) or uuid.uuid4().hex   # feste Kennung, gleich auf allen Geräten
         self.copies = list(props.pop("copies", []))
         self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
         self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops
@@ -224,12 +224,15 @@ class Track(GObject.Object):
         return candidate if os.path.isfile(candidate) else ""
 
     def acquisition_dates(self):
-        """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (bei File-Exemplaren ohne
-        Kaufdatum das Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks."""
+        """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (ohne Kaufdatum das
+        Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks; nur gesuchte Tracks
+        haben keines."""
+        if self.is_wanted():
+            return []
         dates = []
         for copy in self.copies:
             if copy.status == "owned":
-                date = copy.date_purchased or (self.date_added if copy.format == "file" else "")
+                date = copy.date_purchased or self.date_added
                 if date and date not in dates:
                     dates.append(date)
         if not dates and self.date_added:
@@ -248,7 +251,14 @@ class Track(GObject.Object):
         return any(c.status == "owned" and c.format == fmt for c in self.copies)
 
     def has_gone_copy(self):
-        return any(c.status != "owned" for c in self.copies)
+        return any(c.status not in ("owned", "wanted") for c in self.copies)
+
+    def has_wanted_copy(self):
+        return any(c.status == "wanted" for c in self.copies)
+
+    def is_wanted(self):
+        """Nur gesucht (alle Exemplare „Gesucht“): steht auf der Wunschliste, nicht in der Mediathek."""
+        return bool(self.copies) and all(c.status == "wanted" for c in self.copies)
 
     def update_summary(self):
         """Aktualisiert die abgeleiteten Eigenschaften nach Änderungen an den Exemplaren."""
@@ -259,13 +269,13 @@ class Track(GObject.Object):
         if formats:
             self.formats = ", ".join(FORMAT_LABELS.get(f, f) for f in formats)
         else:
-            self.formats = "(abgegeben)" if self.copies else ""
+            self.formats = ("(gesucht)" if self.is_wanted() else "(abgegeben)") if self.copies else ""
 
         primary = self.primary_copy()
         self.label = primary.label if primary else ""
         self.catalog_number = primary.catalog_number if primary else ""
         self.date_purchased = primary.date_purchased if primary else ""
-        self.date_released = primary.date_released if primary else ""
+        self.date_released = self.year or (primary.date_released if primary else "")
 
     def apply_changes(self, changes):
         """Übernimmt Änderungen aus dem Editor.
@@ -300,3 +310,17 @@ class Track(GObject.Object):
             for name, value in copy_changes.items():
                 setattr(copy, name, value)
         self.update_summary()
+
+
+ISRC_PATTERN = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
+
+
+def normalize_isrc(text):
+    """ISRC in der Form CCXXXYYNNNNN (ohne Bindestriche, Großbuchstaben); "" für leer,
+    None für ungültig. "US-RC1-76-07839" und "usrc17607839" werden zu "USRC17607839"."""
+    cleaned = re.sub(r"[\s\-_.]", "", text or "").upper()
+    if cleaned.startswith("ISRC"):
+        cleaned = cleaned[4:].lstrip(":")
+    if not cleaned:
+        return ""
+    return cleaned if ISRC_PATTERN.fullmatch(cleaned) else None

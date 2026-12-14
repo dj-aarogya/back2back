@@ -35,7 +35,7 @@ def color_rows(color_names):
         else:
             rows.append(template[n - 1])
     return rows
-MP3_SHIFT_MS = 51                      # Rekordbox rechnet bei MP3 gut 51 ms später als GStreamer (Referenz-Stick)
+from models import MP3_OFFSET_MS as MP3_SHIFT_MS   # Rekordbox rechnet bei MP3 gut 51 ms später (Referenz-Stick)
 MAX_NAME = 48                          # längster Dateiname, den Rekordbox auf dem Stick verwendet
 FAT32_LIMIT = 4 * 1024 ** 3 - 1
 FILE_TYPES = {".mp3": 1, ".m4a": 4, ".aac": 4, ".flac": 5, ".wav": 11, ".aif": 12, ".aiff": 12}
@@ -58,6 +58,7 @@ class ExportTrack:
     number: int = 0
     disc: int = 0
     year: int = 0
+    isrc: str = ""
     bpm: float = 0.0
     duration: float = 0.0              # Sekunden
     date_added: str = ""
@@ -245,6 +246,7 @@ def build_tables(tracks, paths, artwork_ids, playlist_rows, entry_rows):
         strings = {
             "date_added": t.date_added[:10], "analyze_date": t.date_added[:10],
             "analyze_path": base + "/ANLZ0000.DAT", "comment": t.comment, "title": t.title,
+            "isrc": t.isrc,
             "filename": os.path.basename(path), "file_path": path,
         }
         track_rows.append((t, {
@@ -479,7 +481,7 @@ def export_tracks_from_library(tracks):
             album_artist=track.album_artist, genre=genres[0] if genres else "",
             label=copy.label if copy else "", comment=copy.catalog_number if copy else "",
             key=keys.convert(track.musical_key), number=_digits(track.number), disc=_digits(track.disc),
-            year=_year(copy.date_released if copy else ""), bpm=track.bpm, duration=float(track.duration or 0),
+            year=_year(track.year or (copy.date_released if copy else "")), bpm=track.bpm, duration=float(track.duration or 0), isrc=track.isrc,
             date_added=track.date_added, grid=track.grid, cues=list(track.cues),
             rating=track.rating, color=COLOR_IDS.get(track.color, 0),
             cover=track.cover_path(), source_id=track.id, **info))
