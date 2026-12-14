@@ -851,9 +851,10 @@ def on_activate(app):
         def loaded(data):
             progress.destroy()
             if not progress.cancelled:
+                tree = tidal_tree()
                 tidaldialog.TidalWindow(win, data, list(library.values()), settings,
-                                        lambda selected, wishlist: apply_tidal(data, selected, wishlist)
-                                        ).present()
+                                        lambda selected, wishlist: apply_tidal(data, selected, wishlist, tree),
+                                        push_tree=tree).present()
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=work, daemon=True).start()
@@ -904,8 +905,18 @@ def on_activate(app):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def apply_tidal(data, selected, wishlist):
+    def tidal_tree():
+        """Auswahl der Playlists, die nach Tidal gehen (anfangs keine); „Abgleich → Tidal“ fehlt."""
+        return CheckTree(
+            sl.visible_sources(), settings.get(tidal.MARKS_SETTING), default=lambda source: False,
+            skip=lambda item: (item.parent_item is sl.sources[SYNC]
+                               and item.title == externalsync.IMPORT_FOLDERS["tidal"]))
+
+    def apply_tidal(data, selected, wishlist, tree=None):
+        pushed = settings.get(tidal.PUSHED_SETTING)
+        pushed = pushed if isinstance(pushed, dict) else {}
         settings[tidal.SKIP_SETTING] = [key for key, _t, _ids in data["lists"] if key not in selected]
+        settings[tidal.KEEP_SETTING] = [key for key in selected if key in pushed.values()]
         settings[tidal.WISHLIST_SETTING] = wishlist
         result = tidal.plan(data, list(library.values()), selected)
         ids = {tid: track.id for tid, track in result["matched"].items()}
@@ -928,11 +939,62 @@ def on_activate(app):
             if not nodes:
                 sl.remove_item(folder)
         library_changed()
-        show_info("Abgleich mit Tidal angewendet",
-                  f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
-                  f"In der Mediathek gefunden: {len(result['matched'])}\n"
-                  + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
-                     else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
+        summary = (f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
+                   f"In der Mediathek gefunden: {len(result['matched'])}\n"
+                   + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
+                      else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
+        outgoing = []
+        if tree is not None:
+            settings[tidal.MARKS_SETTING] = tree.marks()
+            outgoing = [(" / ".join(path), [library[i] for i in ids if i in library])
+                        for path, ids, _ro in our_playlists(tree)]
+        if not outgoing:
+            show_info("Abgleich mit Tidal angewendet", summary)
+            return
+        known = {track.id: tid for tid, track in tidal.plan(
+            data, list(library.values()), {key for key, _t, _ids in data["lists"]})["matched"].items()}
+        known.update({track_id: tid for tid, track_id in ids.items()})
+        existing = {key for key, _t, _ids in data["lists"]}
+        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
+        if tidal.can_write(tidal.load_tokens(tidal_token_file)):
+            push_tidal(client_id, outgoing, known, pushed, existing, summary)
+        else:                                                   # alte Anmeldung ohne Schreibrecht
+            tidal_login(client_id, lambda: push_tidal(client_id, outgoing, known, pushed, existing, summary))
+
+    def push_tidal(client_id, outgoing, known, pushed, existing, summary):
+        client = tidal.Client(client_id, tidal.load_tokens(tidal_token_file),
+                              on_tokens=lambda t: tidal.save_tokens(tidal_token_file, t))
+        progress = tidaldialog.ProgressWindow(win, "Playlists nach Tidal schreiben …")
+        progress.present()
+
+        def work():
+            try:
+                client.me()
+                new_pushed, report = tidal.push(client, outgoing, known, pushed, existing,
+                                                lambda text: GLib.idle_add(progress.set_text, text))
+            except tidal.TidalError as err:
+                GLib.idle_add(done, None, None, err)
+                return
+            GLib.idle_add(done, new_pushed, report, None)
+
+        def done(new_pushed, report, err):
+            progress.destroy()
+            if err is not None:
+                show_info("Playlists nach Tidal schreiben fehlgeschlagen",
+                          summary + f"\n\nNach Tidal: {err}")
+                return GLib.SOURCE_REMOVE
+            settings[tidal.PUSHED_SETTING] = new_pushed
+            schedule_save()
+            lines = [summary, "",
+                     f"Nach Tidal geschrieben: neu {report['created']} · ersetzt {report['updated']} · "
+                     f"unverändert {report['unchanged']}"]
+            for name, tracks in report["missing"].items():
+                lines.append(f"„{name}“: {len(tracks)} Track(s) ohne Treffer in Tidal, z. B. "
+                             + ", ".join(f"{t.artist} – {t.title}" for t in tracks[:3]))
+            show_info("Abgleich mit Tidal angewendet", "\n".join(lines))
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- Abgleich im Netzwerk ----
     net_base_file = os.path.join(os.path.dirname(DATA_FILE), "netz-abgleich.json")

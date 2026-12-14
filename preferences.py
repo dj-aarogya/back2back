@@ -408,10 +408,11 @@ class PreferencesWindow(Gtk.Window):
             _heading("Tidal"),
             _note("„Abgleich → Mit Tidal abgleichen …“ liest deine Lieblingstracks und eigenen Playlists. "
                   "Sie erscheinen unter „Abgleich → Tidal“; Tracks, die nicht in der Mediathek sind, "
-                  "kommen auf Wunsch als „Gesucht“ auf die Wunschliste."),
+                  "kommen auf Wunsch als „Gesucht“ auf die Wunschliste. Eigene Playlists lassen sich "
+                  "im selben Fenster nach Tidal schreiben."),
             _note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → Dashboard) eine App anlegen, "
                   "dort die Rücksprungadresse unten eintragen und die Berechtigungen collection.read, "
-                  "playlists.read und user.read erlauben. Die Client-ID hier eintragen. Beim ersten "
+                  "playlists.read, playlists.write und user.read erlauben. Die Client-ID hier eintragen. Beim ersten "
                   "Abgleich öffnet sich der Browser zur Anmeldung."),
             grid, logout,
             _note("Die Anmeldung wird nur auf diesem Gerät gespeichert (nicht im Netzwerk-Abgleich)."))

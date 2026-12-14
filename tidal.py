@@ -21,6 +21,7 @@ import json
 import os
 import re
 import secrets
+import uuid
 import socket
 import time
 import urllib.error
@@ -32,12 +33,18 @@ import purchases
 API = "https://openapi.tidal.com/v2"
 AUTHORIZE_URL = "https://login.tidal.com/authorize"
 TOKEN_URL = "https://auth.tidal.com/v1/oauth2/token"
-SCOPES = "collection.read playlists.read user.read"
+SCOPES = "collection.read playlists.read playlists.write user.read"
+WRITE_SCOPE = "playlists.write"
 REDIRECT_DEFAULT = "http://localhost:8765/callback"
 CLIENT_SETTING = "tidal_client_id"
 REDIRECT_SETTING = "tidal_redirect"
 SKIP_SETTING = "tidal_skip"              # Tidal-ids der abgewählten Listen
 WISHLIST_SETTING = "tidal_wishlist"      # unbekannte Tracks auf die Wunschliste
+MARKS_SETTING = "tidal_marks"            # Häkchen der Playlists, die nach Tidal gehen (checktree)
+PUSHED_SETTING = "tidal_pushed"          # {Name in Tidal: Tidal-id} der von hier angelegten Playlists
+WRITE_CHUNK = 50                         # Einträge je Anfrage beim Hinzufügen und Entfernen
+PUSH_DESCRIPTION = "Aus Back2Back"
+KEEP_SETTING = "tidal_keep"              # von hier angelegte Playlists, die trotzdem gelesen werden
 FAVORITES = "favorites"                  # Schlüssel der Lieblingstracks unter den Listen
 FAVORITES_TITLE = "Favoriten"
 BATCH = 20                               # filter[id] erlaubt höchstens 20 ids
@@ -157,8 +164,14 @@ def _tokens(answer, old=None):
 
 
 def exchange_code(client_id, redirect, code, verifier, post=_post_form):
-    return _tokens(post(TOKEN_URL, {"grant_type": "authorization_code", "client_id": client_id,
-                                    "code": code, "redirect_uri": redirect, "code_verifier": verifier}))
+    tokens = _tokens(post(TOKEN_URL, {"grant_type": "authorization_code", "client_id": client_id,
+                                      "code": code, "redirect_uri": redirect, "code_verifier": verifier}))
+    tokens["requested"] = SCOPES             # bei älteren Anmeldungen fehlt das Schreibrecht
+    return tokens
+
+
+def can_write(tokens):
+    return WRITE_SCOPE in (tokens.get("requested") or "").split()
 
 
 def refresh(client_id, tokens, post=_post_form):
@@ -209,13 +222,21 @@ class Client:
             self.on_tokens(self.tokens)
         return self.tokens["access_token"]
 
-    def fetch(self, url, token):
-        """GET url mit Token -> (Status, JSON oder None, Retry-After)."""
-        request = urllib.request.Request(url, headers={
-            "Authorization": f"Bearer {token}", "Accept": "application/vnd.api+json"})
+    def fetch(self, url, token, method="GET", body=None, key=None):
+        """Anfrage mit Token -> (Status, JSON oder None, Retry-After). body: JSON-Inhalt,
+        key: Idempotency-Key (gleich bei Wiederholungen, damit nichts doppelt passiert)."""
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.api+json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/vnd.api+json"
+        if key:
+            headers["Idempotency-Key"] = key
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, json.load(response), 0
+                raw = response.read()
+                return response.status, json.loads(raw) if raw.strip() else {}, 0
         except urllib.error.HTTPError as err:
             retry = err.headers.get("Retry-After") if err.headers else None
             try:
@@ -227,13 +248,17 @@ class Client:
             raise TidalError(f"Tidal nicht erreichbar: {err}") from err
 
     def get(self, path, params=None):
+        return self.request("GET", path, params)
+
+    def request(self, method, path, params=None, body=None):
         url = path if path.startswith("http") else API + path
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
+        key = str(uuid.uuid4()) if method != "GET" else None
         token, refreshed, tries = self._token(), False, 0
         while True:
-            status, data, retry = self.fetch(url, token)
-            if status == 200 and data is not None:
+            status, data, retry = self.fetch(url, token, method, body, key)
+            if 200 <= status < 300 and data is not None:
                 return data
             if status == 401 and not refreshed:
                 token, refreshed = self._token(force=True), True
@@ -244,6 +269,9 @@ class Client:
                 continue
             if status == 401:
                 raise LoginRequired("Tidal lehnt die Anmeldung ab.")
+            if status == 403 and method != "GET":
+                raise LoginRequired("Tidal erlaubt das Schreiben von Playlists nicht (Berechtigung "
+                                    f"{WRITE_SCOPE} im Entwicklerportal und bei der Anmeldung).")
             raise TidalError(f"Tidal antwortet mit Status {status} ({path}).")
 
     def pages(self, path, params=None):
@@ -302,6 +330,93 @@ class Client:
             doc = self.get("/tracks", params)
             out.update(parse_tracks(doc))
         return out
+
+
+    # --- Schreiben ---
+    def create_playlist(self, name):
+        doc = self.request("POST", "/playlists", body={"data": {"type": "playlists", "attributes": {
+            "name": name[:250], "description": PUSH_DESCRIPTION, "accessType": "UNLISTED"}}})
+        return (doc.get("data") or {}).get("id")
+
+    def playlist_entries(self, playlist_id):
+        """[(Tidal-Track-id, itemId)] einer Playlist in ihrer Reihenfolge."""
+        params = {"countryCode": self.country} if self.country else None
+        data, _inc = self.pages(f"/playlists/{playlist_id}/relationships/items", params)
+        return [(item["id"], (item.get("meta") or {}).get("itemId", ""))
+                for item in data if item.get("type") == "tracks"]
+
+    def set_playlist(self, playlist_id, track_ids):
+        """Ersetzt den Inhalt einer Playlist (nichts, wenn er schon stimmt). Gibt True zurück,
+        wenn sich etwas geändert hat."""
+        current = self.playlist_entries(playlist_id)
+        if [tid for tid, _item in current] == list(track_ids):
+            return False
+        path = f"/playlists/{playlist_id}/relationships/items"
+        gone = [{"id": tid, "type": "tracks", "meta": {"itemId": item}} for tid, item in current if item]
+        for start in range(0, len(gone), WRITE_CHUNK):
+            self.request("DELETE", path, body={"data": gone[start:start + WRITE_CHUNK]})
+        new = [{"id": tid, "type": "tracks"} for tid in track_ids]
+        for start in range(0, len(new), WRITE_CHUNK):
+            self.request("POST", path, body={"data": new[start:start + WRITE_CHUNK],
+                                             "meta": {"onDuplicates": "ADD"}})
+        return True
+
+    def find_isrcs(self, isrcs):
+        """{ISRC: Tidal-Track-id} (je ISRC ein Track, in Gruppen zu BATCH)."""
+        out = {}
+        isrcs = list(dict.fromkeys(i for i in isrcs if i))
+        for start in range(0, len(isrcs), BATCH):
+            params = {"filter[isrc]": isrcs[start:start + BATCH]}
+            if self.country:
+                params["countryCode"] = self.country
+            doc = self.get("/tracks", params)
+            for res in doc.get("data") or []:
+                isrc = ((res.get("attributes") or {}).get("isrc") or "").upper()
+                if res.get("type") == "tracks" and isrc and isrc not in out:
+                    out[isrc] = res["id"]
+        return out
+
+
+def push(client, playlists, known, pushed, existing, progress=lambda text: None):
+    """Schreibt Playlists nach Tidal.
+
+    playlists: [(Name, [Track])], known: {Track-id: Tidal-id} aus dem Lesen, pushed: {Name:
+    Tidal-id} der früher von hier angelegten Playlists, existing: Tidal-ids, die es noch gibt.
+    Gibt (pushed neu, Bericht) zurück; Bericht: created, updated, unchanged, missing
+    (Tracks ohne Tidal-Treffer, je Name)."""
+    lookup = [t.isrc for _name, tracks in playlists for t in tracks if t.id not in known and t.isrc]
+    if lookup:
+        progress(f"{len(set(lookup))} Tracks per ISRC suchen …")
+        by_isrc = client.find_isrcs(lookup)
+    else:
+        by_isrc = {}
+    pushed = dict(pushed)
+    report = {"created": 0, "updated": 0, "unchanged": 0, "missing": {}}
+    for name, tracks in playlists:
+        ids, missing = [], []
+        for track in tracks:
+            tid = known.get(track.id) or by_isrc.get(track.isrc)
+            if tid:
+                ids.append(tid)
+            else:
+                missing.append(track)
+        if missing:
+            report["missing"][name] = missing
+        progress(f"Playlist „{name}“ schreiben …")
+        pid = pushed.get(name)
+        if pid not in existing:
+            pid = client.create_playlist(name)
+            if not pid:
+                raise TidalError(f"Tidal hat die Playlist „{name}“ nicht angelegt.")
+            pushed[name] = pid
+            report["created"] += 1
+            if ids:
+                client.set_playlist(pid, ids)
+        elif client.set_playlist(pid, ids):
+            report["updated"] += 1
+        else:
+            report["unchanged"] += 1
+    return pushed, report
 
 
 # ---------- Umwandeln ----------
