@@ -129,7 +129,7 @@ def on_activate(app):
         for track in library.values():
             for copy in track.copies:
                 if copy.status == "owned":
-                    date = copy.date_purchased or (track.date_added if copy.format == "file" else "")
+                    date = copy.date_purchased or track.date_added      # ohne Kaufdatum: Hinzugefügt
                     owned.append((copy.format, date, track.id))
                 else:
                     gone.append((copy.status, track.id))
