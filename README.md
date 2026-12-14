@@ -101,4 +101,17 @@ Einkäufe aus dem Tidal-Store liest die Tidal-API nicht aus. Die Downloads
 - Selbsttest: `main.py --smoke-test <ordner>`.
 
 ## Lizenz
-_noch festzulegen_
+Back2Back ist freie Software unter der **GNU General Public License, Version 3 oder
+später** (GPL-3.0-or-later). Den vollständigen Text enthält [`LICENSE`](LICENSE).
+
+Copyright © dj-aarogya und Mitwirkende.
+
+Das Windows-ZIP enthält zusätzlich Bibliotheken anderer Projekte (u. a. GTK,
+GStreamer, Python, NumPy, Mutagen, pyserial) unter ihren eigenen Lizenzen. Deren Texte
+liegen im ZIP im Ordner `Lizenzen`.
+
+## Marken
+Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx, iTunes und Brother P-touch sind
+Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
+keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
+nur die Kompatibilität.
