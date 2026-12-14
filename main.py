@@ -1429,7 +1429,12 @@ def on_activate(app):
     win.set_titlebar(header)
 
     sidebar = Gtk.ScrolledWindow(child=sl)
-    paned = Gtk.Paned(start_child=sidebar, end_child=browser)
+    # Das Deck sitzt unter der Tabelle (so breit wie sie), die Seitenleiste behält ihre volle Höhe
+    browser.set_vexpand(True)
+    right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    right.append(browser)
+    right.append(deck_revealer)
+    paned = Gtk.Paned(start_child=sidebar, end_child=right)
     paned.set_position(as_int(settings.get("sidebar_width"), 240))
     paned.set_resize_start_child(False)
     paned.set_shrink_start_child(False)
@@ -1447,7 +1452,6 @@ def on_activate(app):
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     root.append(paned)
-    root.append(deck_revealer)
     root.append(Gtk.Separator())
     root.append(player)
     win.set_child(root)
