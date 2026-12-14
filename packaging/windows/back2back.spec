@@ -18,11 +18,12 @@ a = Analysis(
         },
         "gstreamer": {
             # nur, was Wiedergabe und Analyse brauchen (Audio), sonst wird das Paket riesig
+            # ohne "fdkaac": dessen Lizenz verträgt sich nicht mit der GPL (AAC dekodieren faad und mediafoundation)
             "include_plugins": [
                 "coreelements", "playback", "typefindfunctions", "app", "audioconvert",
                 "audioresample", "volume", "autodetect", "directsound", "wasapi", "wavparse",
                 "audioparsers", "id3demux", "apetag", "isomp4", "flac", "mpg123", "aiff",
-                "faad", "fdkaac", "mediafoundation", "ogg", "vorbis", "opus", "icydemux",
+                "faad", "mediafoundation", "ogg", "vorbis", "opus", "icydemux",
                 "pbtypes",
             ],
         },
