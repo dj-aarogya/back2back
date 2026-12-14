@@ -69,6 +69,10 @@ MODE_DEFAULT_ON = {
 }
 
 
+# Album-Etiketten: ein Exemplar je Label auf zwei Zeilen; diese Spalten stehen anfangs oben
+ALBUM_FIRST_LINE = ("artist", "album", "year")
+
+
 def _mode(mode):
     return mode if mode in MODE_COLUMNS else "tracks"
 
@@ -77,7 +81,7 @@ def column_titles(mode="tracks"):
     return MODE_TITLES[_mode(mode)]
 
 
-def _column(key, on=None, max_mm=None, variant=None, mode="tracks"):
+def _column(key, on=None, max_mm=None, variant=None, mode="tracks", line=None):
     mode = _mode(mode)
     entry = {"key": key, "on": key in MODE_DEFAULT_ON[mode] if on is None else bool(on)}
     if key in MODE_MAX_MM[mode]:
@@ -85,6 +89,8 @@ def _column(key, on=None, max_mm=None, variant=None, mode="tracks"):
     if key in VARIANTS and mode == "tracks":
         choices = [v for v, _t in VARIANTS[key]]
         entry["variant"] = variant if variant in choices else choices[0]
+    if mode == "albums":
+        entry["line"] = line if line in (1, 2) else (1 if key in ALBUM_FIRST_LINE else 2)
     return entry
 
 
@@ -104,7 +110,8 @@ def normalize_layout(layout, mode="tracks"):
         key = entry.get("key") if isinstance(entry, dict) else None
         if key in MODE_TITLES[mode] and key not in seen:
             seen.add(key)
-            result.append(_column(key, entry.get("on", False), entry.get("max"), entry.get("variant"), mode))
+            result.append(_column(key, entry.get("on", False), entry.get("max"), entry.get("variant"), mode,
+                                  entry.get("line")))
     if not result:
         return default_layout(mode)
     return result + [_column(key, False, mode=mode) for key in MODE_COLUMNS[mode] if key not in seen]
@@ -280,15 +287,21 @@ def pairs(tracks, per_label=ROWS):
 
 class LabelRenderer:
     def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, paper=False, mode="tracks"):
-        """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Label.
+        """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Label. Im Modus "albums"
+        trägt jedes Label ein Exemplar auf zwei Zeilen (Spalten je nach "line" oben oder unten).
         paper=True: für normale Drucker (Schrift ohne Hinting, damit Messen und Drucken in
         jeder Auflösung gleich breit ausfallen; Farbpunkt ohne Raster)."""
         self.paper = paper
-        self.rows = max(1, int(rows))
-        self.height = ROW_HEIGHT * self.rows
         self.mode = _mode(mode)
         layout = normalize_layout(layout or default_layout(self.mode), self.mode)
         self.columns = [e["key"] for e in layout if e["on"]]
+        if self.mode == "albums":
+            self.rows, self.per_label = 2, 1         # Textzeilen je Label, Einträge je Label
+            self.lines = [[e["key"] for e in layout if e["on"] and e["line"] == n] for n in (1, 2)]
+        else:
+            self.rows = self.per_label = max(1, int(rows))
+            self.lines = None
+        self.height = ROW_HEIGHT * self.rows
         self.variants = {e["key"]: e["variant"] for e in layout if "variant" in e}
         self.max_px = {e["key"]: ptouch.mm_to_dots(e["max"]) for e in layout if "max" in e}
         self.font = Pango.FontDescription.from_string(font)
@@ -338,9 +351,15 @@ class LabelRenderer:
                 widths[column] = max(widths.get(column, 0), self._cell_width(column, fields[column]))
         return {c: widths[c] for c in self.columns if widths.get(c)}
 
+    def _row_width(self, widths, columns):
+        columns = [c for c in columns if c in widths]
+        return sum(widths[c] + 2 * PAD for c in columns) + LINE * max(len(columns) - 1, 0)
+
     def label_width(self, widths):
         end = ptouch.mm_to_dots(END_MM)
-        return 2 * end + sum(w + 2 * PAD for w in widths.values()) + LINE * max(len(widths) - 1, 0)
+        if self.lines:
+            return 2 * end + max(self._row_width(widths, line) for line in self.lines)
+        return 2 * end + self._row_width(widths, list(widths))
 
     # ---------- Zeichnen ----------
     def render(self, tracks, widths=None, color=False):
@@ -363,6 +382,22 @@ class LabelRenderer:
         cr.save()
         cr.set_source_rgb(0, 0, 0)
         end = ptouch.mm_to_dots(END_MM)
+        if self.lines:                                  # ein Eintrag auf zwei Zeilen
+            values = item_fields(tracks[0], self.variants) if tracks else {}
+            for row, line in enumerate(self.lines):
+                columns = [c for c in line if c in widths]
+                if not any(values.get(c) for c in columns):
+                    continue                            # ganze Zeile leer: keine Trennlinien
+                x, top = end, row * ROW_HEIGHT
+                for index, column in enumerate(columns):
+                    self._draw_cell(cr, column, values[column], x + PAD, top, widths[column], color)
+                    x += widths[column] + 2 * PAD
+                    if index < len(columns) - 1:
+                        cr.rectangle(x, top, LINE, ROW_HEIGHT)
+                        cr.fill()
+                        x += LINE
+            cr.restore()
+            return
         x = end
         columns = list(widths)
         fields = [item_fields(track, self.variants) for track in tracks[:self.rows]]

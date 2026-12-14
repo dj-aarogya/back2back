@@ -156,7 +156,8 @@ class LabelPrintWindow(Gtk.Window):
         self._scale.connect("value-changed", lambda *_a: self._refresh())
         size_row.append(self._scale)
         size_row.append(Gtk.Label(label="%", margin_end=16))
-        size_row.append(Gtk.Label(label="Zeilen je Label"))
+        self._rows_label = Gtk.Label(label="Zeilen je Label")
+        size_row.append(self._rows_label)
         self._rows_spin = Gtk.SpinButton.new_with_range(1, lr.MAX_PAPER_ROWS, 1)
         self._rows_spin.set_value(self._rows)
         self._rows_spin.set_tooltip_text("Tracks oder Alben je Label, z. B. alle Tracks einer Plattenseite. "
@@ -233,7 +234,7 @@ class LabelPrintWindow(Gtk.Window):
         items = self._items()
         shared = renderer.column_widths(items) if self._uniform.get_active() else None
         return [(group, shared or renderer.column_widths(group))
-                for group in lr.pairs(items, renderer.rows)]
+                for group in lr.pairs(items, renderer.per_label)]
 
     @property
     def _layout(self):
@@ -288,6 +289,12 @@ class LabelPrintWindow(Gtk.Window):
                 box.append(spin)
                 box.append(Gtk.Label(label="mm"))
                 grid.attach(box, 3, row, 1, 1)
+            if "line" in entry:
+                line = Gtk.DropDown.new_from_strings(["oben", "unten"])
+                line.set_selected(entry["line"] - 1)
+                line.set_tooltip_text("Zeile auf dem Label")
+                line.connect("notify::selected", self._on_column_line, entry)
+                grid.attach(line, 4, row, 1, 1)
             if "variant" in entry:
                 choices = lr.VARIANTS[key]
                 drop = Gtk.DropDown.new_from_strings([title for _v, title in choices])
@@ -311,6 +318,10 @@ class LabelPrintWindow(Gtk.Window):
 
     def _on_column_variant(self, drop, _pspec, entry):
         entry["variant"] = lr.VARIANTS[entry["key"]][drop.get_selected()][0]
+        self._layout_changed()
+
+    def _on_column_line(self, drop, _pspec, entry):
+        entry["line"] = drop.get_selected() + 1
         self._layout_changed()
 
     def _on_rows_changed(self, spin):
@@ -431,6 +442,8 @@ class LabelPrintWindow(Gtk.Window):
             self._previews.append(frame)
         count = len(surfaces)
         albums = self._mode == "albums"
+        self._rows_label.set_visible(not albums)       # Alben: immer ein Exemplar auf zwei Zeilen
+        self._rows_spin.set_visible(not albums)
         one, many = ("Exemplar", "Exemplare") if albums else ("Track", "Tracks")
         items = self._items()
         text = f"{len(items)} {one if len(items) == 1 else many}"
@@ -444,7 +457,7 @@ class LabelPrintWindow(Gtk.Window):
             width, height = labelsheet.default_page_size()
             wanted = self._scale.get_value() / 100
             pages, scale = labelsheet.page_count(renderer, self._labels(renderer), wanted, width, height)
-            per = self._rows
+            per = 1 if albums else self._rows
             text += (f" ({per} {one if per == 1 else many} je Label), etwa {pages} Seite{'n' if pages != 1 else ''}. "
                      "Jedes Label bekommt einen grauen Rahmen zum Ausschneiden; Papier und Drucker "
                      "wählst du im Druckdialog.")
@@ -454,7 +467,8 @@ class LabelPrintWindow(Gtk.Window):
             if not self._color.get_active():
                 text += " Ohne Farbe wird der Farbpunkt zu einer Graustufe."
         else:
-            text += (f" (12-mm-Band, zwei {many} je Label). Die Vorschau zeigt den Schwarzweiß-Druck: "
+            text += ((" (12-mm-Band, ein Exemplar je Label auf zwei Zeilen)." if albums
+                      else f" (12-mm-Band, zwei {many} je Label).") + " Die Vorschau zeigt den Schwarzweiß-Druck: "
                      "Der Farbpunkt wird zu einer Graustufe (Blau am dunkelsten, Gelb am hellsten).")
         if albums and without:
             text += (f"\n{without} " + ("Album" if without == 1 else "Alben") +
