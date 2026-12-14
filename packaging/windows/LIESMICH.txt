@@ -27,4 +27,19 @@ Labeldruck (Brother P-touch Cube PT-P300BT)
    Rechtsklick > "Labels drucken ..."). Ohne Markierung werden alle angezeigten
    Tracks gedruckt. Den COM-Port eintragen, "Drucker prüfen", dann "Drucken".
 
+Lizenz
+------
+Back2Back ist freie Software unter der GNU General Public License, Version 3
+oder später (GPL-3.0-or-later), siehe LICENSE.txt. Quelltext:
+https://github.com/dj-aarogya/back2back
+
+Mitgelieferte Bibliotheken (u. a. GTK, GStreamer, Python, NumPy, Mutagen,
+pyserial) stehen unter ihren eigenen Lizenzen. Die Texte liegen im Ordner
+"Lizenzen", die Paketversionen in Lizenzen\PAKETE.txt. Den Quelltext dieser
+Bibliotheken gibt es über das MSYS2-Projekt (https://packages.msys2.org).
+
+Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx, iTunes und Brother
+P-touch sind Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges
+Projekt und steht in keiner Verbindung zu diesen Unternehmen oder Projekten.
+
 Version: siehe VERSION.txt

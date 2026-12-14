@@ -65,6 +65,12 @@ jobs:
           pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/windows/back2back.spec
           printf '%s\n' "$VERSION" > dist/Back2Back/VERSION.txt
           cp packaging/windows/LIESMICH.txt dist/Back2Back/
+          cp LICENSE dist/Back2Back/LICENSE.txt
+          # Lizenztexte der mitgelieferten Bibliotheken (GTK, GStreamer, Python, NumPy, Mutagen, …)
+          mkdir -p dist/Back2Back/Lizenzen
+          if [ -d /ucrt64/share/licenses ]; then cp -r /ucrt64/share/licenses/. dist/Back2Back/Lizenzen/; fi
+          pacman -Q > dist/Back2Back/Lizenzen/PAKETE.txt
+          ls dist/Back2Back/Lizenzen | wc -l
           du -sh dist/Back2Back
 
       - name: Selbsttest der EXE
