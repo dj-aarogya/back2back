@@ -215,8 +215,8 @@ class SyncWindow(Gtk.Window):
             self._changes, notes = ex.plan_itunes(
                 self.records, r, self._modes(),
                 added=opts["added"], format_of=importer.format_from_tag,
-                new_copy=lambda fmt, label, catalog, released: Copy(
-                    format=fmt, label=label, catalog_number=catalog, date_released=released))
+                new_copy=lambda fmt, label, catalog: Copy(
+                    format=fmt, label=label, catalog_number=catalog))
             self._nodes = []
             if opts["playlists"]:
                 mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
@@ -237,8 +237,8 @@ class SyncWindow(Gtk.Window):
                 grid=opts["grid"], cues=opts["cues"], replace=opts["replace"],
                 shift=self._shift_for, modes=self._modes(), added=opts["added"],
                 format_of=importer.format_from_tag,
-                new_copy=lambda fmt, label, catalog, released: Copy(
-                    format=fmt, label=label, catalog_number=catalog, date_released=released))
+                new_copy=lambda fmt, label, catalog: Copy(
+                    format=fmt, label=label, catalog_number=catalog))
             self._nodes = []
             if opts["playlists"] and self.rekordbox is not None:
                 mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}

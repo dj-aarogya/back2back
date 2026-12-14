@@ -479,7 +479,7 @@ def export_tracks_from_library(tracks):
             album_artist=track.album_artist, genre=genres[0] if genres else "",
             label=copy.label if copy else "", comment=copy.catalog_number if copy else "",
             key=keys.convert(track.musical_key), number=_digits(track.number), disc=_digits(track.disc),
-            year=_year(copy.date_released if copy else ""), bpm=track.bpm, duration=float(track.duration or 0),
+            year=_year(track.year or (copy.date_released if copy else "")), bpm=track.bpm, duration=float(track.duration or 0),
             date_added=track.date_added, grid=track.grid, cues=list(track.cues),
             rating=track.rating, color=COLOR_IDS.get(track.color, 0),
             cover=track.cover_path(), source_id=track.id, **info))

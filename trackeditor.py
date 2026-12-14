@@ -35,6 +35,7 @@ TRACK_FIELDS = [
     Field("favorite",     "Favorit",         "bool"),
     Field("rating",       "Bewertung",       "choice", False, RATING_CHOICES),
     Field("color",        "Farbe",           "color",  False, color_choices),   # eigene Namen
+    Field("year",         "Erscheinungsjahr", "year"),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -51,13 +52,15 @@ COPY_FIELDS = [
     Field("date_gone",        "Abgangsdatum",      "date"),
     Field("label",            "Label",             "text"),
     Field("catalog_number",   "Katalognummer",     "text"),
-    Field("date_released",    "Erschienen",        "date"),
+    Field("date_released",    "Erschienen (Ausgabe)", "date"),
     Field("location",         "Standort",          "text"),
     Field("note",             "Notiz",             "text"),
 ]
 
 HINTS = {
     "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
+    "year": "Jahr der Originalveröffentlichung (JJJJ)",
+    "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
     "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
                "Die Artist-Tabelle ordnet den Track jedem dieser Künstler zu; ist das Feld leer, "
@@ -294,6 +297,10 @@ class FieldForm(Gtk.Grid):
         if kind == "date":
             normalized = normalize_date(text)
             return None if normalized is None else (normalized, normalized)
+        if kind == "year":
+            text = text.strip()
+            ok = len(text) == 4 and text.isascii() and text.isdigit()
+            return (text, text) if ok else None
         if kind in ("genres", "artists"):
             normalized = normalize_genres(text)
             return normalized, normalized

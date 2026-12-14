@@ -180,6 +180,7 @@ class Track(GObject.Object):
     duration = GObject.Property(type=int, default=0)           # Sekunden
     path = GObject.Property(type=str, default="")              # Audiodatei
     date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
+    year = GObject.Property(type=str, default="")              # Erscheinungsjahr (Original, JJJJ)
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart
@@ -191,7 +192,7 @@ class Track(GObject.Object):
     label = GObject.Property(type=str, default="")             # vom ersten Exemplar
     catalog_number = GObject.Property(type=str, default="")
     date_purchased = GObject.Property(type=str, default="")
-    date_released = GObject.Property(type=str, default="")
+    date_released = GObject.Property(type=str, default="")     # Erscheinungsjahr, sonst vom ersten Exemplar
     position = GObject.Property(type=int, default=0)           # Position in der angezeigten Liste
 
     def __init__(self, track_id, **props):
@@ -221,12 +222,12 @@ class Track(GObject.Object):
         return candidate if os.path.isfile(candidate) else ""
 
     def acquisition_dates(self):
-        """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (bei File-Exemplaren ohne
-        Kaufdatum das Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks."""
+        """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (ohne Kaufdatum das
+        Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks."""
         dates = []
         for copy in self.copies:
             if copy.status == "owned":
-                date = copy.date_purchased or (self.date_added if copy.format == "file" else "")
+                date = copy.date_purchased or self.date_added
                 if date and date not in dates:
                     dates.append(date)
         if not dates and self.date_added:
@@ -262,7 +263,7 @@ class Track(GObject.Object):
         self.label = primary.label if primary else ""
         self.catalog_number = primary.catalog_number if primary else ""
         self.date_purchased = primary.date_purchased if primary else ""
-        self.date_released = primary.date_released if primary else ""
+        self.date_released = self.year or (primary.date_released if primary else "")
 
     def apply_changes(self, changes):
         """Übernimmt Änderungen aus dem Editor.

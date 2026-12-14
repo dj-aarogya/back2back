@@ -61,7 +61,7 @@ _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist"
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers")
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
-COPY_KEYS = ("label", "catalog_number", "date_released")
+COPY_KEYS = ("label", "catalog_number")
 
 COMPILATIONS_FOLDER = "Compilations"
 TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahlen); 0 = aus
@@ -241,7 +241,7 @@ def read_tags(path):
 
     released = normalize_date(first("date")[:10])  # "1969", "1969-09" oder "1969-09-26"
     if released:
-        props["date_released"] = released
+        props["year"] = released[:4]              # Erscheinungsjahr des Tracks (Original)
 
     formats = []
     composer_format = format_from_tag(first("composer"))

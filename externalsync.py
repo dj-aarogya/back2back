@@ -54,7 +54,7 @@ class Record:
     disc: str = ""
     compilation: bool = False
     favorite: bool = False             # iTunes: Gefällt mir (Loved / Favorited)
-    date_released: str = ""            # Jahr
+    year: str = ""                     # Erscheinungsjahr
     rating: int = 0                    # Sterne 0 bis 5
     color: str = ""                    # Rekordbox: Farbmarkierung (Schlüssel wie models.TRACK_COLORS)
     composer: str = ""                 # Komponist = Format des ersten Exemplars
@@ -213,7 +213,7 @@ def read_itunes(path):
             number=str(t.get("Track Number") or ""), disc=str(t.get("Disc Number") or ""),
             compilation=bool(t.get("Compilation")),
             favorite=bool(t.get("Loved") or t.get("Favorited")),
-            date_released=str(t.get("Year") or ""),
+            year=str(t.get("Year") or ""),
             rating=0 if t.get("Rating Computed") else stars_from_percent(t.get("Rating")),
             composer=(t.get("Composer") or "").strip(),
             sort_composer=(t.get("Sort Composer") or "").strip(),
@@ -397,7 +397,7 @@ def read_rekordbox(path):
             path=path_from_location(el.get("Location")),
             title=el.get("Name", ""), artist=el.get("Artist", ""), album=el.get("Album", ""),
             genre=el.get("Genre", "") or "", number=_number(el.get("TrackNumber")),
-            disc=_number(el.get("DiscNumber")), date_released=_number(el.get("Year")),
+            disc=_number(el.get("DiscNumber")), year=_number(el.get("Year")),
             date_added=(el.get("DateAdded") or "")[:10],
             label=(el.get("Label") or el.get("Grouping") or "").strip(),
             catalog_number=_first_line(el.get("Comments")),
@@ -675,7 +675,7 @@ TAG_FIELDS = (
     ("compilation", "Compilation", "track"),
     ("favorite", "Favorit (iTunes: Gefällt mir)", "track"),
     ("rating", "Bewertung", "track"),
-    ("date_released", "Erscheinungsdatum", "owned"),
+    ("year", "Erscheinungsjahr", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
     ("date_purchased", "Kaufdatum", "file"),
@@ -692,7 +692,7 @@ REKORDBOX_FIELDS = (
     ("disc", "Disc-Nr.", "track"),
     ("rating", "Bewertung", "track"),
     ("color", "Farbe", "track"),
-    ("date_released", "Erscheinungsdatum (Jahr)", "owned"),
+    ("year", "Erscheinungsjahr", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer (Kommentar)", "owned"),
     ("copies", "Exemplare (Composer)", "special"),
@@ -732,7 +732,7 @@ def _is_set(name, value):
 
 def differs(name, current, new):
     """Weicht der iTunes-Wert vom Wert der Mediathek ab? (Genre: genügt, wenn er unter den Genres ist;
-    Erscheinungsdatum: "1969" passt zu "1969-09-26".)"""
+    Erscheinungsjahr: nur die Jahreszahl zählt.)"""
     if name in BOOL_FIELDS:
         return bool(current) != bool(new)
     if name in INT_FIELDS:
@@ -741,8 +741,8 @@ def differs(name, current, new):
     if name == "genre":
         have = [g.strip().casefold() for g in current.split(";") if g.strip()]
         return bool(have) if not new else new.casefold() not in have
-    if name == "date_released":
-        return bool(current) if not new else not current.startswith(new)
+    if name == "year":
+        return current[:4] != new[:4]
     return current != new
 
 
@@ -765,7 +765,7 @@ def plan_itunes(records, result, modes=None, *, added=True, format_of=None, new_
     früher) und die Kennung.
 
     Exemplare: format_of(text) -> Format-Schlüssel (importer.format_from_tag), new_copy(format,
-    label, catalog_number, date_released) -> neues Exemplar. Fehlt dem Track ein Exemplar mit einem
+    label, catalog_number) -> neues Exemplar. Fehlt dem Track ein Exemplar mit einem
     Format aus Composer/Sort Composer, wird es angelegt ("fill" und "replace"). Exemplare, die iTunes
     nicht mehr nennt, werden nie gelöscht, sondern nur in Hinweise["extras"] aufgeführt.
 
@@ -804,7 +804,7 @@ def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source
         notes["diffs"]["copies"] += 1
         if modes["copies"] == "off":
             continue
-        values = [itunes_value(recs, n) for n in ("label", "catalog_number", "date_released")]
+        values = [itunes_value(recs, n) for n in ("label", "catalog_number")]
         copy = new_copy(fmt, *values)
         changes.append(Change("copies", track, _append_copy(track, copy), ", ".join(have), fmt))
     extra = [c.format for c in owned if wanted and c.format not in wanted]
