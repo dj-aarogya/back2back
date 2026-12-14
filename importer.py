@@ -36,7 +36,7 @@ import shutil
 from collections import namedtuple
 
 import artistnames
-from models import RATING_MAX, Copy, Track, normalize_genres, normalize_rating
+from models import RATING_MAX, Copy, Track, normalize_genres, normalize_isrc, normalize_rating
 from autolists import normalize_date
 
 # Schreibweisen in den Tags -> interner Schlüssel des Formats
@@ -56,7 +56,7 @@ FRONT_COVER = 3                      # Bildtyp "Cover (vorne)" in ID3 und FLAC
 _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
                "tracknumber": "TRCK", "composer": "TCOM", "composersort": "TSOC",
                "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
-               "discnumber": "TPOS"}
+               "discnumber": "TPOS", "isrc": "TSRC"}
 
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers")
 
@@ -126,6 +126,12 @@ def _register_id3_keys():
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
     EasyID3.RegisterKey("popm_rating", _popm_rating)
+    try:                                               # m4a: ISRC als iTunes-Freiform-Atom
+        from mutagen.easymp4 import EasyMP4Tags
+        if "isrc" not in EasyMP4Tags.Get:
+            EasyMP4Tags.RegisterFreeformKey("isrc", "ISRC")
+    except ImportError:
+        pass
     _id3_keys_registered = True
 
 
@@ -238,6 +244,12 @@ def read_tags(path):
     lines = first("comment").splitlines()          # Kommentar: nur die erste Zeile
     if lines and lines[0].strip():
         props["catalog_number"] = lines[0].strip()
+
+    for text in values("isrc"):                    # erste gültige ISRC
+        isrc = normalize_isrc(text)
+        if isrc:
+            props["isrc"] = isrc
+            break
 
     released = normalize_date(first("date")[:10])  # "1969", "1969-09" oder "1969-09-26"
     if released:

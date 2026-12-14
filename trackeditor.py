@@ -12,7 +12,7 @@ import keys
 from autolists import normalize_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
                     STATUS_LABELS, color_choices, format_bpm, format_rating, normalize_genres,
-                    parse_genres)
+                    normalize_isrc, parse_genres)
 
 # Art: text, genres, artists, key, int, float, bool, date, path, choice oder color (dann mit
 # choices = [(Schlüssel, Beschriftung)] oder einer Funktion, die sie liefert; color zeigt vor der
@@ -36,6 +36,7 @@ TRACK_FIELDS = [
     Field("rating",       "Bewertung",       "choice", False, RATING_CHOICES),
     Field("color",        "Farbe",           "color",  False, color_choices),   # eigene Namen
     Field("year",         "Erscheinungsjahr", "year"),
+    Field("isrc",         "ISRC",            "isrc"),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -60,6 +61,7 @@ COPY_FIELDS = [
 HINTS = {
     "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
     "year": "Jahr der Originalveröffentlichung (JJJJ)",
+    "isrc": "Kennung der Aufnahme, 12 Zeichen, z. B. DEA123456789 (Bindestriche werden entfernt)",
     "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
     "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
@@ -296,6 +298,9 @@ class FieldForm(Gtk.Grid):
             return {"int": 0, "bpm": 0.0, "float": None}.get(kind, ""), ""
         if kind == "date":
             normalized = normalize_date(text)
+            return None if normalized is None else (normalized, normalized)
+        if kind == "isrc":
+            normalized = normalize_isrc(text)
             return None if normalized is None else (normalized, normalized)
         if kind == "year":
             text = text.strip()

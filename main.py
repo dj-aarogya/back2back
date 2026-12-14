@@ -21,6 +21,9 @@ import mixxxdialog
 import mixxxsync
 import netdialog
 import netsync
+import purchases
+import tidal
+import tidaldialog
 import exportdialog
 import externalsync
 import keys
@@ -130,6 +133,7 @@ def on_activate(app):
         """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
         owned, gone, all_rows, favorites = [], [], [], []
         undigitized = {}                                        # Format: Tracks ohne Audiodatei
+        wanted = []                                             # Tracks mit gesuchtem Exemplar
         for track in library.values():
             for copy in track.copies:
                 if copy.status == "owned":
@@ -139,8 +143,12 @@ def on_activate(app):
                         ids = undigitized.setdefault(copy.format, [])
                         if track.id not in ids:
                             ids.append(track.id)
-                else:
+                elif copy.status != "wanted":
                     gone.append((copy.status, track.id))
+            if track.has_wanted_copy():
+                wanted.append(track.id)
+            if track.is_wanted():                               # nur auf der Wunschliste
+                continue
             dates = track.acquisition_dates()
             all_rows.extend((date, track.id) for date in dates or [""])
             if track.favorite:
@@ -148,7 +156,7 @@ def on_activate(app):
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
-                          undigitized=undigitized)
+                          undigitized=undigitized, wanted=wanted)
 
     refresh_groups()
     collapsed = settings.get("collapsed_sources")
@@ -569,7 +577,7 @@ def on_activate(app):
             return
         new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
         sl.set_sync_lists("mixxx", {"missing": [t.id for t in library.values()
-                                                if t.id not in report["present"]]})
+                                                if t.id not in report["present"] and not t.is_wanted()]})
         try:
             save_now()                                          # erst die Mediathek, dann der Stand
             mixxxsync.save_base(mixxx_base_file, new_base)
@@ -673,6 +681,317 @@ def on_activate(app):
                 detail += (f"\n{unclear} davon mehrdeutig (gleicher Dateiname mehrfach) – bitte im "
                            "Track-Editor von Hand zuordnen.")
             show_info("Fehlende Dateien gesucht", detail)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- Käufe aus den Download-Ordnern (Beatport, Bandcamp, Tidal) ----
+    purchases_file = os.path.join(os.path.dirname(DATA_FILE), "kaeufe.json")
+
+    def take_purchases(ask=True):
+        """Neue Dateien in den Download-Ordnern als Käufe übernehmen. ask: erst nachfragen und
+        auch melden, wenn nichts Neues da ist (sonst nur melden, was übernommen wurde)."""
+        folders = purchases.folders_from(settings)
+        if not folders:
+            if ask:
+                show_info("Neue Käufe übernehmen",
+                          "Bitte zuerst in den Einstellungen (Reiter „Käufe“) mindestens einen "
+                          "Download-Ordner wählen.")
+                open_preferences(tab="purchases")
+            return GLib.SOURCE_REMOVE
+        seen = purchases.load_seen(purchases_file)
+        files, zips = purchases.find_new(folders, seen)
+        if zips:
+            for _shop, path in zips:
+                purchases.extract_zip(path)
+                seen.add(path)
+            files, _zips = purchases.find_new(folders, seen)
+        if not files:
+            remember_seen(seen)
+            if ask:
+                show_info("Neue Käufe übernehmen", "In den Download-Ordnern ist nichts Neues.")
+            return GLib.SOURCE_REMOVE
+        if not ask:
+            process_purchases(files, seen, announce=False)
+            return GLib.SOURCE_REMOVE
+        counts = {}
+        for shop, _path in files:
+            counts[shop] = counts.get(shop, 0) + 1
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"{len(files)} neue Datei(en) in den Download-Ordnern")
+        dialog.set_detail(" · ".join(f"{purchases.SHOP_NAMES[k]}: {n}" for k, n in counts.items())
+                          + "\n\n„Übernehmen“ legt Käufe an (Händler = Shop, Kaufdatum = Dateidatum) "
+                          "und erfüllt passende Tracks der Wunschliste. „Als bekannt merken“ übernimmt "
+                          "nichts, z. B. für ältere Käufe, die schon anders in der Mediathek sind.")
+        dialog.set_buttons(["Abbrechen", "Als bekannt merken", "Übernehmen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(2)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                seen.update(path for _shop, path in files)
+                remember_seen(seen)
+            elif choice == 2:
+                process_purchases(files, seen, announce=True)
+        dialog.choose(win, None, done)
+        return GLib.SOURCE_REMOVE
+
+    def remember_seen(seen):
+        try:
+            purchases.save_seen(purchases_file, seen)
+        except OSError as err:
+            print("Liste der übernommenen Käufe nicht gespeichert:", err)
+
+    def process_purchases(files, seen, announce):
+        shop_of = dict((path, shop) for shop, path in files)
+        result = importer.import_paths(
+            [path for _shop, path in files], library, default_format="file",
+            artist_exceptions=artistnames.exceptions_from(settings), save_covers=False)
+        base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
+        added, fulfilled, problems = [], [], list(result.problems)
+        duplicates, completed = 0, 0
+        for track in result.new:
+            source = track.path
+            shop = shop_of.get(source, "")
+            date = purchases.purchase_date(source)
+            wanted = purchases.find_wanted(
+                track, [t for t in library.values() if t.has_wanted_copy()])
+            existing = None if wanted is not None else purchases.find_existing(
+                track, [t for t in library.values() if not t.is_wanted()] + added)
+            if existing is not None:                            # schon da (z. B. früher von Hand importiert)
+                duplicates += 1
+                completed += purchases.complete(existing, shop, date)
+                continue
+            if base:                                            # wie beim Import: in den Basis-Pfad
+                try:
+                    dest = importer.copy_into_library(source, track, base)
+                except OSError as err:
+                    problems.append(f"{os.path.basename(source)}: {err}")
+                else:
+                    if dest != source:
+                        track.origin, track.path = source, dest
+            if settings.get("save_covers", True) and not os.path.exists(
+                    os.path.join(os.path.dirname(track.path), "cover.png")):
+                cover = importer.read_cover(source)
+                if cover:
+                    importer.save_embedded_cover(cover, os.path.dirname(track.path))
+            if wanted is not None:
+                purchases.fulfil(wanted, track, shop, date)
+                fulfilled.append(wanted)
+            else:
+                track.copies = [purchases.purchase_copy(track, shop, date)]
+                track.update_summary()
+                library[track.id] = track
+                added.append(track)
+        seen.update(path for _shop, path in files)
+        remember_seen(seen)
+        if added or fulfilled or completed:
+            library_changed()
+        if not announce and not (added or fulfilled):
+            return
+        lines = [f"Neu in der Mediathek: {len(added)}",
+                 f"Von der Wunschliste gekauft: {len(fulfilled)}"]
+        lines += [f"  {t.artist} – {t.title}" for t in fulfilled[:10]]
+        if duplicates:
+            lines.append(f"Gleicher Track schon in der Mediathek (nicht doppelt angelegt): {duplicates}"
+                         + (f", davon {completed} um Händler und Kaufdatum ergänzt" if completed else ""))
+        known = len(files) - len(result.new)
+        if known:
+            lines.append(f"Schon in der Mediathek: {known}")
+        lines += problems[:5]
+        show_info("Neue Käufe übernommen" if announce else "Neue Käufe automatisch übernommen",
+                  "\n".join(lines))
+
+    # ---- Abgleich mit Tidal ----
+    tidal_token_file = os.path.join(os.path.dirname(DATA_FILE), "tidal-anmeldung.json")
+
+    def start_tidal(retry=True):
+        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
+        if not client_id:
+            show_info("Mit Tidal abgleichen",
+                      "Bitte zuerst in den Einstellungen (Reiter „Tidal“) die Client-ID aus dem "
+                      "Tidal-Entwicklerportal eintragen.")
+            open_preferences(tab="tidal")
+            return
+        tokens = tidal.load_tokens(tidal_token_file)
+        if not tokens.get("refresh_token"):
+            tidal_login(client_id, lambda: start_tidal(retry=False))
+            return
+        client = tidal.Client(client_id, tokens,
+                              on_tokens=lambda t: tidal.save_tokens(tidal_token_file, t))
+        progress = tidaldialog.ProgressWindow(win, "Verbindung zu Tidal …")
+        progress.present()
+
+        def work():
+            try:
+                data = tidal.load_all(client, lambda text: GLib.idle_add(progress.set_text, text))
+            except tidal.LoginRequired as err:
+                GLib.idle_add(failed, err, True)
+                return
+            except tidal.TidalError as err:
+                GLib.idle_add(failed, err, False)
+                return
+            GLib.idle_add(loaded, data)
+
+        def failed(err, login):
+            progress.destroy()
+            if progress.cancelled:
+                return GLib.SOURCE_REMOVE
+            if login and retry:                                 # Anmeldung abgelaufen: neu anmelden
+                tidal.forget_tokens(tidal_token_file)
+                tidal_login(client_id, lambda: start_tidal(retry=False))
+            else:
+                show_info("Abgleich mit Tidal fehlgeschlagen", str(err))
+            return GLib.SOURCE_REMOVE
+
+        def loaded(data):
+            progress.destroy()
+            if not progress.cancelled:
+                tree = tidal_tree()
+                tidaldialog.TidalWindow(win, data, list(library.values()), settings,
+                                        lambda selected, wishlist: apply_tidal(data, selected, wishlist, tree),
+                                        push_tree=tree).present()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def tidal_login(client_id, then):
+        """Anmeldung im Browser (PKCE); then() danach, wenn sie geklappt hat."""
+        redirect = (settings.get(tidal.REDIRECT_SETTING) or "").strip() or tidal.REDIRECT_DEFAULT
+        try:
+            tidal.redirect_port(redirect)
+        except tidal.TidalError as err:
+            show_info("Anmeldung bei Tidal", str(err))
+            return
+        verifier, challenge = tidal.new_pkce()
+        state = tidal.secrets.token_urlsafe(16)
+        url = tidal.authorize_url(client_id, redirect, challenge, state)
+        progress = tidaldialog.ProgressWindow(
+            win, "Bitte im Browser bei Tidal anmelden und den Zugriff erlauben …")
+        progress.present()
+
+        def open_browser():
+            try:
+                Gio.AppInfo.launch_default_for_uri(url, None)
+            except GLib.Error:
+                import webbrowser
+                webbrowser.open(url)
+            return GLib.SOURCE_REMOVE
+
+        def work():
+            try:
+                code = tidal.wait_for_code(redirect, state, lambda: progress.cancelled,
+                                           ready=lambda: GLib.idle_add(open_browser))
+                tokens = tidal.exchange_code(client_id, redirect, code, verifier)
+                tidal.save_tokens(tidal_token_file, tokens)
+            except (tidal.TidalError, OSError) as err:
+                GLib.idle_add(done, err)
+                return
+            GLib.idle_add(done, None)
+
+        def done(err):
+            cancelled = progress.cancelled
+            progress.destroy()
+            if err is not None:
+                if not cancelled:
+                    show_info("Anmeldung bei Tidal fehlgeschlagen", str(err))
+            else:
+                then()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def tidal_tree():
+        """Auswahl der Playlists, die nach Tidal gehen (anfangs keine); „Abgleich → Tidal“ fehlt."""
+        return CheckTree(
+            sl.visible_sources(), settings.get(tidal.MARKS_SETTING), default=lambda source: False,
+            skip=lambda item: (item.parent_item is sl.sources[SYNC]
+                               and item.title == externalsync.IMPORT_FOLDERS["tidal"]))
+
+    def apply_tidal(data, selected, wishlist, tree=None):
+        pushed = settings.get(tidal.PUSHED_SETTING)
+        pushed = pushed if isinstance(pushed, dict) else {}
+        settings[tidal.SKIP_SETTING] = [key for key, _t, _ids in data["lists"] if key not in selected]
+        settings[tidal.KEEP_SETTING] = [key for key in selected if key in pushed.values()]
+        settings[tidal.WISHLIST_SETTING] = wishlist
+        result = tidal.plan(data, list(library.values()), selected)
+        ids = {tid: track.id for tid, track in result["matched"].items()}
+        created = []
+        if wishlist:
+            next_id = max(library, default=0) + 1
+            for tt in result["new"]:
+                track = Track(next_id, copies=[Copy(format="file", status="wanted", note="Tidal")],
+                              **tidal.wanted_track_props(tt))
+                library[track.id] = track
+                ids[tt.id] = track.id
+                created.append(track)
+                next_id += 1
+        nodes = [{"type": "playlist", "title": title,
+                  "track_ids": list(dict.fromkeys(ids[tid] for tid in tids if tid in ids))}
+                 for title, tids in result["lists"]]
+        folder = sl.import_folder("tidal", create=bool(nodes))
+        if folder is not None:
+            sl.sync_tree(folder, nodes)
+            if not nodes:
+                sl.remove_item(folder)
+        library_changed()
+        summary = (f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
+                   f"In der Mediathek gefunden: {len(result['matched'])}\n"
+                   + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
+                      else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
+        outgoing = []
+        if tree is not None:
+            settings[tidal.MARKS_SETTING] = tree.marks()
+            outgoing = [(" / ".join(path), [library[i] for i in ids if i in library])
+                        for path, ids, _ro in our_playlists(tree)]
+        if not outgoing:
+            show_info("Abgleich mit Tidal angewendet", summary)
+            return
+        known = {track.id: tid for tid, track in tidal.plan(
+            data, list(library.values()), {key for key, _t, _ids in data["lists"]})["matched"].items()}
+        known.update({track_id: tid for tid, track_id in ids.items()})
+        existing = {key for key, _t, _ids in data["lists"]}
+        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
+        if tidal.can_write(tidal.load_tokens(tidal_token_file)):
+            push_tidal(client_id, outgoing, known, pushed, existing, summary)
+        else:                                                   # alte Anmeldung ohne Schreibrecht
+            tidal_login(client_id, lambda: push_tidal(client_id, outgoing, known, pushed, existing, summary))
+
+    def push_tidal(client_id, outgoing, known, pushed, existing, summary):
+        client = tidal.Client(client_id, tidal.load_tokens(tidal_token_file),
+                              on_tokens=lambda t: tidal.save_tokens(tidal_token_file, t))
+        progress = tidaldialog.ProgressWindow(win, "Playlists nach Tidal schreiben …")
+        progress.present()
+
+        def work():
+            try:
+                client.me()
+                new_pushed, report = tidal.push(client, outgoing, known, pushed, existing,
+                                                lambda text: GLib.idle_add(progress.set_text, text))
+            except tidal.TidalError as err:
+                GLib.idle_add(done, None, None, err)
+                return
+            GLib.idle_add(done, new_pushed, report, None)
+
+        def done(new_pushed, report, err):
+            progress.destroy()
+            if err is not None:
+                show_info("Playlists nach Tidal schreiben fehlgeschlagen",
+                          summary + f"\n\nNach Tidal: {err}")
+                return GLib.SOURCE_REMOVE
+            settings[tidal.PUSHED_SETTING] = new_pushed
+            schedule_save()
+            lines = [summary, "",
+                     f"Nach Tidal geschrieben: neu {report['created']} · ersetzt {report['updated']} · "
+                     f"unverändert {report['unchanged']}"]
+            for name, tracks in report["missing"].items():
+                lines.append(f"„{name}“: {len(tracks)} Track(s) ohne Treffer in Tidal, z. B. "
+                             + ", ".join(f"{t.artist} – {t.title}" for t in tracks[:3]))
+            show_info("Abgleich mit Tidal angewendet", "\n".join(lines))
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=work, daemon=True).start()
@@ -803,6 +1122,7 @@ def on_activate(app):
     def open_preferences(_button=None, tab="general"):
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
+            shops_before = {shop for shop, _f in purchases.folders_from(settings)}
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
             settings.update(values)
@@ -819,6 +1139,8 @@ def on_activate(app):
                 deck.notify()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
             schedule_save()
+            if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
+                GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
             if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
 
@@ -1083,12 +1405,14 @@ def on_activate(app):
     header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
                        "Track ohne Datei anlegen",
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
+                 ("Neue Käufe übernehmen …", take_purchases),
                  None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen, "
+    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
-                 ("Mit Mixxx abgleichen …", start_mixxx), None,
+                 ("Mit Mixxx abgleichen …", start_mixxx),
+                 ("Mit Tidal abgleichen …", start_tidal), None,
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
@@ -1163,6 +1487,8 @@ def on_activate(app):
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
+    if settings.get(purchases.AUTO_SETTING):
+        GLib.timeout_add(1500, lambda: take_purchases(ask=False))
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)

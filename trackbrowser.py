@@ -104,11 +104,16 @@ TRACK_COLUMNS = [
     ("date_purchased", "Gekauft",         95,   str,           "text"),
     ("date_released",  "Erschienen",      95,   str,           "text"),
     ("date_added",     "Hinzugefügt",     95,   str,           "text"),
+    ("isrc",           "ISRC",            115,  str,           "text"),
     ("bpm",            "BPM",             60,   format_bpm,    "num"),
     ("musical_key",    "Tonart",          65,   keys.convert,  "key"),
     ("duration",       "Dauer",           70,   _fmt_duration, "num"),
 ]
 
+
+# Spalten, die erst eingeblendet werden, wenn man sie im Spaltenmenü wählt (auch bei gespeicherten
+# Tabellen-Einstellungen, die sie noch nicht kennen)
+HIDDEN_BY_DEFAULT = ("isrc",)
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
 COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "♥ Favorit", "number": "Track-Nr.",
@@ -401,8 +406,8 @@ class TrackBrowser(Gtk.Paned):
     def _source_tracks(self, key):
         """Tracks einer festen Source (Mediathek, Format oder Abgegeben)."""
         lib = self.library
-        if key == LIBRARY:
-            return list(lib.values())
+        if key == LIBRARY:                       # ohne Tracks, die nur auf der Wunschliste stehen
+            return [t for t in lib.values() if not t.is_wanted()]
         if key == GONE:                          # Tracks mit verkauften/verschenkten/verlorenen Exemplaren
             return [t for t in lib.values() if t.has_gone_copy()]
         return [t for t in lib.values() if t.has_owned_copy(key)]
@@ -437,6 +442,8 @@ class TrackBrowser(Gtk.Paned):
         show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
                                                for attr in self._column_checks])
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
+        for attr in HIDDEN_BY_DEFAULT:
+            self.set_column_visible(attr, False)
         buttons = Gtk.Box(spacing=8, margin_top=8, homogeneous=True)
         buttons.append(show_all)
         buttons.append(done)
@@ -598,8 +605,10 @@ class TrackBrowser(Gtk.Paned):
                 self.view.insert_column(index, column)
         hidden = state.get("hidden")
         if isinstance(hidden, list):
+            known = order if isinstance(order, list) else []
             for attr in self._column_checks:
-                self.set_column_visible(attr, attr not in hidden)
+                new = attr in HIDDEN_BY_DEFAULT and attr not in known and attr not in hidden
+                self.set_column_visible(attr, attr not in hidden and not new)
         for attr, width in (state.get("widths") or {}).items():
             if attr in by_attr and isinstance(width, int) and width > 0:
                 by_attr[attr].set_fixed_width(width)
