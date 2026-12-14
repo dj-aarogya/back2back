@@ -2,10 +2,11 @@ name: Windows-Build
 
 # Baut Back2Back für Windows (MSYS2 UCRT64 + PyInstaller), startet die EXE zum Selbsttest und lädt
 # das ZIP als Artefakt hoch. Bei einem Tag „v…“ (z. B. v0.1.0-beta.1) entsteht zusätzlich ein
-# (Vorab-)Release mit dem ZIP.
+# (Vorab-)Release mit dem ZIP. Gebaut wird nur der Branch „windows“; labeldruck wird dort
+# hineingemergt, wenn eine neue Windows-Version entstehen soll (sonst von Hand: workflow_dispatch).
 on:
   push:
-    branches: [labeldruck]
+    branches: [windows]
     tags: ["v*"]
   workflow_dispatch:
 
