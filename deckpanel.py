@@ -229,7 +229,7 @@ class DeckPanel(Gtk.Box):
         track = self._loaded_track
         if track is None or not track.path:
             self._status.set_label("Kein Track mit Audiodatei geladen. Doppelklick oder "
-                                   "Rechtsklick „Analyse und Cues …“ auf einen Track.")
+                                   "Rechtsklick „Im Deck öffnen“ auf einen Track.")
             return
         if self._overview.waveform is not None:
             return
