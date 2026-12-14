@@ -37,7 +37,7 @@ TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration", "date
 FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "Beatgrid",
                 "musical_key": "Tonart", "bpm": "BPM", "rating": "Bewertung", "color": "Farbe",
                 "title": "Titel", "artist": "Artist", "album": "Album", "genre": "Genre",
-                "year": "Erscheinungsjahr", "isrc": "ISRC"}
+                "year": "Erscheinungsjahr", "isrc": "ISRC", "comment": "Kommentar"}
 # Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
 SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
                    "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",

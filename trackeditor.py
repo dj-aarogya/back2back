@@ -37,6 +37,7 @@ TRACK_FIELDS = [
     Field("color",        "Farbe",           "color",  False, color_choices),   # eigene Namen
     Field("year",         "Erscheinungsjahr", "year"),
     Field("isrc",         "ISRC",            "isrc"),
+    Field("comment",      "Kommentar",       "multiline"),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -90,6 +91,23 @@ def copy_summary(copy):
     if copy.price is not None:
         parts.append(f"{_money(copy.price)} €")
     return " · ".join(parts)
+
+
+class MultiLineEntry(Gtk.ScrolledWindow):
+    """Mehrzeiliges Textfeld mit der Schnittstelle eines Gtk.Entry (get_text/set_text)."""
+    def __init__(self):
+        super().__init__(hexpand=True, has_frame=True, min_content_height=64,
+                         hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self._view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False,
+                                  top_margin=4, bottom_margin=4, left_margin=6, right_margin=6)
+        self.set_child(self._view)
+
+    def get_text(self):
+        buffer = self._view.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+
+    def set_text(self, text):
+        self._view.get_buffer().set_text(text or "")
 
 
 class NameList(Gtk.Box):
@@ -233,6 +251,12 @@ class FieldForm(Gtk.Grid):
                     widget.set_active(bool(value))
                     initial = bool(value)
                 widget.connect("toggled", lambda w: w.set_inconsistent(False))
+            elif field.kind == "multiline":
+                widget = MultiLineEntry()
+                initial = "" if mixed else str(value or "")
+                widget.set_text(initial)
+                if mixed:
+                    widget.set_tooltip_text("Mehrere Werte – leer lassen, um nichts zu ändern")
             else:
                 widget = Gtk.Entry(hexpand=True, activates_default=True, width_chars=32)
                 if mixed:
@@ -252,7 +276,7 @@ class FieldForm(Gtk.Grid):
                     holder.append(browse)
 
             caption = Gtk.Label(label=field.label, xalign=1)
-            if isinstance(widget, NameList):
+            if isinstance(widget, (NameList, MultiLineEntry)):
                 caption.set_valign(Gtk.Align.START)
             self.attach(caption, 0, row, 1, 1)
             self.attach(holder or widget, 1, row, 1, 1)

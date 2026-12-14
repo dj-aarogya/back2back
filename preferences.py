@@ -179,6 +179,13 @@ class PreferencesWindow(Gtk.Window):
         import_grid.attach(_note("gilt, wenn weder der Tag „Composer“ ein Format nennt noch "
                                  "eine Source geöffnet ist"), 2, 0, 1, 1)
         import_grid.attach(self._save_covers, 1, 1, 2, 1)
+        self._comment_catalog = Gtk.CheckButton(
+            label="Erste Zeile des Kommentars als Katalognummer der Exemplare übernehmen",
+            active=bool(settings.get("comment_catalog", True)))
+        self._comment_catalog.set_tooltip_text(
+            "Beim Import von Dateien. Der ganze Kommentar landet immer im Feld „Kommentar“. "
+            "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ im jeweiligen Reiter.")
+        import_grid.attach(self._comment_catalog, 1, 2, 2, 1)
 
         # Künstler-Ausnahmen (Import)
         self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
@@ -219,6 +226,14 @@ class PreferencesWindow(Gtk.Window):
         look_grid.attach(self._theme, 1, 0, 1, 1)
         look_grid.attach(Gtk.Label(label="Tonart anzeigen als", xalign=1), 0, 1, 1, 1)
         look_grid.attach(self._key_format, 1, 1, 1, 1)
+        self._text_scale = Gtk.DropDown.new_from_strings([f"{p} %" for p in theme.TEXT_SCALES])
+        current = settings.get("text_scale", 100)
+        self._text_scale.set_selected(theme.TEXT_SCALES.index(current)
+                                      if current in theme.TEXT_SCALES else theme.TEXT_SCALES.index(100))
+        self._text_scale.set_tooltip_text("Größere Schrift für hochauflösende Bildschirme (z. B. 5K). "
+                                          "Tabellen, Knöpfe und Menüs wachsen mit.")
+        look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 2, 1, 1)
+        look_grid.attach(self._text_scale, 1, 2, 1, 1)
 
         return _page(x.note("general"), _heading("Darstellung"), look_grid,
                      _heading("Mediathek-Ordner"), library_box,
@@ -548,6 +563,8 @@ class PreferencesWindow(Gtk.Window):
             "delete_files": DELETE_FILES[self._delete_files.get_selected()][0],
             "default_format": self._format_keys[self._formats.get_selected()],
             "save_covers": self._save_covers.get_active(),
+            "comment_catalog": self._comment_catalog.get_active(),
+            "text_scale": theme.TEXT_SCALES[self._text_scale.get_selected()],
             "backup_keep": int(self._backup_keep.get_value()),
             "sync_itunes_modes": {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
             "sync_itunes_added": self._it_added.get_active(),

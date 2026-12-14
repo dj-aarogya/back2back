@@ -82,6 +82,8 @@ def on_activate(app):
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
+    theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
+    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -1137,6 +1139,8 @@ def on_activate(app):
             models.set_color_names(settings.get("color_names"))
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
+            theme.set_text_scale(settings.get("text_scale", 100))
+            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
             if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
                 keys.set_format(settings.get("key_format"))
                 browser.refresh_keys()
