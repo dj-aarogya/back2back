@@ -181,7 +181,7 @@ def on_activate(app):
         settings["collapsed_sources"] = sl.collapsed_sources()
         settings["sidebar_width"] = paned.get_position()
         settings["browser_height"] = browser.get_position()
-        settings["browser_filters"] = browser.filters_visible
+        settings["browser_filters"] = filters_setting()
         settings["table"] = browser.table_state()
 
     def on_close(_win):
@@ -879,12 +879,33 @@ def on_activate(app):
 
     browser.connect("analyze-requested", on_analyze_requested)
 
+    # Bei offenem Deck sind die Filtertabellen eingeklappt (mehr Platz); beim Schließen kommen sie
+    # wieder, wenn sie vorher offen waren. Gespeichert wird der Zustand ohne Deck.
+    filters_before = {"value": None}
+
+    def filters_setting():
+        if filters_before["value"] is not None and not browser.filters_visible:
+            return filters_before["value"]
+        return browser.filters_visible
+
+    def fold_filters(deck_open):
+        if deck_open and filters_before["value"] is None:
+            filters_before["value"] = browser.filters_visible
+            if browser.filters_visible:
+                browser.set_filters_visible(False)
+        elif not deck_open and filters_before["value"] is not None:
+            before, filters_before["value"] = filters_before["value"], None
+            if before and not browser.filters_visible:
+                browser.set_filters_visible(True)
+
     def on_deck_toggled(button):
         if deck_error is not None and button.get_active():
             button.set_active(False)
             show_info("Deck nicht verfügbar",
                       f"{deck_error}\n\nBenötigt: sudo apt install python3-numpy python3-gi-cairo")
             return
+        if button.get_active() and deck_error is None:
+            fold_filters(True)                      # beim Schließen erst, wenn das Deck weg ist
         if button.get_active() and deck_error is None:
             # Auf kleinen Bildschirmen scrollt das Deck in sich, statt das Fenster über den
             # Bildschirm hinaus wachsen zu lassen: Platz = Bildschirm minus Kopfleiste, Tabellen
@@ -897,6 +918,8 @@ def on_activate(app):
         deck_revealer.set_reveal_child(button.get_active())
 
     deck_toggle.connect("toggled", on_deck_toggled)
+    deck_revealer.connect("notify::child-revealed",
+                          lambda r, _p: None if r.get_child_revealed() else fold_filters(False))
 
     # Änderungen am Deck speichern; die Tabelle (BPM) kurz danach auffrischen
     table_refresh = {"id": 0}
@@ -982,7 +1005,7 @@ def on_activate(app):
 
     def on_table_changed(_w):
         settings["table"] = browser.table_state()                       # gleich sichern, nicht erst beim Schließen
-        settings["browser_filters"] = browser.filters_visible
+        settings["browser_filters"] = filters_setting()
         schedule_save()
 
     browser.connect("table-changed", on_table_changed)
