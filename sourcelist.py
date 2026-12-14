@@ -26,7 +26,10 @@ SOURCES = [
 ]
 
 # Listen je Abgleich-Quelle (Stand des letzten Abgleichs): (Schlüssel, Titel; {} = Name der Quelle)
-SYNC_LISTS = (("missing", "Fehlt in {}"), ("ambiguous", "Unklar zugeordnet"))
+SYNC_LISTS = (("missing", "Fehlt in {}"), ("ambiguous", "Unklar zugeordnet"), ("lost", "Datei fehlt"))
+SYNC_ICONS = {"ambiguous": "dialog-question-symbolic", "lost": "dialog-warning-symbolic"}
+# Einträge unter „Abgleich“ in dieser Reihenfolge; „Dateien“ prüft die Mediathek selbst
+SYNC_FOLDERS = {"files": "Dateien", **IMPORT_FOLDERS}
 
 SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
 
@@ -706,13 +709,13 @@ class SourceList(Gtk.ListView):
         source = self.sources[SYNC]
         store = source.children
         items = [store.get_item(i) for i in range(store.get_n_items())]
-        title = IMPORT_FOLDERS[kind]
+        title = SYNC_FOLDERS[kind]
         for item in items:
             if item.title == title:
                 return item
         if not create:
             return None
-        order = list(IMPORT_FOLDERS.values())
+        order = list(SYNC_FOLDERS.values())
         item = Item(title, "folder-symbolic", key=SYNC, kind="folder")
         item.parent_item = source
         position = sum(1 for i in items if i.title in order and order.index(i.title) < order.index(title))
@@ -733,8 +736,8 @@ class SourceList(Gtk.ListView):
         for key, title in SYNC_LISTS:
             ids = list(lists.get(key) or [])
             if ids:
-                entry = Item(title.format(folder.title), "dialog-question-symbolic" if key == "ambiguous"
-                             else "edit-find-symbolic", key=SYNC, kind="entry", track_ids=ids)
+                entry = Item(title.format(folder.title), SYNC_ICONS.get(key, "edit-find-symbolic"),
+                             key=SYNC, kind="entry", track_ids=ids)
                 entry.parent_item = folder
                 entry.list_key = key
                 store.insert(position, entry)
@@ -809,7 +812,8 @@ class SourceList(Gtk.ListView):
                 node = self._add_node(parent, spec.title, "group", "folder-symbolic")
                 self._add_specs(node, spec.children, leaf_icon)
 
-    def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=()):
+    def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=(),
+                       undigitized=None):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
         owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
@@ -818,6 +822,8 @@ class SourceList(Gtk.ListView):
         library_specs:  Jahre unter "Mediathek" (autolists.time_nodes)
         favorite_specs: Inhalt des automatischen Ordners "Favoriten" unter "Playlists"
                         (autolists.favorites_nodes); der Ordner steht ganz oben
+        undigitized:  {source_key: Track-ids} ohne Audiodatei; als Liste „Nicht digitalisiert“
+                      ganz oben in der Source
         Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum". Die Auswahl in der
         Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
@@ -843,6 +849,9 @@ class SourceList(Gtk.ListView):
                     continue
                 src.children.remove_all()
                 tree, rest = build_date_tree(rows.get(key, []))
+                if (undigitized or {}).get(key):
+                    self._add_node(src, "Nicht digitalisiert", "entry", "folder-download-symbolic",
+                                   track_ids=undigitized[key])
 
                 for year in sorted(tree, reverse=True):               # neueste zuerst
                     y = tree[year]

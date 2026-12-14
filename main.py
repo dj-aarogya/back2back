@@ -2,6 +2,7 @@ import datetime
 import os
 import shutil
 import sqlite3
+import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -43,6 +44,8 @@ DECK_SMALLEST = 200                     # … und mindestens so hoch, auch auf k
 # Diese Sources bekommen eine Ordnerstruktur Jahr/Monat/Tag nach dem Kaufdatum der Exemplare
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
 DATE_SOURCES = ("vinyl", "cd", "cassette", "file")
+UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nicht digitalisiert“
+FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
 
 def as_int(value, default):
     try:
@@ -126,11 +129,16 @@ def on_activate(app):
     def refresh_groups():
         """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
         owned, gone, all_rows, favorites = [], [], [], []
+        undigitized = {}                                        # Format: Tracks ohne Audiodatei
         for track in library.values():
             for copy in track.copies:
                 if copy.status == "owned":
                     date = copy.date_purchased or (track.date_added if copy.format == "file" else "")
                     owned.append((copy.format, date, track.id))
+                    if not track.path and copy.format in UNDIGITIZED_SOURCES:
+                        ids = undigitized.setdefault(copy.format, [])
+                        if track.id not in ids:
+                            ids.append(track.id)
                 else:
                     gone.append((copy.status, track.id))
             dates = track.acquisition_dates()
@@ -139,7 +147,8 @@ def on_activate(app):
                 favorites.append((dates, track.genre_list(), track.id))
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
-                          favorite_specs=autolists.favorites_nodes(favorites))
+                          favorite_specs=autolists.favorites_nodes(favorites),
+                          undigitized=undigitized)
 
     refresh_groups()
     collapsed = settings.get("collapsed_sources")
@@ -200,6 +209,7 @@ def on_activate(app):
     def library_changed():
         """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen."""
         refresh_groups()
+        schedule_file_check()
         item = sl.selected_item() or browser.context
         if item is not None:
             browser.show_item(item, keep_selection=True)
@@ -572,6 +582,100 @@ def on_activate(app):
                   f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
                   f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
                   f"Sicherungen vorher: {backup}\n{mixxx_backup}")
+
+    # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
+    file_check = {"id": 0, "generation": 0}
+
+    def schedule_file_check(delay=FILE_CHECK_DELAY_MS):
+        """Prüft kurz nach der letzten Änderung im Hintergrund, welche Dateien fehlen."""
+        if file_check["id"]:
+            GLib.source_remove(file_check["id"])
+        file_check["id"] = GLib.timeout_add(delay, start_file_check)
+
+    def start_file_check(done=None):
+        file_check["id"] = 0
+        file_check["generation"] += 1
+        generation = file_check["generation"]
+        paths = [(t.id, t.path) for t in library.values() if t.path]
+
+        def work():
+            lost = [tid for tid, path in paths if not os.path.isfile(path)]
+            GLib.idle_add(finish, lost)
+
+        def finish(lost):
+            if generation == file_check["generation"]:          # sonst kommt ein neueres Ergebnis
+                set_lost(lost)
+                if done is not None:
+                    done(lost)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+        return GLib.SOURCE_REMOVE
+
+    def set_lost(lost):
+        folder = sl.import_folder("files")
+        current = sl.sync_lists(folder).get("lost", []) if folder is not None else []
+        if sorted(current) != sorted(lost):                     # sonst bliebe die Auswahl nicht stehen
+            sl.set_sync_lists("files", {"lost": lost})
+            if not lost and folder is not None:
+                sl.remove_item(folder)
+
+    def find_missing():
+        """Fehlende Dateien in einem Ordner (Voreinstellung: Basis-Pfad) suchen: Wo genau eine
+        Datei mit demselben Namen liegt, wird der Pfad des Tracks umgestellt."""
+        dialog = Gtk.FileDialog(title="Fehlende Dateien suchen in …")
+        start = settings.get("library_folder", "")
+        if start and os.path.isdir(start):
+            dialog.set_initial_folder(Gio.File.new_for_path(start))
+
+        def chosen(dlg, result):
+            try:
+                gfile = dlg.select_folder_finish(result)
+            except GLib.Error:
+                return
+            start_file_check(done=lambda lost: search(gfile.get_path(), lost))
+
+        dialog.select_folder(win, None, chosen)
+
+    def search(root, lost):
+        if not lost:
+            show_info("Fehlende Dateien suchen", "Alle Audiodateien sind vorhanden.")
+            return
+        wanted = {}
+        for tid in lost:
+            track = library.get(tid)
+            if track is not None:
+                wanted.setdefault(os.path.basename(track.path).casefold(), []).append(track)
+
+        def work():
+            found = {}
+            for folder, _dirs, files in os.walk(root):
+                for name in files:
+                    key = name.casefold()
+                    if key in wanted:
+                        found.setdefault(key, []).append(os.path.join(folder, name))
+            GLib.idle_add(finish, found)
+
+        def finish(found):
+            moved, unclear = 0, 0
+            for key, tracks in wanted.items():
+                hits = found.get(key, [])
+                if len(hits) == 1 and len(tracks) == 1:
+                    tracks[0].path = hits[0]
+                    moved += 1
+                elif hits:
+                    unclear += len(tracks)
+            rest = len(lost) - moved
+            if moved:
+                library_changed()
+            detail = f"Wiedergefunden: {moved} · weiterhin fehlend: {rest}"
+            if unclear:
+                detail += (f"\n{unclear} davon mehrdeutig (gleicher Dateiname mehrfach) – bitte im "
+                           "Track-Editor von Hand zuordnen.")
+            show_info("Fehlende Dateien gesucht", detail)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- Abgleich im Netzwerk ----
     net_base_file = os.path.join(os.path.dirname(DATA_FILE), "netz-abgleich.json")
@@ -980,11 +1084,13 @@ def on_activate(app):
                        "Track ohne Datei anlegen",
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
                  None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen",
+    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen, "
+                           "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
                  ("Mit Mixxx abgleichen …", start_mixxx), None,
-                 ("Im Netzwerk abgleichen …", start_net)])
+                 ("Im Netzwerk abgleichen …", start_net), None,
+                 ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
                 [("USB-Stick (Pioneer) …", open_export)])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
@@ -1056,6 +1162,7 @@ def on_activate(app):
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
+    schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)
