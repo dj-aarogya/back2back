@@ -179,7 +179,7 @@ class SyncWindow(Gtk.Window):
         matched_ids = {t.id for t, _s, _h in self.result.matched.values()}
         ambiguous_ids = {t.id for _r, tracks in self.result.ambiguous for t in tracks}
         missing = [t for t in self.library.values()
-                   if t.id not in matched_ids and t.id not in ambiguous_ids]
+                   if t.id not in matched_ids and t.id not in ambiguous_ids and not t.is_wanted()]
         self._missing = len(missing)
         self._lists = {"missing": [t.id for t in missing],                # für „Abgleich → …“
                        "ambiguous": [t.id for t in self.library.values() if t.id in ambiguous_ids]}

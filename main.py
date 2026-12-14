@@ -21,6 +21,7 @@ import mixxxdialog
 import mixxxsync
 import netdialog
 import netsync
+import purchases
 import exportdialog
 import externalsync
 import keys
@@ -130,6 +131,7 @@ def on_activate(app):
         """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
         owned, gone, all_rows, favorites = [], [], [], []
         undigitized = {}                                        # Format: Tracks ohne Audiodatei
+        wanted = []                                             # Tracks mit gesuchtem Exemplar
         for track in library.values():
             for copy in track.copies:
                 if copy.status == "owned":
@@ -139,8 +141,12 @@ def on_activate(app):
                         ids = undigitized.setdefault(copy.format, [])
                         if track.id not in ids:
                             ids.append(track.id)
-                else:
+                elif copy.status != "wanted":
                     gone.append((copy.status, track.id))
+            if track.has_wanted_copy():
+                wanted.append(track.id)
+            if track.is_wanted():                               # nur auf der Wunschliste
+                continue
             dates = track.acquisition_dates()
             all_rows.extend((date, track.id) for date in dates or [""])
             if track.favorite:
@@ -148,7 +154,7 @@ def on_activate(app):
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
-                          undigitized=undigitized)
+                          undigitized=undigitized, wanted=wanted)
 
     refresh_groups()
     collapsed = settings.get("collapsed_sources")
@@ -569,7 +575,7 @@ def on_activate(app):
             return
         new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
         sl.set_sync_lists("mixxx", {"missing": [t.id for t in library.values()
-                                                if t.id not in report["present"]]})
+                                                if t.id not in report["present"] and not t.is_wanted()]})
         try:
             save_now()                                          # erst die Mediathek, dann der Stand
             mixxxsync.save_base(mixxx_base_file, new_base)
@@ -676,6 +682,127 @@ def on_activate(app):
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- Käufe aus den Download-Ordnern (Beatport, Bandcamp, Tidal) ----
+    purchases_file = os.path.join(os.path.dirname(DATA_FILE), "kaeufe.json")
+
+    def take_purchases(ask=True):
+        """Neue Dateien in den Download-Ordnern als Käufe übernehmen. ask: erst nachfragen und
+        auch melden, wenn nichts Neues da ist (sonst nur melden, was übernommen wurde)."""
+        folders = purchases.folders_from(settings)
+        if not folders:
+            if ask:
+                show_info("Neue Käufe übernehmen",
+                          "Bitte zuerst in den Einstellungen (Reiter „Käufe“) mindestens einen "
+                          "Download-Ordner wählen.")
+                open_preferences(tab="purchases")
+            return GLib.SOURCE_REMOVE
+        seen = purchases.load_seen(purchases_file)
+        files, zips = purchases.find_new(folders, seen)
+        if zips:
+            for _shop, path in zips:
+                purchases.extract_zip(path)
+                seen.add(path)
+            files, _zips = purchases.find_new(folders, seen)
+        if not files:
+            remember_seen(seen)
+            if ask:
+                show_info("Neue Käufe übernehmen", "In den Download-Ordnern ist nichts Neues.")
+            return GLib.SOURCE_REMOVE
+        if not ask:
+            process_purchases(files, seen, announce=False)
+            return GLib.SOURCE_REMOVE
+        counts = {}
+        for shop, _path in files:
+            counts[shop] = counts.get(shop, 0) + 1
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"{len(files)} neue Datei(en) in den Download-Ordnern")
+        dialog.set_detail(" · ".join(f"{purchases.SHOP_NAMES[k]}: {n}" for k, n in counts.items())
+                          + "\n\n„Übernehmen“ legt Käufe an (Händler = Shop, Kaufdatum = Dateidatum) "
+                          "und erfüllt passende Tracks der Wunschliste. „Als bekannt merken“ übernimmt "
+                          "nichts, z. B. für ältere Käufe, die schon anders in der Mediathek sind.")
+        dialog.set_buttons(["Abbrechen", "Als bekannt merken", "Übernehmen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(2)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                seen.update(path for _shop, path in files)
+                remember_seen(seen)
+            elif choice == 2:
+                process_purchases(files, seen, announce=True)
+        dialog.choose(win, None, done)
+        return GLib.SOURCE_REMOVE
+
+    def remember_seen(seen):
+        try:
+            purchases.save_seen(purchases_file, seen)
+        except OSError as err:
+            print("Liste der übernommenen Käufe nicht gespeichert:", err)
+
+    def process_purchases(files, seen, announce):
+        shop_of = dict((path, shop) for shop, path in files)
+        result = importer.import_paths(
+            [path for _shop, path in files], library, default_format="file",
+            artist_exceptions=artistnames.exceptions_from(settings), save_covers=False)
+        base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
+        added, fulfilled, problems = [], [], list(result.problems)
+        duplicates, completed = 0, 0
+        for track in result.new:
+            source = track.path
+            shop = shop_of.get(source, "")
+            date = purchases.purchase_date(source)
+            wanted = purchases.find_wanted(
+                track, [t for t in library.values() if t.has_wanted_copy()])
+            existing = None if wanted is not None else purchases.find_existing(
+                track, [t for t in library.values() if not t.is_wanted()] + added)
+            if existing is not None:                            # schon da (z. B. früher von Hand importiert)
+                duplicates += 1
+                completed += purchases.complete(existing, shop, date)
+                continue
+            if base:                                            # wie beim Import: in den Basis-Pfad
+                try:
+                    dest = importer.copy_into_library(source, track, base)
+                except OSError as err:
+                    problems.append(f"{os.path.basename(source)}: {err}")
+                else:
+                    if dest != source:
+                        track.origin, track.path = source, dest
+            if settings.get("save_covers", True) and not os.path.exists(
+                    os.path.join(os.path.dirname(track.path), "cover.png")):
+                cover = importer.read_cover(source)
+                if cover:
+                    importer.save_embedded_cover(cover, os.path.dirname(track.path))
+            if wanted is not None:
+                purchases.fulfil(wanted, track, shop, date)
+                fulfilled.append(wanted)
+            else:
+                track.copies = [purchases.purchase_copy(track, shop, date)]
+                track.update_summary()
+                library[track.id] = track
+                added.append(track)
+        seen.update(path for _shop, path in files)
+        remember_seen(seen)
+        if added or fulfilled or completed:
+            library_changed()
+        if not announce and not (added or fulfilled):
+            return
+        lines = [f"Neu in der Mediathek: {len(added)}",
+                 f"Von der Wunschliste gekauft: {len(fulfilled)}"]
+        lines += [f"  {t.artist} – {t.title}" for t in fulfilled[:10]]
+        if duplicates:
+            lines.append(f"Gleicher Track schon in der Mediathek (nicht doppelt angelegt): {duplicates}"
+                         + (f", davon {completed} um Händler und Kaufdatum ergänzt" if completed else ""))
+        known = len(files) - len(result.new)
+        if known:
+            lines.append(f"Schon in der Mediathek: {known}")
+        lines += problems[:5]
+        show_info("Neue Käufe übernommen" if announce else "Neue Käufe automatisch übernommen",
+                  "\n".join(lines))
 
     # ---- Abgleich im Netzwerk ----
     net_base_file = os.path.join(os.path.dirname(DATA_FILE), "netz-abgleich.json")
@@ -803,6 +930,7 @@ def on_activate(app):
     def open_preferences(_button=None, tab="general"):
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
+            shops_before = {shop for shop, _f in purchases.folders_from(settings)}
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
             settings.update(values)
@@ -819,6 +947,8 @@ def on_activate(app):
                 deck.notify()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
             schedule_save()
+            if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
+                GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
             if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
 
@@ -1083,6 +1213,7 @@ def on_activate(app):
     header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
                        "Track ohne Datei anlegen",
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
+                 ("Neue Käufe übernehmen …", take_purchases),
                  None, ("Neuer Track …", new_track)])
     header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
@@ -1163,6 +1294,8 @@ def on_activate(app):
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
+    if settings.get(purchases.AUTO_SETTING):
+        GLib.timeout_add(1500, lambda: take_purchases(ask=False))
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)

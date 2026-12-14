@@ -406,8 +406,8 @@ class TrackBrowser(Gtk.Paned):
     def _source_tracks(self, key):
         """Tracks einer festen Source (Mediathek, Format oder Abgegeben)."""
         lib = self.library
-        if key == LIBRARY:
-            return list(lib.values())
+        if key == LIBRARY:                       # ohne Tracks, die nur auf der Wunschliste stehen
+            return [t for t in lib.values() if not t.is_wanted()]
         if key == GONE:                          # Tracks mit verkauften/verschenkten/verlorenen Exemplaren
             return [t for t in lib.values() if t.has_gone_copy()]
         return [t for t in lib.values() if t.has_owned_copy(key)]

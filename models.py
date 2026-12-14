@@ -19,7 +19,7 @@ import beatgrid
 
 # (Schlüssel, Beschriftung)
 FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Cassette")]
-STATUSES = [("owned", "Im Besitz"), ("sold", "Verkauft"), ("other", "Andere")]
+STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("other", "Andere")]
 FORMAT_LABELS = dict(FORMATS)
 STATUS_LABELS = dict(STATUSES)
 
@@ -141,7 +141,7 @@ class Cue:
 @dataclass
 class Copy:
     format: str = "file"                 # Format = Quelle: vinyl, file, cd, cassette
-    status: str = "owned"                # owned, sold, other (verschenkt, verloren …)
+    status: str = "owned"                # owned, wanted (Wunschliste), sold, other (verschenkt …)
     date_purchased: str = ""             # JJJJ, JJJJ-MM oder JJJJ-MM-TT
     price: Optional[float] = None        # Kaufpreis
     merchant: str = ""                   # Händler
@@ -225,7 +225,10 @@ class Track(GObject.Object):
 
     def acquisition_dates(self):
         """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (ohne Kaufdatum das
-        Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks."""
+        Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks; nur gesuchte Tracks
+        haben keines."""
+        if self.is_wanted():
+            return []
         dates = []
         for copy in self.copies:
             if copy.status == "owned":
@@ -248,7 +251,14 @@ class Track(GObject.Object):
         return any(c.status == "owned" and c.format == fmt for c in self.copies)
 
     def has_gone_copy(self):
-        return any(c.status != "owned" for c in self.copies)
+        return any(c.status not in ("owned", "wanted") for c in self.copies)
+
+    def has_wanted_copy(self):
+        return any(c.status == "wanted" for c in self.copies)
+
+    def is_wanted(self):
+        """Nur gesucht (alle Exemplare „Gesucht“): steht auf der Wunschliste, nicht in der Mediathek."""
+        return bool(self.copies) and all(c.status == "wanted" for c in self.copies)
 
     def update_summary(self):
         """Aktualisiert die abgeleiteten Eigenschaften nach Änderungen an den Exemplaren."""
@@ -259,7 +269,7 @@ class Track(GObject.Object):
         if formats:
             self.formats = ", ".join(FORMAT_LABELS.get(f, f) for f in formats)
         else:
-            self.formats = "(abgegeben)" if self.copies else ""
+            self.formats = ("(gesucht)" if self.is_wanted() else "(abgegeben)") if self.copies else ""
 
         primary = self.primary_copy()
         self.label = primary.label if primary else ""

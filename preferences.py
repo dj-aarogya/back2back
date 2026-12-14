@@ -10,6 +10,7 @@ import keys
 import mixxxdb
 import mixxxdialog
 import netsync
+import purchases
 import theme
 import shortcuts
 from deck import LOOP_SIZES
@@ -76,9 +77,10 @@ class PreferencesWindow(Gtk.Window):
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
         self._mixxx_tree = mixxx_tree
 
-        pages = [self._general_page(settings), self._network_page(settings), *self._sync_pages(settings),
+        pages = [self._general_page(settings), self._network_page(settings),
+                 self._purchases_page(settings), *self._sync_pages(settings),
                  self._deck_page(settings), self._colors_page(settings)]
-        labels = ["Allgemein", "Netzwerk-Sync", "Mixxx", "Rekordbox", "iTunes", "Deck", "Farben"]
+        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Deck", "Farben"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
@@ -86,7 +88,8 @@ class PreferencesWindow(Gtk.Window):
         notebook = self._notebook = Gtk.Notebook(scrollable=True)
         for page, text in zip(pages, labels):
             notebook.append_page(page, Gtk.Label(label=text))
-        wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "mixxx": "Mixxx",
+        wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "purchases": "Käufe",
+                  "mixxx": "Mixxx",
                   "rekordbox": "Rekordbox", "itunes": "iTunes", "deck": "Deck",
                   "colors": "Farben",
                   "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
@@ -383,6 +386,35 @@ class PreferencesWindow(Gtk.Window):
                   "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
                   "Es gleicht immer nur ein Gerät zur selben Zeit ab."))
 
+    def _purchases_page(self, settings):
+        """Download-Ordner der Shops: neue Dateien dort werden als Käufe übernommen."""
+        folders = settings.get(purchases.SETTING)
+        folders = folders if isinstance(folders, dict) else {}
+        self._purchase_entries = {}
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (key, name) in enumerate(purchases.SHOPS):
+            entry = Gtk.Entry(hexpand=True, text=folders.get(key, "") or "",
+                              placeholder_text="Download-Ordner (leer = nicht verwenden)")
+            browse = Gtk.Button(label="…", tooltip_text="Ordner wählen")
+            browse.connect("clicked", self._on_browse_entry, entry)
+            grid.attach(Gtk.Label(label=name, xalign=1), 0, row, 1, 1)
+            grid.attach(entry, 1, row, 1, 1)
+            grid.attach(browse, 2, row, 1, 1)
+            self._purchase_entries[key] = entry
+        self._purchase_auto = Gtk.CheckButton(label="Beim Start neue Käufe automatisch übernehmen",
+                                              active=bool(settings.get(purchases.AUTO_SETTING)))
+        return _page(
+            _heading("Download-Ordner"),
+            _note("Neue Audiodateien in diesen Ordnern werden als Kauf übernommen: ein Exemplar "
+                  "„File“ mit dem Shop als Händler und dem Dateidatum als Kaufdatum. Steht der Track "
+                  "auf der Wunschliste (gleiche ISRC, sonst gleicher Artist und Titel), wird aus "
+                  "„Gesucht“ der Kauf. ZIP-Archive (Bandcamp-Alben) werden entpackt."),
+            grid, self._purchase_auto,
+            _note("Manuell: „Neu → Neue Käufe übernehmen …“. Dateien, die schon einmal angesehen "
+                  "wurden, kommen nicht wieder, auch wenn ihr Track aus der Mediathek gelöscht wird. "
+                  "Mit „Dateien automatisch verwalten“ (Reiter „Allgemein“) werden die Käufe in den "
+                  "Basis-Pfad kopiert."))
+
     def _update_net_audio(self):
         on = self._managed.get_active()
         self._net_audio_sync.set_sensitive(on)
@@ -502,6 +534,10 @@ class PreferencesWindow(Gtk.Window):
             "net_audio": os.path.expanduser(self._net_audio.get_text().strip()),
             "net_device": self._net_device.get_text().strip(),
             "mixxx_autosync": self._mixxx_auto.get_active(),
+            purchases.SETTING: {key: os.path.expanduser(entry.get_text().strip())
+                                for key, entry in self._purchase_entries.items()
+                                if entry.get_text().strip()},
+            purchases.AUTO_SETTING: self._purchase_auto.get_active(),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),
