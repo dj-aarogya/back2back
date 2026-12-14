@@ -1318,6 +1318,12 @@ def on_activate(app):
 
     browser.connect("labels-requested", on_labels_requested)
 
+    def open_labels(*_):
+        tracks = browser._selected_tracks() or [browser.selection.get_item(i)
+                                                for i in range(browser.selection.get_n_items())]
+        if tracks:
+            on_labels_requested(browser, tracks)
+
     # Bei offenem Deck sind die Filtertabellen eingeklappt (mehr Platz); beim Schließen kommen sie
     # wieder, wenn sie vorher offen waren. Gespeichert wird der Zustand ohne Deck.
     filters_before = {"value": None}
@@ -1429,7 +1435,8 @@ def on_activate(app):
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", open_export)])
+                [("USB-Stick (Pioneer) …", open_export),
+                 ("Labels drucken …", open_labels)])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
