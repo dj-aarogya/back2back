@@ -109,7 +109,10 @@ def pairs(tracks, per_label=ROWS):
 
 
 class LabelRenderer:
-    def __init__(self, max_mm=None, font=FONT, font_px=FONT_PX):
+    def __init__(self, max_mm=None, font=FONT, font_px=FONT_PX, paper=False):
+        """paper=True: für normale Drucker (Schrift ohne Hinting, damit Messen und Drucken in
+        jeder Auflösung gleich breit ausfallen; Farbpunkt ohne Raster)."""
+        self.paper = paper
         self.max_px = {k: ptouch.mm_to_dots(v) for k, v in {**DEFAULT_MAX_MM, **(max_mm or {})}.items()}
         self.font = Pango.FontDescription.from_string(font)
         self.font.set_absolute_size(font_px * Pango.SCALE)
@@ -120,8 +123,12 @@ class LabelRenderer:
         layout = PangoCairo.create_layout(cr)
         options = cairo.FontOptions()
         options.set_antialias(cairo.ANTIALIAS_GRAY)
-        options.set_hint_style(cairo.HINT_STYLE_FULL)
-        options.set_hint_metrics(cairo.HINT_METRICS_ON)
+        if self.paper:
+            options.set_hint_style(cairo.HINT_STYLE_NONE)
+            options.set_hint_metrics(cairo.HINT_METRICS_OFF)
+        else:
+            options.set_hint_style(cairo.HINT_STYLE_FULL)
+            options.set_hint_metrics(cairo.HINT_METRICS_ON)
         PangoCairo.context_set_font_options(layout.get_context(), options)
         layout.set_font_description(self.font)
         layout.set_text(text, -1)
@@ -166,6 +173,14 @@ class LabelRenderer:
         cr = cairo.Context(surface)
         cr.set_source_rgb(1, 1, 1)
         cr.paint()
+        self.draw(cr, tracks, widths, color)
+        surface.flush()
+        return surface
+
+    def draw(self, cr, tracks, widths, color=False):
+        """Zeichnet ein Label in einen beliebigen cairo-Kontext (Einheit: Druckpunkte des
+        P-touch, Ursprung links oben, label_width(widths) × HEIGHT), ohne Hintergrund."""
+        cr.save()
         cr.set_source_rgb(0, 0, 0)
         end = ptouch.mm_to_dots(END_MM)
         x = end
@@ -179,8 +194,7 @@ class LabelRenderer:
                 cr.rectangle(x, 0, LINE, HEIGHT)
                 cr.fill()
                 x += LINE
-        surface.flush()
-        return surface
+        cr.restore()
 
     def _draw_cell(self, cr, column, value, x, top, width, color):
         if not value:
@@ -191,6 +205,9 @@ class LabelRenderer:
             cr.save()
             if color and hexvalue:
                 cr.set_source_rgb(*(int(hexvalue[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+            elif hexvalue and self.paper:            # der Drucker rastert selbst
+                gray = color_gray(value)
+                cr.set_source_rgb(gray, gray, gray)
             elif hexvalue:
                 cr.set_antialias(cairo.ANTIALIAS_NONE)  # klare Rasterpunkte für den Druck
                 cr.set_source(_dither_pattern(color_gray(value)))
