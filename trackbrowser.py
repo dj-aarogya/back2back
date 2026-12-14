@@ -1010,7 +1010,7 @@ class TrackBrowser(Gtk.Paned):
         menu = Gio.Menu()
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
-        edit.append("Analyse und Cues …", "tracks.analyze")
+        edit.append("Im Deck öffnen", "tracks.analyze")
         edit.append("Favorit ein/aus", "tracks.favorite")
         stars = Gio.Menu()
         for n in range(RATING_MAX, -1, -1):
