@@ -302,7 +302,7 @@ class PreferencesWindow(Gtk.Window):
                 "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
-        self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree)
+        self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
         # Basis-Pfad im Reiter Allgemein geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
         base_now = lambda *_a: self._mixxx_opts.set_base_folder(
             self._folder.get_text().strip() if self._managed.get_active() else "")

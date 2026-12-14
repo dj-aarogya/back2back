@@ -3,7 +3,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
-from autolists import MONTHS, build_date_tree
+from autolists import MONTHS, build_date_tree, time_nodes
 from externalsync import IMPORT_FOLDERS, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
@@ -138,6 +138,12 @@ class SourceList(Gtk.ListView):
             self.sources[key] = src
         if SYNC in self.sources:
             self.sources[SYNC].children.connect("items-changed", lambda *_a: self._show_sync())
+        # Rechtsklick irgendwo in einer Zeile (auch auf ihrem Rand): schon in der Capture-Phase,
+        # sonst nimmt das Zeilen-Widget der Liste den Klick am Rand für sich
+        list_click = Gtk.GestureClick(button=3)
+        list_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        list_click.connect("pressed", self._on_list_right_click)
+        self.add_controller(list_click)
 
         self.tree = Gtk.TreeListModel.new(
             self.root, False, False,         # passthrough=False, autoexpand=False
@@ -195,10 +201,11 @@ class SourceList(Gtk.ListView):
         hover.connect("notify::contains-pointer", self._on_hover, list_item)
         expander.add_controller(hover)
 
-        # Rechtsklick -> Kontextmenü
+        # Rechtsklick -> Kontextmenü (den Rand der Zeile fängt _on_list_right_click auf)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click, list_item)
         expander.add_controller(click)
+        expander._b2b_list_item = list_item
 
         # Doppelklick -> Umbenennen
         dbl = Gtk.GestureClick(button=1)
@@ -437,7 +444,22 @@ class SourceList(Gtk.ListView):
             return "edit"
         return "derived"                 # automatisch verwaltete Gruppen und Listen
 
-    def _on_right_click(self, gesture, n_press, x, y, list_item):
+    def _on_list_right_click(self, gesture, n_press, x, y):
+        """Rechtsklick irgendwo auf der Höhe einer Zeile (auch auf ihrem Rand oder dem Rand der
+        Liste daneben): wie auf die Zeile selbst."""
+        for px in (x, self.get_width() / 2):
+            widget = self.pick(px, y, Gtk.PickFlags.DEFAULT)
+            while widget is not None and widget is not self:
+                child = widget.get_first_child()
+                list_item = getattr(child, "_b2b_list_item", None) if child is not None else None
+                if list_item is None:
+                    list_item = getattr(widget, "_b2b_list_item", None)
+                if list_item is not None:
+                    self._on_right_click(gesture, n_press, x, y, list_item, origin=self)
+                    return
+                widget = widget.get_parent()
+
+    def _on_right_click(self, gesture, n_press, x, y, list_item, origin=None):
         row = list_item.get_item()
         if row is None:
             return
@@ -448,7 +470,7 @@ class SourceList(Gtk.ListView):
         self._ctx_item = item
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
 
-        ok, pt = gesture.get_widget().compute_point(self, Graphene.Point().init(x, y))
+        ok, pt = (origin or gesture.get_widget()).compute_point(self, Graphene.Point().init(x, y))
         if not ok:
             return
         rect = Gdk.Rectangle()
@@ -817,7 +839,8 @@ class SourceList(Gtk.ListView):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
         owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
-        gone:         Iterable von (status, track_id) für verkaufte/verschenkte/verlorene Exemplare
+        gone:         Iterable von (status, Abgangsdatum, track_id) für verkaufte/verschenkte/verlorene
+                      Exemplare; je Status Jahre des Abgangs (autolists.time_nodes)
         date_sources: Schlüssel der Sources, die eine Struktur Jahr > Monat > Tag bekommen
         library_specs:  Jahre unter "Mediathek" (autolists.time_nodes)
         favorite_specs: Inhalt des automatischen Ordners "Favoriten" unter "Playlists"
@@ -836,11 +859,9 @@ class SourceList(Gtk.ListView):
         rows = {}
         for key, date_text, tid in owned:
             rows.setdefault(key, []).append((date_text, tid))
-        gone_ids = {}
-        for status, tid in gone:
-            ids = gone_ids.setdefault(status, [])
-            if tid not in ids:
-                ids.append(tid)
+        gone_rows = {}                                  # Status -> [(Abgangsdatum, Track-id)]
+        for status, date_gone, tid in gone:
+            gone_rows.setdefault(status, []).append((date_gone, tid))
 
         self._quiet = True
         try:
@@ -875,8 +896,14 @@ class SourceList(Gtk.ListView):
             if gone_src is not None:
                 gone_src.children.remove_all()
                 for status, title in GONE_GROUPS:
-                    if gone_ids.get(status):
-                        self._add_node(gone_src, title, "entry", track_ids=gone_ids[status])
+                    if not gone_rows.get(status):
+                        continue
+                    specs = time_nodes(gone_rows[status])        # Jahre des Abgangs, neueste zuerst
+                    if len(specs) == 1 and specs[0].children is None and specs[0].title == "Ohne Datum":
+                        self._add_node(gone_src, title, "entry", track_ids=specs[0].ids)
+                    else:
+                        group = self._add_node(gone_src, title, "group", "folder-symbolic")
+                        self._add_specs(group, specs)
 
             library_src = self.sources.get(LIBRARY)
             if library_src is not None:

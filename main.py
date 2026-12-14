@@ -153,8 +153,7 @@ def on_activate(app):
             all_rows.extend((date, track.id) for date in dates or [""])
             if track.favorite:
                 favorites.append((dates, track.genre_list(), track.id))
-        gone.sort(key=lambda entry: entry[1] or "", reverse=True)   # neueste Abgänge zuerst, ohne Datum hinten
-        gone = [(status, tid) for status, _date, tid in gone]
+        gone.sort(key=lambda entry: entry[1] or "", reverse=True)   # innerhalb der Listen: neueste zuerst
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
@@ -423,12 +422,16 @@ def on_activate(app):
     # ---- Abgleich mit Mixxx ----
     mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
 
-    def mixxx_tree(marks=None):
+    def mixxx_tree(more=None, marks=None):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
-        Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt."""
+        Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt. more: auch die übrigen Sources
+        (Experteneinstellung „Weitere Listen exportieren“); None = wie gespeichert."""
         playlists = sl.sources[PLAYLISTS]
+        if more is None:
+            more = mixxxdialog.saved_options(settings)["more_lists"]
         return CheckTree(
-            sl.visible_sources(), settings.get("mixxx_marks") if marks is None else marks,
+            sl.visible_sources() if more else [playlists],
+            settings.get("mixxx_marks") if marks is None else marks,
             default=lambda source: source is playlists,
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
                                and item.title == mixxxsync.IMPORT_FOLDER))   # „Abgleich → Mixxx“
@@ -503,7 +506,7 @@ def on_activate(app):
             return
         base = mixxxsync.load_base(mixxx_base_file, path)
         folder = sl.import_folder("mixxx")
-        mixxxdialog.MixxxWindow(win, library, mixxx_tree(), our_playlists, mdata, base, settings,
+        mixxxdialog.MixxxWindow(win, library, mixxx_tree, our_playlists, mdata, base, settings,
                                 lambda plan, opts: apply_mixxx(plan, opts, base),
                                 mixxxdb.is_running,
                                 storage._export_nodes(folder) if folder is not None else None).present()
@@ -1147,7 +1150,7 @@ def on_activate(app):
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
 
         PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree()).present()
+                          mixxx_tree).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
