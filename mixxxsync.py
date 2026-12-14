@@ -235,12 +235,23 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
             result.from_mixxx.append(mt)
         else:
             result.missing_files += 1
-    if opts.get("playlists"):
+    if exports(opts) or imports(opts):
         _plan_playlists(result, library, our_playlists, mdata, base, opts)
+    if imports(opts):
         ours_of = {mt.id: t.id for t, mt in result.pairs}
         nodes = import_nodes(result.pl_import, ours_of)
         result.pl_import_changed = bool(result.from_mixxx) or nodes != (existing_import or [])
     return result
+
+
+def exports(opts):
+    """Unsere Playlists nach Mixxx (Änderungen in Mixxx an ihnen kommen zurück)."""
+    return bool(opts.get("playlists_export", opts.get("playlists")))
+
+
+def imports(opts):
+    """Übrige Mixxx-Playlists und Crates schreibgeschützt nach „Abgleich → Mixxx“."""
+    return bool(opts.get("playlists_import", opts.get("playlists")))
 
 
 def import_nodes(playlists, ours_of):
@@ -263,7 +274,7 @@ def _plan_playlists(result, library, our_playlists, mdata, base, opts):
     managed = base.get("playlists", {})
     prefer = opts.get("prefer", "ours")
     seen = set()
-    for path, ids, readonly in our_playlists:
+    for path, ids, readonly in (our_playlists if exports(opts) else ()):
         text = NAME_SEPARATOR.join(path)
         seen.add(text)
         entry = managed.get(text)
@@ -282,7 +293,7 @@ def _plan_playlists(result, library, our_playlists, mdata, base, opts):
             result.pl_push.append((path, mp.id, ids))
         elif action == PULL:
             result.pl_pull.append((path, mp.track_ids))
-    for text, entry in managed.items():
+    for text, entry in (managed.items() if exports(opts) else ()):
         mp = mixxx_by_id.get(entry.get("id"))
         if text in seen or mp is None or mp.locked:
             continue
@@ -290,8 +301,9 @@ def _plan_playlists(result, library, our_playlists, mdata, base, opts):
         if theirs == entry.get("uids"):                   # in Mixxx unverändert: mit entfernen
             result.pl_delete.append((text, mp.id))
     managed_ids = {e.get("id") for e in managed.values()}
-    result.pl_import = [p for p in mdata.playlists
-                        if p.crate or p.id not in managed_ids]
+    if imports(opts):
+        result.pl_import = [p for p in mdata.playlists
+                            if p.crate or p.id not in managed_ids]
 
 
 # ---------- Ausführen ----------
@@ -405,7 +417,7 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
 
         managed = dict(base.get("playlists", {}))
         uid_of = {t.id: t.uid for t in library.values()}
-        if opts.get("playlists"):
+        if exports(opts):
             for path, ids in the_plan.pl_create:
                 text = NAME_SEPARATOR.join(path)
                 pid = writer.add_playlist(text)
@@ -421,12 +433,12 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
                 managed.pop(text, None)
                 report["playlists"] += 1
     ours_of = {mid: tid for tid, mid in mixxx_of.items()}
-    if opts.get("playlists"):
+    if exports(opts):
         for path, mixxx_ids in the_plan.pl_pull:
             set_playlist(path, [ours_of[i] for i in mixxx_ids if i in ours_of], set(mixxx_of))
             report["playlists"] += 1
-        nodes = import_nodes(the_plan.pl_import, ours_of)
-        import_tree(nodes)
+    if imports(opts):
+        import_tree(import_nodes(the_plan.pl_import, ours_of))
 
     # neuer Stand: nach dem Abgleich sind beide Seiten gleich
     new_base = {"db": base["db"], "tracks": dict(base.get("tracks", {})), "playlists": {}}
@@ -436,7 +448,7 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
         for name in fields:
             entry[name] = values[name]
         new_base["tracks"][track.uid] = entry
-    if opts.get("playlists"):
+    if exports(opts):
         for text, entry in managed.items():
             new_base["playlists"][text] = {"id": entry["id"]}
     else:

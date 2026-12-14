@@ -43,14 +43,16 @@ def saved_options(settings):
             "create": bool(saved.get("create", True)),
             "import": mode if mode in ("none", "base", "all") else "none",
             "base_folder": base_folder,
-            "playlists": bool(saved.get("playlists", True))}
+            "playlists_export": bool(saved.get("playlists_export", saved.get("playlists", True))),
+            "playlists_import": bool(saved.get("playlists_import", saved.get("playlists", True)))}
 
 
 def store_options(settings, opts, tree=None):
     """Merkt opts (und die Häkchen der Playlist-Auswahl) in den Einstellungen."""
     settings["sync_mixxx"] = {"fields": sorted(opts["fields"]), "prefer": opts["prefer"],
                               "create": opts["create"], "import_mode": opts["import"],
-                              "playlists": opts["playlists"]}
+                              "playlists_export": opts["playlists_export"],
+                              "playlists_import": opts["playlists_import"]}
     if tree is not None:
         settings["mixxx_marks"] = tree.marks()
 
@@ -66,7 +68,6 @@ class MixxxOptions(Gtk.Box):
         self.tree = tree
         saved = saved_options(settings)
 
-        self.append(_label("In beiden Richtungen abgleichen:", css_classes=["heading"]))
         self._fields = {}
         grid = Gtk.Grid(column_spacing=18, row_spacing=4)
         for i, (name, text) in enumerate(ms.FIELDS):
@@ -103,9 +104,12 @@ class MixxxOptions(Gtk.Box):
         row.append(self._import_on)
         row.append(self._import)
         self.append(row)
+        self._import_playlists = self._option(
+            f"Mixxx-Playlists und Crates importieren (schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)",
+            saved["playlists_import"])
         self._playlists = self._option(
-            "Playlists abgleichen (in Mixxx als „Ordner / Playlist“; übrige Mixxx-Playlists und "
-            f"Crates kommen schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)", saved["playlists"])
+            "Playlists nach Mixxx exportieren (dort als „Ordner / Playlist“; Änderungen daran in Mixxx "
+            "kommen zurück)", saved["playlists_export"])
         if tree is not None:
             tree.on_change = self._changed
             scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
@@ -163,7 +167,8 @@ class MixxxOptions(Gtk.Box):
                 "import": (IMPORT_MODES[self._import.get_selected()][0]
                            if self._import_on.get_active() else "none"),
                 "base_folder": self._base_folder,
-                "playlists": self._playlists.get_active()}
+                "playlists_export": self._playlists.get_active(),
+                "playlists_import": self._import_playlists.get_active()}
 
     def store(self, settings):
         store_options(settings, self.options(), self.tree)
@@ -270,12 +275,13 @@ class MixxxWindow(Gtk.Window):
                          "ihre Audiodatei fehlt auf diesem Gerät.")
         if plan.missing_files:
             lines.append(f"{plan.missing_files} Mixxx-Track(s) ohne Datei bleiben außen vor.")
-        if opts["playlists"]:
+        if opts["playlists_export"]:
             parts = [f"{len(plan.pl_create)} neu", f"{len(plan.pl_push)} nach Mixxx",
                      f"{len(plan.pl_pull)} aus Mixxx", f"{len(plan.pl_delete)} in Mixxx entfernt"]
-            lines.append("Playlists: " + " · ".join(parts) +
-                         f" · „Abgleich → {ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) " +
-                         ("wird aktualisiert" if plan.pl_import_changed else "unverändert"))
+            lines.append("Playlists: " + " · ".join(parts))
+        if opts["playlists_import"]:
+            lines.append(f"„Abgleich → {ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) "
+                         + ("wird aktualisiert" if plan.pl_import_changed else "unverändert"))
         running = self._is_running()
         self._running.set_visible(running)
         can_apply = plan.has_changes()

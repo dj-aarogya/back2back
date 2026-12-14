@@ -144,7 +144,7 @@ def on_activate(app):
                         if track.id not in ids:
                             ids.append(track.id)
                 elif copy.status != "wanted":
-                    gone.append((copy.status, track.id))
+                    gone.append((copy.status, copy.date_gone, track.id))
             if track.has_wanted_copy():
                 wanted.append(track.id)
             if track.is_wanted():                               # nur auf der Wunschliste
@@ -153,6 +153,8 @@ def on_activate(app):
             all_rows.extend((date, track.id) for date in dates or [""])
             if track.favorite:
                 favorites.append((dates, track.genre_list(), track.id))
+        gone.sort(key=lambda entry: entry[1] or "", reverse=True)   # neueste Abgänge zuerst, ohne Datum hinten
+        gone = [(status, tid) for status, _date, tid in gone]
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
