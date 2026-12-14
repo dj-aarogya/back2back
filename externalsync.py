@@ -48,6 +48,7 @@ class Record:
     date_added: str = ""               # Datum "Hinzugefügt" (JJJJ-MM-TT)
     label: str = ""                    # iTunes: Gruppierung; Rekordbox: Label, sonst Gruppierung
     catalog_number: str = ""           # Kommentar (erste Zeile)
+    comment: str = ""                  # Kommentar (ganz)
     album_artist: str = ""
     genre: str = ""
     number: str = ""
@@ -209,6 +210,7 @@ def read_itunes(path):
             date_added=_iso_date(t.get("Date Added")),
             label=(t.get("Grouping") or "").strip(),
             catalog_number=((t.get("Comments") or "").strip().splitlines() or [""])[0].strip(),
+            comment=(t.get("Comments") or "").strip(),
             album_artist=t.get("Album Artist", ""), genre=t.get("Genre", ""),
             number=str(t.get("Track Number") or ""), disc=str(t.get("Disc Number") or ""),
             compilation=bool(t.get("Compilation")),
@@ -401,6 +403,7 @@ def read_rekordbox(path):
             date_added=(el.get("DateAdded") or "")[:10],
             label=(el.get("Label") or el.get("Grouping") or "").strip(),
             catalog_number=_first_line(el.get("Comments")),
+            comment=(el.get("Comments") or "").strip(),
             composer=(el.get("Composer") or "").strip(),
             rating=stars_from_rekordbox(el.get("Rating")), color=color_from_rekordbox(el.get("Colour")),
             duration=total, bpm=bpm, key=el.get("Tonality", "") or "",
@@ -676,6 +679,7 @@ TAG_FIELDS = (
     ("favorite", "Favorit (iTunes: Gefällt mir)", "track"),
     ("rating", "Bewertung", "track"),
     ("year", "Erscheinungsjahr", "track"),
+    ("comment", "Kommentar", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
     ("date_purchased", "Kaufdatum", "file"),
@@ -693,6 +697,7 @@ REKORDBOX_FIELDS = (
     ("rating", "Bewertung", "track"),
     ("color", "Farbe", "track"),
     ("year", "Erscheinungsjahr", "track"),
+    ("comment", "Kommentar", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer (Kommentar)", "owned"),
     ("copies", "Exemplare (Composer)", "special"),
@@ -828,7 +833,7 @@ def _plan_fields(track, recs, fields, modes, changes, notes):
                 continue
             if _is_set(name, new) or name not in NEVER_CLEARED:
                 notes["diffs"][name] += 1
-            mode = modes[name]
+            mode = modes.get(name, "fill")
             if mode == "off":
                 continue
             if mode == "fill" and _is_set(name, current):

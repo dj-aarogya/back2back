@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gtk, GObject
 import numpy as np
 
 import beatgrid
+import theme
 from analysis import FPS
 from models import HOT_CUE_COLORS, MEMORY_CUE_COLOR
 
@@ -181,7 +182,7 @@ class WaveformView(Gtk.DrawingArea):
         cr.paint()
         if self.waveform is None or self.duration <= 0 or width < 2:
             cr.set_source_rgb(0.6, 0.6, 0.65)
-            cr.set_font_size(12)
+            cr.set_font_size(12 * theme.text_scale())
             cr.move_to(12, height / 2 + 4)
             cr.show_text(self.message)
             return
@@ -252,7 +253,7 @@ class WaveformView(Gtk.DrawingArea):
                     cr.move_to((edge - t0) * per_second, 0)
                     cr.line_to((edge - t0) * per_second, height)
             cr.stroke()
-        cr.set_font_size(10)
+        cr.set_font_size(10 * theme.text_scale())
         cr.select_font_face("Sans", 0, 1)
         for cue in self.cues:
             r, g, b = cue_color(cue)

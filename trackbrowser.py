@@ -33,6 +33,11 @@ def _fmt_duration(sec):
     return f"{sec // 60}:{sec % 60:02d}" if sec else ""
 
 
+def _fmt_one_line(text):
+    """Mehrzeiliger Text in einer Tabellenzeile: Zeilen mit „ · “ verbunden."""
+    return " · ".join(line.strip() for line in (text or "").splitlines() if line.strip())
+
+
 def _fmt_heart(flag):
     return "♥" if flag else ""
 
@@ -105,6 +110,7 @@ TRACK_COLUMNS = [
     ("date_released",  "Erschienen",      95,   str,           "text"),
     ("date_added",     "Hinzugefügt",     95,   str,           "text"),
     ("isrc",           "ISRC",            115,  str,           "text"),
+    ("comment",        "Kommentar",       160,  _fmt_one_line, "text"),
     ("bpm",            "BPM",             60,   format_bpm,    "num"),
     ("musical_key",    "Tonart",          65,   keys.convert,  "key"),
     ("duration",       "Dauer",           70,   _fmt_duration, "num"),
@@ -113,7 +119,7 @@ TRACK_COLUMNS = [
 
 # Spalten, die erst eingeblendet werden, wenn man sie im Spaltenmenü wählt (auch bei gespeicherten
 # Tabellen-Einstellungen, die sie noch nicht kennen)
-HIDDEN_BY_DEFAULT = ("isrc",)
+HIDDEN_BY_DEFAULT = ("isrc", "comment")
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
 COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "♥ Favorit", "number": "Track-Nr.",
@@ -125,7 +131,7 @@ def search_text(track):
     """Alles, worin die Suche sucht (klein geschrieben): Track-Felder und Angaben der Exemplare."""
     parts = [track.title, track.artist, track.artists, track.album_artist, track.album,
              track.genre, track.label, track.catalog_number, track.musical_key,
-             keys.convert(track.musical_key), track.formats]
+             keys.convert(track.musical_key), track.formats, track.comment]
     for copy in track.copies:
         parts += [copy.label, copy.catalog_number, copy.merchant, copy.note, copy.location]
     return " ".join(p for p in parts if p).casefold()
