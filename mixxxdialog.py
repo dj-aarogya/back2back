@@ -3,6 +3,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
+import expert
 import mixxxsync as ms
 from merge3 import PULL
 from trackeditor import _available_height
@@ -43,30 +44,49 @@ def saved_options(settings):
             "create": bool(saved.get("create", True)),
             "import": mode if mode in ("none", "base", "all") else "none",
             "base_folder": base_folder,
-            "playlists": bool(saved.get("playlists", True))}
+            "playlists_export": bool(saved.get("playlists_export", saved.get("playlists", True))),
+            "playlists_import": bool(saved.get("playlists_import", saved.get("playlists", True))),
+            "more_lists": bool(saved.get("more_lists", _marked_outside_playlists(settings)))}
+
+
+def _marked_outside_playlists(settings):
+    """Vor „Weitere Listen exportieren“ angehakte Einträge außerhalb von „Playlists“: dann gilt
+    die Einstellung als eingeschaltet, damit nichts aus Mixxx verschwindet."""
+    marks = settings.get("mixxx_marks")
+    if not isinstance(marks, dict):
+        return False
+    return any(value and key.split("\x1f")[0] not in ("Playlists", "Abgleich")
+               for key, value in marks.items())
 
 
 def store_options(settings, opts, tree=None):
     """Merkt opts (und die Häkchen der Playlist-Auswahl) in den Einstellungen."""
     settings["sync_mixxx"] = {"fields": sorted(opts["fields"]), "prefer": opts["prefer"],
                               "create": opts["create"], "import_mode": opts["import"],
-                              "playlists": opts["playlists"]}
-    if tree is not None:
-        settings["mixxx_marks"] = tree.marks()
+                              "playlists_export": opts["playlists_export"],
+                              "playlists_import": opts["playlists_import"],
+                              "more_lists": opts["more_lists"]}
+    if tree is not None:               # Häkchen außerhalb der gezeigten Einträge bleiben gemerkt
+        old = settings.get("mixxx_marks")
+        settings["mixxx_marks"] = {**(old if isinstance(old, dict) else {}), **tree.marks()}
 
 
 class MixxxOptions(Gtk.Box):
     """Die Optionen des Mixxx-Abgleichs samt Playlist-Auswahl; im Abgleich-Fenster und in den
-    Einstellungen (für den automatischen Abgleich). tree: checktree.CheckTree oder None."""
+    Einstellungen (für den automatischen Abgleich). make_tree(more, marks) -> checktree.CheckTree
+    (more: auch die Einträge außerhalb von „Playlists“) oder None. expert: expert.ExpertSwitch der
+    Einstellungen; ohne ihn steht „Weitere Listen exportieren“ nur im Expertenmodus da (oder wenn
+    es an ist)."""
 
-    def __init__(self, settings, tree=None, on_change=None):
+    def __init__(self, settings, make_tree=None, on_change=None, expert_switch=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._settings = settings
         self._changed = on_change or (lambda: None)
-        self.tree = tree
         saved = saved_options(settings)
+        self._make_tree = make_tree
+        self.tree = make_tree(saved["more_lists"], None) if make_tree is not None else None
+        tree = self.tree
 
-        self.append(_label("In beiden Richtungen abgleichen:", css_classes=["heading"]))
         self._fields = {}
         grid = Gtk.Grid(column_spacing=18, row_spacing=4)
         for i, (name, text) in enumerate(ms.FIELDS):
@@ -103,22 +123,43 @@ class MixxxOptions(Gtk.Box):
         row.append(self._import_on)
         row.append(self._import)
         self.append(row)
-        self._playlists = self._option(
-            "Playlists abgleichen (in Mixxx als „Ordner / Playlist“; übrige Mixxx-Playlists und "
-            f"Crates kommen schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)", saved["playlists"])
+        self._import_playlists = self._option(
+            f"Playlists und Crates importieren (schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)",
+            saved["playlists_import"])
+        self._playlists = self._option("Playlists mit Mixxx synchronisieren", saved["playlists_export"])
+        self._more = Gtk.CheckButton(label="Weitere Listen exportieren", active=saved["more_lists"],
+                                     margin_start=24,
+                                     tooltip_text="Auch Einträge außerhalb von „Playlists“ (Mediathek, Formate, "
+                                                  "Favoriten …) zur Auswahl; sie gehen nur nach Mixxx")
+        self._more.connect("toggled", self._on_more_toggled)
+        if expert_switch is not None:
+            expert_switch.only(self._more, "mixxx", lambda: self._more.get_active())
+            expert_switch.watch(self._more, "toggled")
+        else:
+            self._more.set_visible(bool(settings.get(expert.KEY)) or saved["more_lists"])
         if tree is not None:
             tree.on_change = self._changed
-            scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
-                                          max_content_height=260, propagate_natural_height=True,
-                                          has_frame=True, margin_start=24)
+            self._scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
+                                                max_content_height=260, propagate_natural_height=True,
+                                                has_frame=True, margin_start=24)
             self._tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self._tree_box.append(_label("Diese Einträge kommen als Playlists nach Mixxx (Einträge "
-                                         "außerhalb von „Playlists“ nur in diese Richtung):",
-                                         margin_start=24))
-            self._tree_box.append(scroller)
+            self._tree_box.append(self._more)
+            self._tree_box.append(self._scroller)
             self.append(self._tree_box)
             self._playlists.connect("toggled", lambda c: self._tree_box.set_sensitive(c.get_active()))
             self._tree_box.set_sensitive(self._playlists.get_active())
+        else:
+            self.append(self._more)
+
+    def _on_more_toggled(self, check):
+        """Auswahl mit oder ohne die Einträge außerhalb von „Playlists“ neu aufbauen."""
+        if self.tree is not None and self._make_tree is not None:
+            old = self._settings.get("mixxx_marks")
+            marks = {**(old if isinstance(old, dict) else {}), **self.tree.marks()}
+            self.tree = self._make_tree(check.get_active(), marks)
+            self.tree.on_change = self._changed
+            self._scroller.set_child(self.tree.widget())
+        self._changed()
 
     def _on_import_toggled(self, check):
         self._import.set_visible(check.get_active())
@@ -163,7 +204,9 @@ class MixxxOptions(Gtk.Box):
                 "import": (IMPORT_MODES[self._import.get_selected()][0]
                            if self._import_on.get_active() else "none"),
                 "base_folder": self._base_folder,
-                "playlists": self._playlists.get_active()}
+                "playlists_export": self._playlists.get_active(),
+                "playlists_import": self._import_playlists.get_active(),
+                "more_lists": self._more.get_active()}
 
     def store(self, settings):
         store_options(settings, self.options(), self.tree)
@@ -172,15 +215,15 @@ class MixxxOptions(Gtk.Box):
 class MixxxWindow(Gtk.Window):
     """on_apply(plan, options) wird beim Anwenden gerufen; is_running() prüft, ob Mixxx läuft.
 
-    tree: checktree.CheckTree mit der Playlist-Auswahl; playlists_of(tree) liefert daraus die
+    make_tree(more, marks): checktree.CheckTree mit der Playlist-Auswahl; playlists_of(tree) liefert daraus die
     Playlists im Format von mixxxsync.plan."""
 
-    def __init__(self, parent, library, tree, playlists_of, mdata, base, settings, on_apply, is_running,
+    def __init__(self, parent, library, make_tree, playlists_of, mdata, base, settings, on_apply, is_running,
                  existing_import=None):
         super().__init__(title="Mit Mixxx abgleichen", transient_for=parent, modal=True)
         self.set_default_size(720, -1)
         self.library, self.mdata, self.base = library, mdata, base
-        self.our_playlists = lambda: playlists_of(tree)
+        self.our_playlists = lambda: playlists_of(self._opts.tree)
         self._settings, self._on_apply, self._is_running = settings, on_apply, is_running
         self._plan = None
         self._existing_import = existing_import
@@ -202,7 +245,7 @@ class MixxxWindow(Gtk.Window):
         self._running.append(again)
         box.append(self._running)
 
-        self._opts = MixxxOptions(settings, tree, self._refresh)
+        self._opts = MixxxOptions(settings, make_tree, self._refresh)
         box.append(self._opts)
 
         self._effects = _label(selectable=True)
@@ -270,12 +313,13 @@ class MixxxWindow(Gtk.Window):
                          "ihre Audiodatei fehlt auf diesem Gerät.")
         if plan.missing_files:
             lines.append(f"{plan.missing_files} Mixxx-Track(s) ohne Datei bleiben außen vor.")
-        if opts["playlists"]:
+        if opts["playlists_export"]:
             parts = [f"{len(plan.pl_create)} neu", f"{len(plan.pl_push)} nach Mixxx",
                      f"{len(plan.pl_pull)} aus Mixxx", f"{len(plan.pl_delete)} in Mixxx entfernt"]
-            lines.append("Playlists: " + " · ".join(parts) +
-                         f" · „Abgleich → {ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) " +
-                         ("wird aktualisiert" if plan.pl_import_changed else "unverändert"))
+            lines.append("Playlists: " + " · ".join(parts))
+        if opts["playlists_import"]:
+            lines.append(f"„Abgleich → {ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) "
+                         + ("wird aktualisiert" if plan.pl_import_changed else "unverändert"))
         running = self._is_running()
         self._running.set_visible(running)
         can_apply = plan.has_changes()

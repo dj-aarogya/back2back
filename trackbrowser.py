@@ -720,10 +720,11 @@ class TrackBrowser(Gtk.Paned):
         drop.connect("drop", self._on_cell_drop, list_item)
         widget.add_controller(drop)
 
-        # Rechtsklick: Kontextmenü
+        # Rechtsklick: Kontextmenü (den Rand der Zelle fängt _on_table_right_click auf)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_cell_right_click, list_item)
         widget.add_controller(click)
+        widget._b2b_list_item = list_item
 
     def _on_cell_bind(self, factory, list_item, attr, fmt):
         track = list_item.get_item()
@@ -965,6 +966,9 @@ class TrackBrowser(Gtk.Paned):
 
     # ---------- Kontextmenü der Tabelle ----------
     def _setup_context_menu(self):
+        table_click = Gtk.GestureClick(button=3)          # Bubble: Zellen haben Vorrang
+        table_click.connect("pressed", self._on_table_right_click)
+        self.view.add_controller(table_click)
         group = Gio.SimpleActionGroup()
         actions = (
             ("edit", lambda a, p: self._request_edit(self._selected_tracks())),
@@ -1106,7 +1110,22 @@ class TrackBrowser(Gtk.Paned):
             self.show_item(self.context, keep_selection=True)
         self.emit("tracks-edited", changed)
 
-    def _on_cell_right_click(self, gesture, n_press, x, y, list_item):
+    def _on_table_right_click(self, gesture, n_press, x, y):
+        """Rechtsklick in der Tabelle außerhalb einer Beschriftung (Rand einer Zelle, Fläche unter
+        den Zeilen): Zeile über den Zellen-Widget finden, sonst das Menü für die Auswahl."""
+        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not self.view:
+            child = widget.get_first_child()
+            list_item = getattr(child, "_b2b_list_item", None) if child is not None else None
+            if list_item is not None:
+                self._on_cell_right_click(gesture, n_press, x, y, list_item, origin=self.view)
+                return
+            widget = widget.get_parent()
+        if self.selection.get_selection().get_size():
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self._popup_menu(x, y)
+
+    def _on_cell_right_click(self, gesture, n_press, x, y, list_item, origin=None):
         if list_item.get_item() is None:
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
@@ -1114,12 +1133,14 @@ class TrackBrowser(Gtk.Paned):
         if not self.selection.is_selected(pos):
             self.selection.select_item(pos, True)        # Rechtsklick markiert die Zeile
 
-        ok, pt = gesture.get_widget().compute_point(self.view, Graphene.Point().init(x, y))
+        ok, pt = (origin or gesture.get_widget()).compute_point(self.view, Graphene.Point().init(x, y))
         if not ok:
             return
+        self._popup_menu(pt.x, pt.y)
+
+    def _popup_menu(self, x, y):
         rect = Gdk.Rectangle()
-        rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
-        ctx = self.context
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         popup_at(self._popovers[in_playlist], rect)
 

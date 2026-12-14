@@ -302,7 +302,7 @@ class PreferencesWindow(Gtk.Window):
                 "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
-        self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree)
+        self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
         # Basis-Pfad im Reiter Allgemein geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
         base_now = lambda *_a: self._mixxx_opts.set_base_folder(
             self._folder.get_text().strip() if self._managed.get_active() else "")
@@ -312,7 +312,7 @@ class PreferencesWindow(Gtk.Window):
         holder.set_margin_start(24)
         self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
         holder.set_visible(self._mixxx_auto.get_active())
-        return [self._mixxx_auto, holder, _heading("Datenbank"), row,
+        return [_heading("Abgleich"), self._mixxx_auto, holder, _heading("Datenbank"), row,
                 _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
 
     def _on_browse_mixxx(self, _button):
@@ -406,10 +406,9 @@ class PreferencesWindow(Gtk.Window):
         logout.connect("clicked", lambda b: (tidal.forget_tokens(token_file), b.set_sensitive(False)))
         return _page(
             _heading("Tidal"),
-            _note("„Abgleich → Mit Tidal abgleichen …“ liest deine Lieblingstracks und eigenen Playlists. "
-                  "Sie erscheinen unter „Abgleich → Tidal“; Tracks, die nicht in der Mediathek sind, "
-                  "kommen auf Wunsch als „Gesucht“ auf die Wunschliste. Eigene Playlists lassen sich "
-                  "im selben Fenster nach Tidal schreiben."),
+            _note("Der Abgleich importiert deine Lieblingstracks und eigenen Playlists. Unbekannte Tracks "
+                  "können als „Gesucht“ auf die Wunschliste gesetzt werden. Playlist-Export ist ebenfalls "
+                  "möglich."),
             _note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → Dashboard) eine App anlegen, "
                   "dort die Rücksprungadresse unten eintragen und die Berechtigungen collection.read, "
                   "playlists.read, playlists.write und user.read erlauben. Die Client-ID hier eintragen. Beim ersten "
@@ -436,15 +435,11 @@ class PreferencesWindow(Gtk.Window):
                                               active=bool(settings.get(purchases.AUTO_SETTING)))
         return _page(
             _heading("Download-Ordner"),
-            _note("Neue Audiodateien in diesen Ordnern werden als Kauf übernommen: ein Exemplar "
-                  "„File“ mit dem Shop als Händler und dem Dateidatum als Kaufdatum. Steht der Track "
-                  "auf der Wunschliste (gleiche ISRC, sonst gleicher Artist und Titel), wird aus "
-                  "„Gesucht“ der Kauf. ZIP-Archive (Bandcamp-Alben) werden entpackt."),
+            _note("Neue Audiodateien in diesen Ordnern werden als gekaufte Datei übernommen. "
+                  "ZIP-Archive werden entpackt."),
             grid, self._purchase_auto,
-            _note("Manuell: „Neu → Neue Käufe übernehmen …“. Dateien, die schon einmal angesehen "
-                  "wurden, kommen nicht wieder, auch wenn ihr Track aus der Mediathek gelöscht wird. "
-                  "Mit „Dateien automatisch verwalten“ (Reiter „Allgemein“) werden die Käufe in den "
-                  "Basis-Pfad kopiert."))
+            _note("Die Übernahme ignoriert bereits übernommene Dateien, auch wenn der Track im "
+                  "Nachhinein aus der Mediathek gelöscht wurde."))
 
     def _update_net_audio(self):
         on = self._managed.get_active()
