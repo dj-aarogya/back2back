@@ -6,6 +6,7 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
          mehrere Exemplare haben, z. B. LP und CD, oder zwei gleiche LPs. Ist ein Exemplar verkauft,
          verschenkt oder verloren (status), bleibt der Track samt Datei in der Mediathek.
 """
+import re
 import dataclasses
 import os
 import uuid
@@ -181,6 +182,7 @@ class Track(GObject.Object):
     path = GObject.Property(type=str, default="")              # Audiodatei
     date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
     year = GObject.Property(type=str, default="")              # Erscheinungsjahr (Original, JJJJ)
+    isrc = GObject.Property(type=str, default="")              # International Standard Recording Code
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart
@@ -298,3 +300,17 @@ class Track(GObject.Object):
             for name, value in copy_changes.items():
                 setattr(copy, name, value)
         self.update_summary()
+
+
+ISRC_PATTERN = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
+
+
+def normalize_isrc(text):
+    """ISRC in der Form CCXXXYYNNNNN (ohne Bindestriche, Großbuchstaben); "" für leer,
+    None für ungültig. "US-RC1-76-07839" und "usrc17607839" werden zu "USRC17607839"."""
+    cleaned = re.sub(r"[\s\-_.]", "", text or "").upper()
+    if cleaned.startswith("ISRC"):
+        cleaned = cleaned[4:].lstrip(":")
+    if not cleaned:
+        return ""
+    return cleaned if ISRC_PATTERN.fullmatch(cleaned) else None
