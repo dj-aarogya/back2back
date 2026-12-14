@@ -67,21 +67,62 @@ class LabelPrintWindow(Gtk.Window):
         self._target.set_halign(Gtk.Align.START)
         grid.attach(self._target, 1, 0, 3, 1)
 
+        # Vorlage und Spalten
+        self._layout = self._initial_layout(settings)
+        self._rows = int(min(max(settings.get("label_paper_rows", lr.ROWS), 1), lr.MAX_PAPER_ROWS))
+        self._quiet = False
+        grid.attach(Gtk.Label(label="Vorlage", xalign=0), 0, 1, 1, 1)
+        template_row = Gtk.Box(spacing=6)
+        self._template = Gtk.DropDown(model=Gtk.StringList())
+        self._template.connect("notify::selected", self._on_template_selected)
+        template_row.append(self._template)
+        save = Gtk.MenuButton(label="Speichern …", tooltip_text="Spalten und Zeilen als Vorlage speichern")
+        save_box = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        self._template_name = Gtk.Entry(placeholder_text="Name der Vorlage", width_chars=22)
+        self._template_name.connect("activate", self._on_template_save)
+        save_ok = Gtk.Button(label="Speichern")
+        save_ok.add_css_class("suggested-action")
+        save_ok.connect("clicked", self._on_template_save)
+        save_box.append(self._template_name)
+        save_box.append(save_ok)
+        self._save_popover = Gtk.Popover(child=save_box)
+        self._save_popover.connect("show", lambda *_a: self._template_name.set_text(
+            self._current_template() if self._current_template() not in lr.BUILTIN_TEMPLATES else ""))
+        save.set_popover(self._save_popover)
+        template_row.append(save)
+        self._delete_template = Gtk.Button(label="Löschen", tooltip_text="Eigene Vorlage löschen")
+        self._delete_template.connect("clicked", self._on_template_delete)
+        template_row.append(self._delete_template)
+        grid.attach(template_row, 1, 1, 4, 1)
+
+        grid.attach(Gtk.Label(label="Spalten", xalign=0), 0, 2, 1, 1)
+        self._columns_button = Gtk.MenuButton(tooltip_text="Spalten wählen, ordnen, Höchstbreiten")
+        self._columns_box = Gtk.Grid(column_spacing=8, row_spacing=4, margin_top=8, margin_bottom=8,
+                                     margin_start=8, margin_end=8)
+        columns_scroller = Gtk.ScrolledWindow(child=self._columns_box, propagate_natural_width=True,
+                                              propagate_natural_height=True, max_content_height=420,
+                                              hscrollbar_policy=Gtk.PolicyType.NEVER)
+        columns_popover = Gtk.Popover(child=columns_scroller)
+        columns_popover.connect("show", lambda *_a: self._fill_columns())
+        self._columns_button.set_popover(columns_popover)
+        self._columns_button.set_halign(Gtk.Align.START)
+        grid.attach(self._columns_button, 1, 2, 4, 1)
+
         port_label = Gtk.Label(label="Anschluss", xalign=0)
-        grid.attach(port_label, 0, 1, 1, 1)
+        grid.attach(port_label, 0, 3, 1, 1)
         self._port = Gtk.Entry(text=settings.get("label_port", ""), hexpand=True,
                                placeholder_text="z. B. COM5 oder Bluetooth-Adresse AA:BB:CC:DD:EE:FF")
         self._port.set_tooltip_text(
             "Windows: Drucker unter Einstellungen › Bluetooth koppeln. Den COM-Port findest du unter "
             "„Weitere Bluetooth-Einstellungen“ › COM-Anschlüsse (Richtung „Ausgehend“).")
-        grid.attach(self._port, 1, 1, 3, 1)
+        grid.attach(self._port, 1, 3, 3, 1)
         ports = Gtk.MenuButton(label="Gefundene …", tooltip_text="Vorhandene serielle Anschlüsse")
         self._ports_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
                                   margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
         popover = Gtk.Popover(child=self._ports_box)
         popover.connect("show", self._fill_ports)
         ports.set_popover(popover)
-        grid.attach(ports, 4, 1, 1, 1)
+        grid.attach(ports, 4, 3, 1, 1)
 
         self._uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Labels",
                                         active=settings.get("label_uniform", True))
@@ -90,8 +131,8 @@ class LabelPrintWindow(Gtk.Window):
             active=settings.get("label_strip", True))
         self._strip.set_tooltip_text("Vor jedem Druck läuft etwa 2,5 cm Band ungenutzt durch. "
                                      "Ein Streifen ist höchstens 49,9 cm lang.")
-        grid.attach(self._uniform, 0, 2, 5, 1)
-        grid.attach(self._strip, 0, 3, 5, 1)
+        grid.attach(self._uniform, 0, 4, 5, 1)
+        grid.attach(self._strip, 0, 5, 5, 1)
 
         # Papier: farbig, Größe
         self._color = Gtk.CheckButton(label="Farbpunkt farbig drucken",
@@ -103,23 +144,18 @@ class LabelPrintWindow(Gtk.Window):
         self._scale.set_tooltip_text("100 % = so groß wie auf dem 12-mm-Band")
         self._scale.connect("value-changed", lambda *_a: self._refresh())
         size_row.append(self._scale)
-        size_row.append(Gtk.Label(label="%"))
+        size_row.append(Gtk.Label(label="%", margin_end=16))
+        size_row.append(Gtk.Label(label="Zeilen je Label"))
+        self._rows_spin = Gtk.SpinButton.new_with_range(1, lr.MAX_PAPER_ROWS, 1)
+        self._rows_spin.set_value(self._rows)
+        self._rows_spin.set_tooltip_text("Tracks je Label, z. B. alle Tracks einer Plattenseite. "
+                                         "Auf dem 12-mm-Band sind es immer zwei.")
+        self._rows_spin.connect("value-changed", self._on_rows_changed)
+        size_row.append(self._rows_spin)
         size_label = Gtk.Label(label="Größe", xalign=0)
-        grid.attach(self._color, 0, 4, 5, 1)
-        grid.attach(size_label, 0, 5, 1, 1)
-        grid.attach(size_row, 1, 5, 1, 1)
-
-        self._max = {}
-        for col, (key, title) in enumerate((("artist", "Interpret max."), ("title", "Titel max."))):
-            spin = Gtk.SpinButton.new_with_range(15, 150, 5)
-            spin.set_value(settings.get(f"label_max_{key}", lr.DEFAULT_MAX_MM[key]))
-            spin.connect("value-changed", lambda *_a: self._refresh())
-            self._max[key] = spin
-            grid.attach(Gtk.Label(label=title, xalign=0), col * 2, 6, 1, 1)
-            row = Gtk.Box(spacing=4)
-            row.append(spin)
-            row.append(Gtk.Label(label="mm"))
-            grid.attach(row, col * 2 + 1, 6, 1, 1)
+        grid.attach(self._color, 0, 6, 5, 1)
+        grid.attach(size_label, 0, 7, 1, 1)
+        grid.attach(size_row, 1, 7, 4, 1)
         self._uniform.connect("toggled", lambda *_a: self._refresh())
         self._strip.connect("toggled", lambda *_a: self._refresh())
 
@@ -147,6 +183,7 @@ class LabelPrintWindow(Gtk.Window):
         self._paper_only = (self._color, size_label, size_row)
         self._target.connect("notify::selected", lambda *_a: self._target_changed())
         self._target_changed(refresh=False)
+        self._update_templates()
 
         self.connect("close-request", self._on_close_request)
         self._refresh()
@@ -167,12 +204,166 @@ class LabelPrintWindow(Gtk.Window):
             self._refresh()
 
     def _renderer(self):
-        return lr.LabelRenderer({k: s.get_value() for k, s in self._max.items()}, paper=self._paper())
+        paper = self._paper()
+        return lr.LabelRenderer(self._layout, rows=self._rows if paper else lr.ROWS, paper=paper)
 
     def _labels(self, renderer):
         """[(Tracks, Spaltenbreiten)] je Label."""
         shared = renderer.column_widths(self.tracks) if self._uniform.get_active() else None
-        return [(group, shared or renderer.column_widths(group)) for group in lr.pairs(self.tracks)]
+        return [(group, shared or renderer.column_widths(group))
+                for group in lr.pairs(self.tracks, renderer.rows)]
+
+    # ---------- Spalten ----------
+    @staticmethod
+    def _initial_layout(settings):
+        if settings.get("label_columns"):
+            return lr.normalize_layout(settings["label_columns"])
+        layout = lr.normalize_layout(lr.DEFAULT_LAYOUT)
+        for entry in layout:                      # Höchstbreiten aus der Zeit vor der Spaltenauswahl
+            old = settings.get(f"label_max_{entry['key']}")
+            if old and "max" in entry:
+                entry["max"] = old
+        return layout
+
+    def _fill_columns(self):
+        grid = self._columns_box
+        child = grid.get_first_child()
+        while child is not None:
+            grid.remove(child)
+            child = grid.get_first_child()
+        last = len(self._layout) - 1
+        for row, entry in enumerate(self._layout):
+            key = entry["key"]
+            check = Gtk.CheckButton(label=lr.COLUMN_TITLES[key], active=entry["on"])
+            check.connect("toggled", self._on_column_toggled, entry)
+            grid.attach(check, 0, row, 1, 1)
+            for col, (icon, step, tip) in enumerate((("go-up-symbolic", -1, "Nach vorn"),
+                                                     ("go-down-symbolic", 1, "Nach hinten"))):
+                button = Gtk.Button(icon_name=icon, has_frame=False, tooltip_text=tip,
+                                    sensitive=0 <= row + step <= last)
+                button.connect("clicked", self._on_column_move, row, step)
+                grid.attach(button, 1 + col, row, 1, 1)
+            if "max" in entry:
+                box = Gtk.Box(spacing=4)
+                box.append(Gtk.Label(label="max."))
+                spin = Gtk.SpinButton.new_with_range(10, 150, 5)
+                spin.set_value(entry["max"])
+                spin.connect("value-changed", self._on_column_max, entry)
+                box.append(spin)
+                box.append(Gtk.Label(label="mm"))
+                grid.attach(box, 3, row, 1, 1)
+            if "variant" in entry:
+                choices = lr.VARIANTS[key]
+                drop = Gtk.DropDown.new_from_strings([title for _v, title in choices])
+                drop.set_selected([v for v, _t in choices].index(entry["variant"]))
+                drop.connect("notify::selected", self._on_column_variant, entry)
+                grid.attach(drop, 4, row, 1, 1)
+
+    def _on_column_toggled(self, check, entry):
+        entry["on"] = check.get_active()
+        self._layout_changed()
+
+    def _on_column_move(self, _button, row, step):
+        layout = self._layout
+        layout[row], layout[row + step] = layout[row + step], layout[row]
+        self._fill_columns()
+        self._layout_changed()
+
+    def _on_column_max(self, spin, entry):
+        entry["max"] = spin.get_value()
+        self._layout_changed()
+
+    def _on_column_variant(self, drop, _pspec, entry):
+        entry["variant"] = lr.VARIANTS[entry["key"]][drop.get_selected()][0]
+        self._layout_changed()
+
+    def _on_rows_changed(self, spin):
+        if self._quiet:
+            return
+        self._rows = int(spin.get_value())
+        self._layout_changed()
+
+    def _layout_changed(self):
+        self._update_templates()
+        self._refresh()
+
+    def _columns_summary(self):
+        titles = [lr.COLUMN_TITLES[e["key"]] for e in self._layout if e["on"]]
+        text = ", ".join(titles) or "keine"
+        return text if len(text) <= 60 else text[:57].rsplit(",", 1)[0] + ", …"
+
+    # ---------- Vorlagen ----------
+    def _user_templates(self):
+        templates = self.settings.get("label_templates")
+        return templates if isinstance(templates, dict) else {}
+
+    def _all_templates(self):
+        return {**lr.BUILTIN_TEMPLATES, **{k: v for k, v in self._user_templates().items()
+                                           if k not in lr.BUILTIN_TEMPLATES}}
+
+    def _current_template(self):
+        """Name der Vorlage, die genau der aktuellen Auswahl entspricht, sonst None."""
+        for name, template in self._all_templates().items():
+            if lr.normalize_layout(template.get("columns")) == self._layout and \
+                    int(template.get("rows", lr.ROWS)) == self._rows:
+                return name
+        return None
+
+    def _update_templates(self):
+        current = self._current_template()
+        names = list(self._all_templates())
+        self._template_names = names if current else [None] + names
+        self._quiet = True
+        self._template.set_model(Gtk.StringList.new(
+            [n if n else "Eigene Auswahl" for n in self._template_names]))
+        self._template.set_selected(self._template_names.index(current))
+        self._quiet = False
+        self._delete_template.set_sensitive(current in self._user_templates()
+                                            and current not in lr.BUILTIN_TEMPLATES)
+        self._columns_button.set_label(self._columns_summary())
+
+    def _on_template_selected(self, drop, _pspec):
+        if self._quiet:
+            return
+        name = self._template_names[drop.get_selected()]
+        if name is None:
+            return
+        template = self._all_templates()[name]
+        self._layout = lr.normalize_layout(template.get("columns"))
+        self._rows = int(min(max(template.get("rows", lr.ROWS), 1), lr.MAX_PAPER_ROWS))
+        self._quiet = True
+        self._rows_spin.set_value(self._rows)
+        self._quiet = False
+        GLib.idle_add(self._after_template)        # Liste nicht im eigenen Signal umbauen
+
+    def _after_template(self):
+        self._layout_changed()
+        return GLib.SOURCE_REMOVE
+
+    def _on_template_save(self, _widget):
+        name = self._template_name.get_text().strip()
+        if not name:
+            return
+        if name in lr.BUILTIN_TEMPLATES:
+            self._status.set_label(f"„{name}“ ist eine eingebaute Vorlage – bitte einen anderen Namen wählen.")
+            return
+        templates = dict(self._user_templates())
+        templates[name] = {"columns": [dict(e) for e in self._layout], "rows": self._rows}
+        self.settings["label_templates"] = templates
+        self.schedule_save()
+        self._save_popover.popdown()
+        self._status.set_label(f"Vorlage „{name}“ gespeichert.")
+        self._update_templates()
+
+    def _on_template_delete(self, _button):
+        name = self._current_template()
+        templates = dict(self._user_templates())
+        if name in templates:
+            del templates[name]
+            self.settings["label_templates"] = templates
+            self.schedule_save()
+            self._status.set_label(f"Vorlage „{name}“ gelöscht.")
+            self._update_templates()
 
     def _render_all(self, color):
         renderer = self._renderer()
@@ -206,7 +397,8 @@ class LabelPrintWindow(Gtk.Window):
             width, height = labelsheet.default_page_size()
             wanted = self._scale.get_value() / 100
             pages, scale = labelsheet.page_count(renderer, self._labels(renderer), wanted, width, height)
-            text += (f" (zwei Tracks je Label), etwa {pages} Seite{'n' if pages != 1 else ''}. "
+            per = self._rows
+            text += (f" ({per} Track{'s' if per != 1 else ''} je Label), etwa {pages} Seite{'n' if pages != 1 else ''}. "
                      "Jedes Label bekommt einen grauen Rahmen zum Ausschneiden; Papier und Drucker "
                      "wählst du im Druckdialog.")
             if scale < wanted - 1e-6:
@@ -217,11 +409,14 @@ class LabelPrintWindow(Gtk.Window):
         else:
             text += (" (12-mm-Band, zwei Tracks je Label). Die Vorschau zeigt den Schwarzweiß-Druck: "
                      "Der Farbpunkt wird zu einer Graustufe (Blau am dunkelsten, Gelb am hellsten).")
+        empty = not any(e["on"] for e in self._layout)
+        if empty:
+            text += "\nBitte unter „Spalten“ mindestens eine Spalte wählen."
         if not paper and longest > ptouch.MAX_LENGTH_MM:
             text += "\nAchtung: Ein Label ist länger als 49,9 cm – " \
                     "bitte die Höchstbreiten verkleinern."
         self._summary.set_label(text)
-        self._print.set_sensitive(bool(count) and (paper or longest <= ptouch.MAX_LENGTH_MM)
+        self._print.set_sensitive(bool(count) and not empty and (paper or longest <= ptouch.MAX_LENGTH_MM)
                                   and not self._running)
 
     def _jobs(self):
@@ -243,8 +438,8 @@ class LabelPrintWindow(Gtk.Window):
         self.settings["label_paper_scale"] = self._scale.get_value()
         self.settings["label_uniform"] = self._uniform.get_active()
         self.settings["label_strip"] = self._strip.get_active()
-        for key, spin in self._max.items():
-            self.settings[f"label_max_{key}"] = spin.get_value()
+        self.settings["label_columns"] = [dict(e) for e in self._layout]
+        self.settings["label_paper_rows"] = self._rows
         self.schedule_save()
 
     # ---------- Anschlüsse ----------

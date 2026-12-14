@@ -1,6 +1,7 @@
-"""Labels für Plattenhüllen: je Label zwei Tracks, je Track eine Zeile.
+"""Labels für Plattenhüllen: je Label zwei Tracks (auf Papier wahlweise mehr), je Track eine Zeile.
 
-Spalten: Nr. | Interpret | Titel | BPM | Tonart | ● Farbe | Genre | Bewertung | Dauer.
+Spalten wählbar (siehe COLUMNS, DEFAULT_LAYOUT), Standard: Nr. | Interpret | Titel | BPM | Tonart |
+● Farbe | Genre | Bewertung | Dauer.
 Gezeichnet wird mit cairo/Pango in der Auflösung des Druckers (180 dpi), quer zum Band
 ptouch.PRINT_HEIGHT Punkte hoch, die Länge ergibt sich aus dem Inhalt. Für den Druck wird das
 Bild schwarzweiß; der Farbpunkt wird dabei zu einem Graustufen-Raster (siehe color_gray), für die
@@ -18,8 +19,9 @@ import keys
 from models import COLOR_VALUES, color_label, format_rating
 
 HEIGHT = ptouch.PRINT_HEIGHT
-ROWS = 2                                    # Tracks je Label
+ROWS = 2                                    # Tracks je Label auf dem Band
 ROW_HEIGHT = HEIGHT // ROWS
+MAX_PAPER_ROWS = 8
 FONT = "Sans Bold"
 FONT_PX = 21                                # Schrifthöhe in Druckpunkten (≈ 3 mm)
 PAD = 6                                     # Abstand Text–Trennlinie
@@ -31,13 +33,62 @@ BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))   # Rast
 DOT_GAP = 5
 CUT_GAP_MM = 4                              # Abstand zwischen Labels auf einem Streifen
 
-COLUMNS = ("number", "artist", "title", "bpm", "key", "color", "genre", "rating", "duration")
-COLUMN_TITLES = {"number": "Nr.", "artist": "Interpret", "title": "Titel", "bpm": "BPM",
-                 "key": "Tonart", "color": "Farbe", "genre": "Genre", "rating": "Bewertung",
-                 "duration": "Dauer"}
+COLUMNS = ("number", "artist", "title", "album", "album_artist", "bpm", "key", "color", "genre",
+           "year", "disc", "isrc", "rating", "duration")
+COLUMN_TITLES = {"number": "Nr.", "artist": "Interpret", "title": "Titel", "album": "Album",
+                 "album_artist": "Album-Interpret", "bpm": "BPM", "key": "Tonart", "color": "Farbe",
+                 "genre": "Genre", "year": "Jahr", "disc": "Disc", "isrc": "ISRC",
+                 "rating": "Bewertung", "duration": "Dauer"}
 RIGHT_ALIGNED = {"bpm", "duration"}
 # Höchstbreite in mm für Spalten mit langem Text (länger wird mit … gekürzt)
-DEFAULT_MAX_MM = {"artist": 45, "title": 60, "color": 25, "genre": 25}
+DEFAULT_MAX_MM = {"artist": 45, "title": 60, "album": 40, "album_artist": 40, "color": 25, "genre": 25}
+# Spalten mit Darstellungsvarianten: (Wert, Titel), der erste ist die Vorgabe
+VARIANTS = {"color": (("name", "Punkt und Name"), ("dot", "nur Punkt")),
+            "genre": (("first", "erstes Genre"), ("all", "alle Genres"))}
+DEFAULT_ON = ("number", "artist", "title", "bpm", "key", "color", "genre", "rating", "duration")
+
+
+def _column(key, on=None, max_mm=None, variant=None):
+    entry = {"key": key, "on": key in DEFAULT_ON if on is None else bool(on)}
+    if key in DEFAULT_MAX_MM:
+        entry["max"] = DEFAULT_MAX_MM[key] if max_mm is None else max_mm
+    if key in VARIANTS:
+        choices = [v for v, _t in VARIANTS[key]]
+        entry["variant"] = variant if variant in choices else choices[0]
+    return entry
+
+
+DEFAULT_LAYOUT = [_column(key) for key in COLUMNS]
+
+
+def normalize_layout(layout):
+    """Spaltenliste [{key, on, max?, variant?}] bereinigen: unbekannte und doppelte Spalten weg,
+    fehlende (z. B. später hinzugekommene) ausgeschaltet hinten anhängen."""
+    result, seen = [], set()
+    for entry in layout or ():
+        key = entry.get("key") if isinstance(entry, dict) else None
+        if key in COLUMN_TITLES and key not in seen:
+            seen.add(key)
+            result.append(_column(key, entry.get("on", False), entry.get("max"), entry.get("variant")))
+    if not result:
+        return [dict(e) for e in DEFAULT_LAYOUT]
+    return result + [_column(key, False) for key in COLUMNS if key not in seen]
+
+
+def layout_from(keys, max_mm=None, variants=None):
+    """Spaltenliste mit genau diesen Spalten in dieser Reihenfolge eingeschaltet."""
+    max_mm, variants = max_mm or {}, variants or {}
+    return normalize_layout([_column(k, True, max_mm.get(k), variants.get(k)) for k in keys])
+
+
+# Eingebaute Vorlagen: Spalten und Zeilen je Label auf Papier
+BUILTIN_TEMPLATES = {
+    "Standard": {"columns": DEFAULT_LAYOUT, "rows": 2},
+    "DJ kompakt": {"columns": layout_from(("number", "title", "bpm", "key", "color"),
+                                          {"title": 50}, {"color": "dot"}), "rows": 2},
+    "Archiv": {"columns": layout_from(("number", "artist", "title", "album", "year"),
+                                      {"artist": 45, "title": 55, "album": 45}), "rows": 2},
+}
 
 
 def _luminance(hexvalue):
@@ -87,17 +138,23 @@ def label_key(text):
     return keys.convert(text, "musical" if fmt == "original" else fmt)
 
 
-def track_fields(track):
+def track_fields(track, variants=None):
     """Die Texte eines Tracks je Spalte (die Farbe als Schlüssel, gezeichnet wird Punkt + Name)."""
     genres = track.genre_list()
+    all_genres = (variants or {}).get("genre") == "all"
     return {
         "number": track.number or "",
         "artist": track.artist or "",
         "title": track.title or "",
+        "album": track.album or "",
+        "album_artist": track.album_artist or "",
         "bpm": format_bpm2(track.bpm),
         "key": label_key(track.musical_key),
         "color": track.color or "",
-        "genre": genres[0] if genres else "",
+        "genre": ", ".join(genres) if all_genres else (genres[0] if genres else ""),
+        "year": track.year or "",
+        "disc": track.disc or "",
+        "isrc": track.isrc or "",
         "rating": format_rating(track.rating),
         "duration": format_duration(track.duration),
     }
@@ -109,11 +166,17 @@ def pairs(tracks, per_label=ROWS):
 
 
 class LabelRenderer:
-    def __init__(self, max_mm=None, font=FONT, font_px=FONT_PX, paper=False):
-        """paper=True: für normale Drucker (Schrift ohne Hinting, damit Messen und Drucken in
+    def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, paper=False):
+        """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Label.
+        paper=True: für normale Drucker (Schrift ohne Hinting, damit Messen und Drucken in
         jeder Auflösung gleich breit ausfallen; Farbpunkt ohne Raster)."""
         self.paper = paper
-        self.max_px = {k: ptouch.mm_to_dots(v) for k, v in {**DEFAULT_MAX_MM, **(max_mm or {})}.items()}
+        self.rows = max(1, int(rows))
+        self.height = ROW_HEIGHT * self.rows
+        layout = normalize_layout(layout or DEFAULT_LAYOUT)
+        self.columns = [e["key"] for e in layout if e["on"]]
+        self.variants = {e["key"]: e["variant"] for e in layout if "variant" in e}
+        self.max_px = {e["key"]: ptouch.mm_to_dots(e["max"]) for e in layout if "max" in e}
         self.font = Pango.FontDescription.from_string(font)
         self.font.set_absolute_size(font_px * Pango.SCALE)
         self._measure = cairo.Context(cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1))
@@ -145,6 +208,8 @@ class LabelRenderer:
         if column == "color":
             if not value:
                 return 0
+            if self.variants.get("color") == "dot":
+                return DOT
             width = DOT + DOT_GAP + self._text_width(color_label(value))
         else:
             width = self._text_width(value)
@@ -154,9 +219,10 @@ class LabelRenderer:
         """Breite je Spalte über die angegebenen Tracks; Spalten, die überall leer sind, entfallen."""
         widths = {}
         for track in tracks:
-            for column, value in track_fields(track).items():
-                widths[column] = max(widths.get(column, 0), self._cell_width(column, value))
-        return {c: widths[c] for c in COLUMNS if widths.get(c)}
+            fields = track_fields(track, self.variants)
+            for column in self.columns:
+                widths[column] = max(widths.get(column, 0), self._cell_width(column, fields[column]))
+        return {c: widths[c] for c in self.columns if widths.get(c)}
 
     def label_width(self, widths):
         end = ptouch.mm_to_dots(END_MM)
@@ -164,12 +230,12 @@ class LabelRenderer:
 
     # ---------- Zeichnen ----------
     def render(self, tracks, widths=None, color=False):
-        """Zeichnet ein Label (bis zu ROWS Tracks) -> cairo.ImageSurface (RGB24, weiß/schwarz;
+        """Zeichnet ein Label (bis zu self.rows Tracks) -> cairo.ImageSurface (RGB24, weiß/schwarz;
         mit color=True erscheint der Farbpunkt farbig, nur für die Vorschau)."""
         if widths is None:
             widths = self.column_widths(tracks)
         width = max(self.label_width(widths), 1)
-        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, HEIGHT)
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, self.height)
         cr = cairo.Context(surface)
         cr.set_source_rgb(1, 1, 1)
         cr.paint()
@@ -179,19 +245,19 @@ class LabelRenderer:
 
     def draw(self, cr, tracks, widths, color=False):
         """Zeichnet ein Label in einen beliebigen cairo-Kontext (Einheit: Druckpunkte des
-        P-touch, Ursprung links oben, label_width(widths) × HEIGHT), ohne Hintergrund."""
+        P-touch, Ursprung links oben, label_width(widths) × self.height), ohne Hintergrund."""
         cr.save()
         cr.set_source_rgb(0, 0, 0)
         end = ptouch.mm_to_dots(END_MM)
         x = end
         columns = list(widths)
+        fields = [track_fields(track, self.variants) for track in tracks[:self.rows]]
         for index, column in enumerate(columns):
-            for row, track in enumerate(tracks[:ROWS]):
-                value = track_fields(track)[column]
-                self._draw_cell(cr, column, value, x + PAD, row * ROW_HEIGHT, widths[column], color)
+            for row, values in enumerate(fields):
+                self._draw_cell(cr, column, values[column], x + PAD, row * ROW_HEIGHT, widths[column], color)
             x += widths[column] + 2 * PAD
             if index < len(columns) - 1:              # senkrechte Trennlinie
-                cr.rectangle(x, 0, LINE, HEIGHT)
+                cr.rectangle(x, 0, LINE, self.height)
                 cr.fill()
                 x += LINE
         cr.restore()
@@ -218,6 +284,8 @@ class LabelRenderer:
             cr.arc(cx, cy, radius - DOT_RING / 2, 0, 6.2832)
             cr.stroke()
             cr.restore()
+            if self.variants.get("color") == "dot":
+                return
             x += DOT + DOT_GAP
             width -= DOT + DOT_GAP
             value = color_label(value)
