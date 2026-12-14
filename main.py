@@ -22,6 +22,8 @@ import mixxxsync
 import netdialog
 import netsync
 import purchases
+import tidal
+import tidaldialog
 import exportdialog
 import externalsync
 import keys
@@ -804,6 +806,134 @@ def on_activate(app):
         show_info("Neue Käufe übernommen" if announce else "Neue Käufe automatisch übernommen",
                   "\n".join(lines))
 
+    # ---- Abgleich mit Tidal ----
+    tidal_token_file = os.path.join(os.path.dirname(DATA_FILE), "tidal-anmeldung.json")
+
+    def start_tidal(retry=True):
+        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
+        if not client_id:
+            show_info("Mit Tidal abgleichen",
+                      "Bitte zuerst in den Einstellungen (Reiter „Tidal“) die Client-ID aus dem "
+                      "Tidal-Entwicklerportal eintragen.")
+            open_preferences(tab="tidal")
+            return
+        tokens = tidal.load_tokens(tidal_token_file)
+        if not tokens.get("refresh_token"):
+            tidal_login(client_id, lambda: start_tidal(retry=False))
+            return
+        client = tidal.Client(client_id, tokens,
+                              on_tokens=lambda t: tidal.save_tokens(tidal_token_file, t))
+        progress = tidaldialog.ProgressWindow(win, "Verbindung zu Tidal …")
+        progress.present()
+
+        def work():
+            try:
+                data = tidal.load_all(client, lambda text: GLib.idle_add(progress.set_text, text))
+            except tidal.LoginRequired as err:
+                GLib.idle_add(failed, err, True)
+                return
+            except tidal.TidalError as err:
+                GLib.idle_add(failed, err, False)
+                return
+            GLib.idle_add(loaded, data)
+
+        def failed(err, login):
+            progress.destroy()
+            if progress.cancelled:
+                return GLib.SOURCE_REMOVE
+            if login and retry:                                 # Anmeldung abgelaufen: neu anmelden
+                tidal.forget_tokens(tidal_token_file)
+                tidal_login(client_id, lambda: start_tidal(retry=False))
+            else:
+                show_info("Abgleich mit Tidal fehlgeschlagen", str(err))
+            return GLib.SOURCE_REMOVE
+
+        def loaded(data):
+            progress.destroy()
+            if not progress.cancelled:
+                tidaldialog.TidalWindow(win, data, list(library.values()), settings,
+                                        lambda selected, wishlist: apply_tidal(data, selected, wishlist)
+                                        ).present()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def tidal_login(client_id, then):
+        """Anmeldung im Browser (PKCE); then() danach, wenn sie geklappt hat."""
+        redirect = (settings.get(tidal.REDIRECT_SETTING) or "").strip() or tidal.REDIRECT_DEFAULT
+        try:
+            tidal.redirect_port(redirect)
+        except tidal.TidalError as err:
+            show_info("Anmeldung bei Tidal", str(err))
+            return
+        verifier, challenge = tidal.new_pkce()
+        state = tidal.secrets.token_urlsafe(16)
+        url = tidal.authorize_url(client_id, redirect, challenge, state)
+        progress = tidaldialog.ProgressWindow(
+            win, "Bitte im Browser bei Tidal anmelden und den Zugriff erlauben …")
+        progress.present()
+
+        def open_browser():
+            try:
+                Gio.AppInfo.launch_default_for_uri(url, None)
+            except GLib.Error:
+                import webbrowser
+                webbrowser.open(url)
+            return GLib.SOURCE_REMOVE
+
+        def work():
+            try:
+                code = tidal.wait_for_code(redirect, state, lambda: progress.cancelled,
+                                           ready=lambda: GLib.idle_add(open_browser))
+                tokens = tidal.exchange_code(client_id, redirect, code, verifier)
+                tidal.save_tokens(tidal_token_file, tokens)
+            except (tidal.TidalError, OSError) as err:
+                GLib.idle_add(done, err)
+                return
+            GLib.idle_add(done, None)
+
+        def done(err):
+            cancelled = progress.cancelled
+            progress.destroy()
+            if err is not None:
+                if not cancelled:
+                    show_info("Anmeldung bei Tidal fehlgeschlagen", str(err))
+            else:
+                then()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_tidal(data, selected, wishlist):
+        settings[tidal.SKIP_SETTING] = [key for key, _t, _ids in data["lists"] if key not in selected]
+        settings[tidal.WISHLIST_SETTING] = wishlist
+        result = tidal.plan(data, list(library.values()), selected)
+        ids = {tid: track.id for tid, track in result["matched"].items()}
+        created = []
+        if wishlist:
+            next_id = max(library, default=0) + 1
+            for tt in result["new"]:
+                track = Track(next_id, copies=[Copy(format="file", status="wanted", note="Tidal")],
+                              **tidal.wanted_track_props(tt))
+                library[track.id] = track
+                ids[tt.id] = track.id
+                created.append(track)
+                next_id += 1
+        nodes = [{"type": "playlist", "title": title,
+                  "track_ids": list(dict.fromkeys(ids[tid] for tid in tids if tid in ids))}
+                 for title, tids in result["lists"]]
+        folder = sl.import_folder("tidal", create=bool(nodes))
+        if folder is not None:
+            sl.sync_tree(folder, nodes)
+            if not nodes:
+                sl.remove_item(folder)
+        library_changed()
+        show_info("Abgleich mit Tidal angewendet",
+                  f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
+                  f"In der Mediathek gefunden: {len(result['matched'])}\n"
+                  + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
+                     else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
+
     # ---- Abgleich im Netzwerk ----
     net_base_file = os.path.join(os.path.dirname(DATA_FILE), "netz-abgleich.json")
 
@@ -1215,11 +1345,12 @@ def on_activate(app):
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
                  ("Neue Käufe übernehmen …", take_purchases),
                  None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx oder anderen Geräten abgleichen, "
+    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
-                 ("Mit Mixxx abgleichen …", start_mixxx), None,
+                 ("Mit Mixxx abgleichen …", start_mixxx),
+                 ("Mit Tidal abgleichen …", start_tidal), None,
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",

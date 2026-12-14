@@ -11,6 +11,8 @@ import mixxxdb
 import mixxxdialog
 import netsync
 import purchases
+import tidal
+import storage
 import theme
 import shortcuts
 from deck import LOOP_SIZES
@@ -78,9 +80,9 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_tree = mixxx_tree
 
         pages = [self._general_page(settings), self._network_page(settings),
-                 self._purchases_page(settings), *self._sync_pages(settings),
+                 self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._deck_page(settings), self._colors_page(settings)]
-        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Deck", "Farben"]
+        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Tidal", "Deck", "Farben"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
@@ -90,7 +92,7 @@ class PreferencesWindow(Gtk.Window):
             notebook.append_page(page, Gtk.Label(label=text))
         wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "purchases": "Käufe",
                   "mixxx": "Mixxx",
-                  "rekordbox": "Rekordbox", "itunes": "iTunes", "deck": "Deck",
+                  "rekordbox": "Rekordbox", "itunes": "iTunes", "tidal": "Tidal", "deck": "Deck",
                   "colors": "Farben",
                   "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
         if wanted in labels:
@@ -386,6 +388,34 @@ class PreferencesWindow(Gtk.Window):
                   "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
                   "Es gleicht immer nur ein Gerät zur selben Zeit ab."))
 
+    def _tidal_page(self, settings):
+        """Client-ID und Rücksprungadresse für den Tidal-Abgleich (siehe tidal.py)."""
+        self._tidal_client = Gtk.Entry(hexpand=True, text=settings.get(tidal.CLIENT_SETTING, "") or "",
+                                       placeholder_text="aus dem Tidal-Entwicklerportal")
+        self._tidal_redirect = Gtk.Entry(hexpand=True, text=settings.get(tidal.REDIRECT_SETTING, "") or "",
+                                         placeholder_text=tidal.REDIRECT_DEFAULT)
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (text, entry) in enumerate((("Client-ID", self._tidal_client),
+                                             ("Rücksprungadresse", self._tidal_redirect))):
+            grid.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
+            grid.attach(entry, 1, row, 1, 1)
+        token_file = os.path.join(os.path.dirname(storage.default_path()), "tidal-anmeldung.json")
+        logout = Gtk.Button(label="Abmelden", halign=Gtk.Align.START,
+                            sensitive=os.path.exists(token_file),
+                            tooltip_text="Gespeicherte Anmeldung auf diesem Gerät löschen")
+        logout.connect("clicked", lambda b: (tidal.forget_tokens(token_file), b.set_sensitive(False)))
+        return _page(
+            _heading("Tidal"),
+            _note("„Abgleich → Mit Tidal abgleichen …“ liest deine Lieblingstracks und eigenen Playlists. "
+                  "Sie erscheinen unter „Abgleich → Tidal“; Tracks, die nicht in der Mediathek sind, "
+                  "kommen auf Wunsch als „Gesucht“ auf die Wunschliste."),
+            _note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → Dashboard) eine App anlegen, "
+                  "dort die Rücksprungadresse unten eintragen und die Berechtigungen collection.read, "
+                  "playlists.read und user.read erlauben. Die Client-ID hier eintragen. Beim ersten "
+                  "Abgleich öffnet sich der Browser zur Anmeldung."),
+            grid, logout,
+            _note("Die Anmeldung wird nur auf diesem Gerät gespeichert (nicht im Netzwerk-Abgleich)."))
+
     def _purchases_page(self, settings):
         """Download-Ordner der Shops: neue Dateien dort werden als Käufe übernommen."""
         folders = settings.get(purchases.SETTING)
@@ -538,6 +568,8 @@ class PreferencesWindow(Gtk.Window):
                                 for key, entry in self._purchase_entries.items()
                                 if entry.get_text().strip()},
             purchases.AUTO_SETTING: self._purchase_auto.get_active(),
+            tidal.CLIENT_SETTING: self._tidal_client.get_text().strip(),
+            tidal.REDIRECT_SETTING: self._tidal_redirect.get_text().strip(),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),
