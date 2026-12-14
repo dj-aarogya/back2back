@@ -1,2 +1,104 @@
-# back2back
-Audio-Mediathek Manager, Audio-Analyser und Exporter for Pioneer-DJ-Players
+# Back2Back
+
+Back2Back verwaltet deine Musik-Mediathek, analysiert Tracks und exportiert sie
+für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tonträger
+(Vinyl, CD, Kassette).
+
+> Status: Beta. Läuft unter Linux und Windows. Vor Updates bitte die Mediathek sichern
+> (siehe [Daten](#daten)).
+
+## Funktionen
+
+**Mediathek**
+- Tracks importieren: Dateien oder Ordner, auch per Drag & Drop aufs Fenster.
+- Tracks ohne Datei anlegen, etwa für Platten, die noch nicht digitalisiert sind.
+- Exemplare je Track: Format (Vinyl, File, CD, Cassette) und Status (Im Besitz,
+  Gesucht, Verkauft, Andere). Pro Exemplar lassen sich Kauf- und Abgangsdatum
+  speichern.
+- Sidebar mit automatischen Listen, unter anderem:
+  - je Format „Nicht digitalisiert“,
+  - „Abgegeben“ nach Jahr,
+  - die „Wunschliste“ für gesuchte Tracks.
+- Browser nach Genre, Interpret und Album. Die Track-Tabelle hat frei wählbare
+  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung und Farbe.
+- Tags (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
+
+**Analyse und Deck**
+- Wellenform, BPM, Beatgrid und Tonart.
+- Bis zu 8 Hot Cues und 8 Memory Cues.
+- Deck unter der Track-Tabelle zum Vorhören und Setzen von Cues.
+
+**Käufe**
+- Download-Ordner für Beatport, Bandcamp und Tidal festlegen.
+- „Neu → Neue Käufe übernehmen …“ übernimmt neue Dateien und entpackt dabei
+  ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
+  an der ISRC oder an Interpret und Titel.
+
+**Abgleich** (Menü „Abgleich“)
+- **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
+- **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
+  Bewertungen.
+- **Tidal**:
+  - Lieblingstracks und eigene Playlists importieren.
+  - Unbekannte Tracks auf die Wunschliste setzen.
+  - Playlists nach Tidal schreiben.
+- **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
+  Rechnern abgleichen.
+- **Fehlende Dateien suchen**: verschobene Audiodateien wiederfinden.
+
+**Export** (Menü „Export“)
+- **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
+  Wellenformen, Cues und Beatgrid schreiben.
+- **Labels drucken** auf einem Brother P-touch Cube (PT-P300BT) per Bluetooth.
+
+## Installation
+
+### Windows
+Das ZIP gibt es unter [Releases](https://github.com/dj-aarogya/back2back/releases)
+(Vorabversionen) oder als Artefakt des Workflows „Windows-Build“. Entpacken und
+`Back2Back.exe` starten, eine Installation ist nicht nötig. Details stehen in
+`LIESMICH.txt` im ZIP.
+
+### Linux
+Voraussetzungen sind Python ≥ 3.10, GTK 4, PyGObject, GStreamer (base, good, bad),
+pycairo, NumPy, Mutagen und, für den Labeldruck, pyserial.
+
+Debian/Ubuntu:
+```bash
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad python3-numpy python3-mutagen python3-serial
+```
+Starten:
+```bash
+python3 main.py
+```
+
+## Daten
+Mediathek und Einstellungen liegen in `library.json`:
+- Linux: `~/.local/share/back2back/`
+- Windows: `%LOCALAPPDATA%\back2back\`
+
+Im selben Ordner liegen auch die Tidal-Anmeldung und die Liste der schon
+übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
+
+## Tidal einrichten
+Für den Tidal-Abgleich brauchst du eine eigene App auf
+[developer.tidal.com](https://developer.tidal.com):
+1. Lege dort eine App an.
+2. Trage als Redirect-URI `http://localhost:8765/callback` ein.
+3. Gib die Scopes `collection.read`, `playlists.read`, `playlists.write` und
+   `user.read` frei.
+4. Trage die Client-ID in Back2Back unter Einstellungen → Tidal ein.
+
+Einkäufe aus dem Tidal-Store liest die Tidal-API nicht aus. Die Downloads
+übernimmst du deshalb über den Download-Ordner (siehe Käufe).
+
+## Entwicklung
+- Einstieg: `main.py`. Die Module sind nach Bereichen getrennt, z. B.
+  `trackbrowser.py`, `sourcelist.py`, `mixxxsync.py`, `tidal.py`,
+  `pioneerexport.py`.
+- Windows-Build: `.github/workflows/windows-build.yml` (MSYS2 + PyInstaller,
+  Spec in `packaging/windows/`). Ein Tag `v…` erzeugt ein Release.
+- Selbsttest: `main.py --smoke-test <ordner>`.
+
+## Lizenz
+_noch festzulegen_
