@@ -15,7 +15,7 @@ Fehlersuche
 Back2Back-Debug.exe ist dasselbe Programm mit einem Konsolenfenster, in dem
 Fehlermeldungen erscheinen. Bitte bei Problemen diese Ausgabe mitschicken.
 
-Die Mediathek liegt unter %LOCALAPPDATA%\mediathek\library.json
+Die Mediathek liegt unter %LOCALAPPDATA%\back2back\library.json
 (dort auch die Einstellungen). Vor Updates am besten eine Kopie davon anlegen.
 
 Labeldruck (Brother P-touch Cube PT-P300BT)
@@ -23,7 +23,8 @@ Labeldruck (Brother P-touch Cube PT-P300BT)
 1. Drucker einschalten und in Windows unter Einstellungen > Bluetooth koppeln.
 2. "Weitere Bluetooth-Einstellungen" > Registerkarte "COM-Anschlüsse": den
    Anschluss mit der Richtung "Ausgehend" merken (z. B. COM5).
-3. In Back2Back Tracks markieren, Rechtsklick > "Labels drucken ...", den
-   COM-Port eintragen, "Drucker prüfen", dann "Drucken".
+3. In Back2Back Tracks markieren und "Export > Labels drucken ..." wählen (oder
+   Rechtsklick > "Labels drucken ..."). Ohne Markierung werden alle angezeigten
+   Tracks gedruckt. Den COM-Port eintragen, "Drucker prüfen", dann "Drucken".
 
 Version: siehe VERSION.txt
