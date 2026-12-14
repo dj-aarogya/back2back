@@ -16,7 +16,7 @@ from gi.repository import Pango, PangoCairo
 
 import ptouch
 import keys
-from models import COLOR_VALUES, color_label, format_rating
+from models import COLOR_VALUES, FORMAT_LABELS, color_label, format_rating
 
 HEIGHT = ptouch.PRINT_HEIGHT
 ROWS = 2                                    # Tracks je Label auf dem Band
@@ -33,62 +33,171 @@ BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))   # Rast
 DOT_GAP = 5
 CUT_GAP_MM = 4                              # Abstand zwischen Labels auf einem Streifen
 
-COLUMNS = ("number", "artist", "title", "album", "album_artist", "bpm", "key", "color", "genre",
-           "year", "disc", "isrc", "rating", "duration")
-COLUMN_TITLES = {"number": "Nr.", "artist": "Interpret", "title": "Titel", "album": "Album",
-                 "album_artist": "Album-Interpret", "bpm": "BPM", "key": "Tonart", "color": "Farbe",
-                 "genre": "Genre", "year": "Jahr", "disc": "Disc", "isrc": "ISRC",
-                 "rating": "Bewertung", "duration": "Dauer"}
-RIGHT_ALIGNED = {"bpm", "duration"}
+MODES = (("tracks", "Tracks"), ("albums", "Alben (je Exemplar)"))
+MODE_COLUMNS = {
+    "tracks": ("number", "artist", "title", "album", "album_artist", "bpm", "key", "color", "genre",
+               "year", "disc", "rating", "duration"),
+    "albums": ("artist", "album", "label", "catalog_number", "format", "media_condition",
+               "sleeve_condition", "sale_value", "price", "year", "date_purchased", "location", "note"),
+}
+COLUMNS = MODE_COLUMNS["tracks"]
+MODE_TITLES = {
+    "tracks": {"number": "Nr.", "artist": "Interpret", "title": "Titel", "album": "Album",
+               "album_artist": "Album-Interpret", "bpm": "BPM", "key": "Tonart", "color": "Farbe",
+               "genre": "Genre", "year": "Jahr", "disc": "Disc", "rating": "Bewertung",
+               "duration": "Dauer"},
+    "albums": {"artist": "Interpret", "album": "Album", "label": "Label", "catalog_number": "Kat.-Nr.",
+               "format": "Format", "media_condition": "Zustand Tonträger",
+               "sleeve_condition": "Zustand Hülle", "sale_value": "Verkaufswert", "price": "Kaufpreis",
+               "year": "Jahr", "date_purchased": "Kaufdatum", "location": "Standort", "note": "Notiz"},
+}
+COLUMN_TITLES = MODE_TITLES["tracks"]
+RIGHT_ALIGNED = {"bpm", "duration", "sale_value", "price"}
 # Höchstbreite in mm für Spalten mit langem Text (länger wird mit … gekürzt)
-DEFAULT_MAX_MM = {"artist": 45, "title": 60, "album": 40, "album_artist": 40, "color": 25, "genre": 25}
+MODE_MAX_MM = {
+    "tracks": {"artist": 45, "title": 60, "album": 40, "album_artist": 40, "color": 25, "genre": 25},
+    "albums": {"artist": 45, "album": 55, "label": 30, "catalog_number": 25, "location": 25, "note": 40},
+}
+DEFAULT_MAX_MM = MODE_MAX_MM["tracks"]
 # Spalten mit Darstellungsvarianten: (Wert, Titel), der erste ist die Vorgabe
 VARIANTS = {"color": (("name", "Punkt und Name"), ("dot", "nur Punkt")),
             "genre": (("first", "erstes Genre"), ("all", "alle Genres"))}
-DEFAULT_ON = ("number", "artist", "title", "bpm", "key", "color", "genre", "rating", "duration")
+MODE_DEFAULT_ON = {
+    "tracks": ("number", "artist", "title", "bpm", "key", "color", "genre", "rating", "duration"),
+    "albums": ("artist", "album", "label", "catalog_number", "media_condition", "sleeve_condition",
+               "sale_value"),
+}
 
 
-def _column(key, on=None, max_mm=None, variant=None):
-    entry = {"key": key, "on": key in DEFAULT_ON if on is None else bool(on)}
-    if key in DEFAULT_MAX_MM:
-        entry["max"] = DEFAULT_MAX_MM[key] if max_mm is None else max_mm
-    if key in VARIANTS:
+def _mode(mode):
+    return mode if mode in MODE_COLUMNS else "tracks"
+
+
+def column_titles(mode="tracks"):
+    return MODE_TITLES[_mode(mode)]
+
+
+def _column(key, on=None, max_mm=None, variant=None, mode="tracks"):
+    mode = _mode(mode)
+    entry = {"key": key, "on": key in MODE_DEFAULT_ON[mode] if on is None else bool(on)}
+    if key in MODE_MAX_MM[mode]:
+        entry["max"] = MODE_MAX_MM[mode][key] if max_mm is None else max_mm
+    if key in VARIANTS and mode == "tracks":
         choices = [v for v, _t in VARIANTS[key]]
         entry["variant"] = variant if variant in choices else choices[0]
     return entry
 
 
-DEFAULT_LAYOUT = [_column(key) for key in COLUMNS]
+def default_layout(mode="tracks"):
+    return [_column(key, mode=mode) for key in MODE_COLUMNS[_mode(mode)]]
 
 
-def normalize_layout(layout):
+DEFAULT_LAYOUT = default_layout("tracks")
+
+
+def normalize_layout(layout, mode="tracks"):
     """Spaltenliste [{key, on, max?, variant?}] bereinigen: unbekannte und doppelte Spalten weg,
     fehlende (z. B. später hinzugekommene) ausgeschaltet hinten anhängen."""
+    mode = _mode(mode)
     result, seen = [], set()
     for entry in layout or ():
         key = entry.get("key") if isinstance(entry, dict) else None
-        if key in COLUMN_TITLES and key not in seen:
+        if key in MODE_TITLES[mode] and key not in seen:
             seen.add(key)
-            result.append(_column(key, entry.get("on", False), entry.get("max"), entry.get("variant")))
+            result.append(_column(key, entry.get("on", False), entry.get("max"), entry.get("variant"), mode))
     if not result:
-        return [dict(e) for e in DEFAULT_LAYOUT]
-    return result + [_column(key, False) for key in COLUMNS if key not in seen]
+        return default_layout(mode)
+    return result + [_column(key, False, mode=mode) for key in MODE_COLUMNS[mode] if key not in seen]
 
 
-def layout_from(keys, max_mm=None, variants=None):
+def layout_from(keys, max_mm=None, variants=None, mode="tracks"):
     """Spaltenliste mit genau diesen Spalten in dieser Reihenfolge eingeschaltet."""
     max_mm, variants = max_mm or {}, variants or {}
-    return normalize_layout([_column(k, True, max_mm.get(k), variants.get(k)) for k in keys])
+    return normalize_layout([_column(k, True, max_mm.get(k), variants.get(k), mode) for k in keys], mode)
 
 
-# Eingebaute Vorlagen: Spalten und Zeilen je Label auf Papier
+# Eingebaute Vorlagen: Inhalt, Spalten und Zeilen je Label auf Papier
 BUILTIN_TEMPLATES = {
-    "Standard": {"columns": DEFAULT_LAYOUT, "rows": 2},
-    "DJ kompakt": {"columns": layout_from(("number", "title", "bpm", "key", "color"),
-                                          {"title": 50}, {"color": "dot"}), "rows": 2},
-    "Archiv": {"columns": layout_from(("number", "artist", "title", "album", "year"),
-                                      {"artist": 45, "title": 55, "album": 45}), "rows": 2},
+    "Standard": {"mode": "tracks", "columns": DEFAULT_LAYOUT, "rows": 2},
+    "DJ kompakt": {"mode": "tracks", "columns": layout_from(("number", "title", "bpm", "key", "color"),
+                                                            {"title": 50}, {"color": "dot"}), "rows": 2},
+    "Archiv": {"mode": "albums", "columns": default_layout("albums"), "rows": 2},
 }
+
+
+# ---------- Alben ----------
+class AlbumItem:
+    """Ein Exemplar eines Albums für das Etikett: tracks = die gewählten Tracks dieses Albums,
+    copy = das Exemplar (oder None, wenn es kein passendes gibt)."""
+    def __init__(self, tracks, copy):
+        self.tracks, self.copy = tracks, copy
+
+
+def _album_artist(tracks):
+    first = tracks[0]
+    if first.album_artist:
+        return first.album_artist
+    artists = {t.artist.casefold() for t in tracks if t.artist}
+    return first.artist if len(artists) <= 1 else "Various Artists"
+
+
+def album_items(tracks):
+    """Gewählte Tracks -> AlbumItems in Tabellenreihenfolge: je Album (Album-Interpret bzw.
+    Interpret + Albumname; ohne Album der Titel) ein Eintrag je physischem Exemplar im Besitz
+    (gleiche Exemplare an mehreren Tracks zählen einmal). Hat ein Album keines, gibt es einen
+    Eintrag ohne Exemplar-Angaben."""
+    groups, order = {}, []
+    for track in tracks:
+        name = track.album or track.title or ""
+        artist = (track.album_artist or ("" if track.album else track.artist) or "").casefold()
+        key = (artist, name.casefold())
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(track)
+    items = []
+    for key in order:
+        group = groups[key]
+        copies, seen = [], set()
+        for track in group:
+            for copy in track.copies:
+                if copy.status != "owned" or copy.format == "file":
+                    continue
+                sig = (copy.format, copy.label.casefold(), copy.catalog_number.casefold(),
+                       copy.date_released, copy.media_condition, copy.sleeve_condition)
+                if sig not in seen:
+                    seen.add(sig)
+                    copies.append(copy)
+        items.extend(AlbumItem(group, copy) for copy in copies or [None])
+    return items
+
+
+def _money(value):
+    if value is None:
+        return ""
+    text = f"{value:.2f}".replace(".", ",")
+    return (text[:-3] if text.endswith(",00") else text) + " €"
+
+
+def album_fields(item):
+    first, copy = item.tracks[0], item.copy
+    c = (lambda attr: getattr(copy, attr) or "") if copy else (lambda attr: "")
+    year = first.year or c("date_released")[:4]
+    return {
+        "artist": _album_artist(item.tracks),
+        "album": first.album or first.title or "",
+        "label": c("label"),
+        "catalog_number": c("catalog_number"),
+        "format": FORMAT_LABELS.get(copy.format, copy.format) if copy else "",
+        "media_condition": c("media_condition"),
+        "sleeve_condition": c("sleeve_condition"),
+        "sale_value": _money(copy.sale_value) if copy else "",
+        "price": _money(copy.price) if copy else "",
+        "year": year,
+        "date_purchased": c("date_purchased"),
+        "location": c("location"),
+        "note": c("note").splitlines()[0] if copy and copy.note else "",
+    }
 
 
 def _luminance(hexvalue):
@@ -154,10 +263,14 @@ def track_fields(track, variants=None):
         "genre": ", ".join(genres) if all_genres else (genres[0] if genres else ""),
         "year": track.year or "",
         "disc": track.disc or "",
-        "isrc": track.isrc or "",
         "rating": format_rating(track.rating),
         "duration": format_duration(track.duration),
     }
+
+
+def item_fields(item, variants=None):
+    """Texte je Spalte für einen Track oder ein AlbumItem."""
+    return album_fields(item) if isinstance(item, AlbumItem) else track_fields(item, variants)
 
 
 def pairs(tracks, per_label=ROWS):
@@ -166,14 +279,15 @@ def pairs(tracks, per_label=ROWS):
 
 
 class LabelRenderer:
-    def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, paper=False):
+    def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, paper=False, mode="tracks"):
         """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Label.
         paper=True: für normale Drucker (Schrift ohne Hinting, damit Messen und Drucken in
         jeder Auflösung gleich breit ausfallen; Farbpunkt ohne Raster)."""
         self.paper = paper
         self.rows = max(1, int(rows))
         self.height = ROW_HEIGHT * self.rows
-        layout = normalize_layout(layout or DEFAULT_LAYOUT)
+        self.mode = _mode(mode)
+        layout = normalize_layout(layout or default_layout(self.mode), self.mode)
         self.columns = [e["key"] for e in layout if e["on"]]
         self.variants = {e["key"]: e["variant"] for e in layout if "variant" in e}
         self.max_px = {e["key"]: ptouch.mm_to_dots(e["max"]) for e in layout if "max" in e}
@@ -219,7 +333,7 @@ class LabelRenderer:
         """Breite je Spalte über die angegebenen Tracks; Spalten, die überall leer sind, entfallen."""
         widths = {}
         for track in tracks:
-            fields = track_fields(track, self.variants)
+            fields = item_fields(track, self.variants)
             for column in self.columns:
                 widths[column] = max(widths.get(column, 0), self._cell_width(column, fields[column]))
         return {c: widths[c] for c in self.columns if widths.get(c)}
@@ -251,7 +365,7 @@ class LabelRenderer:
         end = ptouch.mm_to_dots(END_MM)
         x = end
         columns = list(widths)
-        fields = [track_fields(track, self.variants) for track in tracks[:self.rows]]
+        fields = [item_fields(track, self.variants) for track in tracks[:self.rows]]
         for index, column in enumerate(columns):
             for row, values in enumerate(fields):
                 self._draw_cell(cr, column, values[column], x + PAD, row * ROW_HEIGHT, widths[column], color)

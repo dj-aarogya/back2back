@@ -64,11 +64,22 @@ class LabelPrintWindow(Gtk.Window):
         keys = [key for key, _title in TARGETS]
         self._target.set_selected(keys.index(settings.get("label_target", "ptouch"))
                                   if settings.get("label_target") in keys else 0)
-        self._target.set_halign(Gtk.Align.START)
-        grid.attach(self._target, 1, 0, 3, 1)
+        target_row = Gtk.Box(spacing=8)
+        target_row.append(self._target)
+        target_row.append(Gtk.Label(label="Inhalt", margin_start=12))
+        self._mode_drop = Gtk.DropDown.new_from_strings([title for _key, title in lr.MODES])
+        mode_keys = [key for key, _title in lr.MODES]
+        self._mode = settings.get("label_mode") if settings.get("label_mode") in mode_keys else "tracks"
+        self._mode_drop.set_selected(mode_keys.index(self._mode))
+        self._mode_drop.set_tooltip_text("Tracks: je Zeile ein Track. Alben: je Zeile ein Exemplar "
+                                         "(Vinyl, CD, Kassette im Besitz) der Alben der gewählten Tracks.")
+        self._mode_drop.connect("notify::selected", self._on_mode_changed)
+        target_row.append(self._mode_drop)
+        grid.attach(target_row, 1, 0, 4, 1)
 
         # Vorlage und Spalten
-        self._layout = self._initial_layout(settings)
+        self._layouts = {"tracks": self._initial_layout(settings),
+                         "albums": lr.normalize_layout(settings.get("label_album_columns"), "albums")}
         self._rows = int(min(max(settings.get("label_paper_rows", lr.ROWS), 1), lr.MAX_PAPER_ROWS))
         self._quiet = False
         grid.attach(Gtk.Label(label="Vorlage", xalign=0), 0, 1, 1, 1)
@@ -148,7 +159,7 @@ class LabelPrintWindow(Gtk.Window):
         size_row.append(Gtk.Label(label="Zeilen je Label"))
         self._rows_spin = Gtk.SpinButton.new_with_range(1, lr.MAX_PAPER_ROWS, 1)
         self._rows_spin.set_value(self._rows)
-        self._rows_spin.set_tooltip_text("Tracks je Label, z. B. alle Tracks einer Plattenseite. "
+        self._rows_spin.set_tooltip_text("Tracks oder Alben je Label, z. B. alle Tracks einer Plattenseite. "
                                          "Auf dem 12-mm-Band sind es immer zwei.")
         self._rows_spin.connect("value-changed", self._on_rows_changed)
         size_row.append(self._rows_spin)
@@ -205,20 +216,45 @@ class LabelPrintWindow(Gtk.Window):
 
     def _renderer(self):
         paper = self._paper()
-        return lr.LabelRenderer(self._layout, rows=self._rows if paper else lr.ROWS, paper=paper)
+        return lr.LabelRenderer(self._layout, rows=self._rows if paper else lr.ROWS, paper=paper,
+                                mode=self._mode)
+
+    def _items(self):
+        """Zeilen der Labels: die Tracks oder je Album-Exemplar ein AlbumItem."""
+        if self._mode != "albums":
+            return self.tracks
+        cached = getattr(self, "_album_cache", None)
+        if cached is None:
+            cached = self._album_cache = lr.album_items(self.tracks)
+        return cached
 
     def _labels(self, renderer):
-        """[(Tracks, Spaltenbreiten)] je Label."""
-        shared = renderer.column_widths(self.tracks) if self._uniform.get_active() else None
+        """[(Zeilen, Spaltenbreiten)] je Label."""
+        items = self._items()
+        shared = renderer.column_widths(items) if self._uniform.get_active() else None
         return [(group, shared or renderer.column_widths(group))
-                for group in lr.pairs(self.tracks, renderer.rows)]
+                for group in lr.pairs(items, renderer.rows)]
+
+    @property
+    def _layout(self):
+        return self._layouts[self._mode]
+
+    @_layout.setter
+    def _layout(self, layout):
+        self._layouts[self._mode] = layout
+
+    def _on_mode_changed(self, drop, _pspec):
+        if self._quiet:
+            return
+        self._mode = lr.MODES[drop.get_selected()][0]
+        GLib.idle_add(self._after_template)
 
     # ---------- Spalten ----------
     @staticmethod
     def _initial_layout(settings):
         if settings.get("label_columns"):
             return lr.normalize_layout(settings["label_columns"])
-        layout = lr.normalize_layout(lr.DEFAULT_LAYOUT)
+        layout = lr.default_layout("tracks")
         for entry in layout:                      # Höchstbreiten aus der Zeit vor der Spaltenauswahl
             old = settings.get(f"label_max_{entry['key']}")
             if old and "max" in entry:
@@ -234,7 +270,7 @@ class LabelPrintWindow(Gtk.Window):
         last = len(self._layout) - 1
         for row, entry in enumerate(self._layout):
             key = entry["key"]
-            check = Gtk.CheckButton(label=lr.COLUMN_TITLES[key], active=entry["on"])
+            check = Gtk.CheckButton(label=lr.column_titles(self._mode)[key], active=entry["on"])
             check.connect("toggled", self._on_column_toggled, entry)
             grid.attach(check, 0, row, 1, 1)
             for col, (icon, step, tip) in enumerate((("go-up-symbolic", -1, "Nach vorn"),
@@ -288,7 +324,7 @@ class LabelPrintWindow(Gtk.Window):
         self._refresh()
 
     def _columns_summary(self):
-        titles = [lr.COLUMN_TITLES[e["key"]] for e in self._layout if e["on"]]
+        titles = [lr.column_titles(self._mode)[e["key"]] for e in self._layout if e["on"]]
         text = ", ".join(titles) or "keine"
         return text if len(text) <= 60 else text[:57].rsplit(",", 1)[0] + ", …"
 
@@ -304,7 +340,8 @@ class LabelPrintWindow(Gtk.Window):
     def _current_template(self):
         """Name der Vorlage, die genau der aktuellen Auswahl entspricht, sonst None."""
         for name, template in self._all_templates().items():
-            if lr.normalize_layout(template.get("columns")) == self._layout and \
+            mode = template.get("mode", "tracks")
+            if mode == self._mode and lr.normalize_layout(template.get("columns"), mode) == self._layout and \
                     int(template.get("rows", lr.ROWS)) == self._rows:
                 return name
         return None
@@ -329,10 +366,13 @@ class LabelPrintWindow(Gtk.Window):
         if name is None:
             return
         template = self._all_templates()[name]
-        self._layout = lr.normalize_layout(template.get("columns"))
+        mode = template.get("mode", "tracks")
+        self._mode = mode if mode in self._layouts else "tracks"
+        self._layout = lr.normalize_layout(template.get("columns"), self._mode)
         self._rows = int(min(max(template.get("rows", lr.ROWS), 1), lr.MAX_PAPER_ROWS))
         self._quiet = True
         self._rows_spin.set_value(self._rows)
+        self._mode_drop.set_selected([k for k, _t in lr.MODES].index(self._mode))
         self._quiet = False
         GLib.idle_add(self._after_template)        # Liste nicht im eigenen Signal umbauen
 
@@ -348,7 +388,7 @@ class LabelPrintWindow(Gtk.Window):
             self._status.set_label(f"„{name}“ ist eine eingebaute Vorlage – bitte einen anderen Namen wählen.")
             return
         templates = dict(self._user_templates())
-        templates[name] = {"columns": [dict(e) for e in self._layout], "rows": self._rows}
+        templates[name] = {"mode": self._mode, "columns": [dict(e) for e in self._layout], "rows": self._rows}
         self.settings["label_templates"] = templates
         self.schedule_save()
         self._save_popover.popdown()
@@ -390,15 +430,22 @@ class LabelPrintWindow(Gtk.Window):
             self._previews.append(caption)
             self._previews.append(frame)
         count = len(surfaces)
-        text = (f"{len(self.tracks)} Track{'s' if len(self.tracks) != 1 else ''} auf "
-                f"{count} Label{'s' if count != 1 else ''}")
+        albums = self._mode == "albums"
+        one, many = ("Exemplar", "Exemplare") if albums else ("Track", "Tracks")
+        items = self._items()
+        text = f"{len(items)} {one if len(items) == 1 else many}"
+        if albums:
+            names = {id(i.tracks[0]) for i in items}
+            without = sum(1 for i in items if i.copy is None)
+            text += f" aus {len(names)} " + ("Album" if len(names) == 1 else "Alben")
+        text += f" auf {count} Label{'s' if count != 1 else ''}"
         if paper:
             renderer = self._renderer()
             width, height = labelsheet.default_page_size()
             wanted = self._scale.get_value() / 100
             pages, scale = labelsheet.page_count(renderer, self._labels(renderer), wanted, width, height)
             per = self._rows
-            text += (f" ({per} Track{'s' if per != 1 else ''} je Label), etwa {pages} Seite{'n' if pages != 1 else ''}. "
+            text += (f" ({per} {one if per == 1 else many} je Label), etwa {pages} Seite{'n' if pages != 1 else ''}. "
                      "Jedes Label bekommt einen grauen Rahmen zum Ausschneiden; Papier und Drucker "
                      "wählst du im Druckdialog.")
             if scale < wanted - 1e-6:
@@ -407,8 +454,11 @@ class LabelPrintWindow(Gtk.Window):
             if not self._color.get_active():
                 text += " Ohne Farbe wird der Farbpunkt zu einer Graustufe."
         else:
-            text += (" (12-mm-Band, zwei Tracks je Label). Die Vorschau zeigt den Schwarzweiß-Druck: "
+            text += (f" (12-mm-Band, zwei {many} je Label). Die Vorschau zeigt den Schwarzweiß-Druck: "
                      "Der Farbpunkt wird zu einer Graustufe (Blau am dunkelsten, Gelb am hellsten).")
+        if albums and without:
+            text += (f"\n{without} " + ("Album" if without == 1 else "Alben") +
+                     " ohne Vinyl, CD oder Kassette im Besitz – dort fehlen Label, Kat.-Nr. und Zustand.")
         empty = not any(e["on"] for e in self._layout)
         if empty:
             text += "\nBitte unter „Spalten“ mindestens eine Spalte wählen."
@@ -438,7 +488,9 @@ class LabelPrintWindow(Gtk.Window):
         self.settings["label_paper_scale"] = self._scale.get_value()
         self.settings["label_uniform"] = self._uniform.get_active()
         self.settings["label_strip"] = self._strip.get_active()
-        self.settings["label_columns"] = [dict(e) for e in self._layout]
+        self.settings["label_mode"] = self._mode
+        self.settings["label_columns"] = [dict(e) for e in self._layouts["tracks"]]
+        self.settings["label_album_columns"] = [dict(e) for e in self._layouts["albums"]]
         self.settings["label_paper_rows"] = self._rows
         self.schedule_save()
 
