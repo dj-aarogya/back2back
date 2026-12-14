@@ -34,9 +34,11 @@ from preferences import PreferencesWindow
 from checktree import CheckTree
 from sourcelist import SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, is_import_item, is_inside
 from trackbrowser import TrackBrowser
-from trackeditor import TrackEditor
+from trackeditor import TrackEditor, _available_height
 
 DATA_FILE = storage.default_path()
+DECK_MIN_HEIGHT = 380                   # Deck-Panel: Höhe, ab der es nicht mehr scrollt
+DECK_SMALLEST = 200                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
 
 # Diese Sources bekommen eine Ordnerstruktur Jahr/Monat/Tag nach dem Kaufdatum der Exemplare
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
@@ -114,9 +116,10 @@ def on_activate(app):
     deck_error = None
     try:
         from deckpanel import DeckPanel                         # braucht numpy und Cairo
-        deck_revealer.set_child(Gtk.ScrolledWindow(
-            child=DeckPanel(deck, player), min_content_height=380, max_content_height=640,
-            propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        deck_scroll = Gtk.ScrolledWindow(
+            child=DeckPanel(deck, player), min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
+            propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        deck_revealer.set_child(deck_scroll)
     except ImportError as err:
         deck_error = str(err)
 
@@ -882,6 +885,15 @@ def on_activate(app):
             show_info("Deck nicht verfügbar",
                       f"{deck_error}\n\nBenötigt: sudo apt install python3-numpy python3-gi-cairo")
             return
+        if button.get_active() and deck_error is None:
+            # Auf kleinen Bildschirmen scrollt das Deck in sich, statt das Fenster über den
+            # Bildschirm hinaus wachsen zu lassen: Platz = Bildschirm minus Kopfleiste, Tabellen
+            # (Mindesthöhe), Player-Leiste und Reserve für Fensterrahmen und Bedienleisten.
+            header_h = header.measure(Gtk.Orientation.VERTICAL, -1)[0]
+            used = (header_h + paned.measure(Gtk.Orientation.VERTICAL, -1)[0]
+                    + player.measure(Gtk.Orientation.VERTICAL, -1)[0] + 80)
+            deck_scroll.set_min_content_height(
+                max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, _available_height(win, used))))
         deck_revealer.set_reveal_child(button.get_active())
 
     deck_toggle.connect("toggled", on_deck_toggled)
