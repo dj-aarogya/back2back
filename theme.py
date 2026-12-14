@@ -92,6 +92,32 @@ def _poll():
     return GLib.SOURCE_CONTINUE
 
 
+TEXT_SCALES = (80, 90, 100, 110, 125, 150, 175, 200)      # Prozent
+_scale = {"base": None, "factor": 1.0}
+
+
+def set_text_scale(percent):
+    """Schriftgröße der ganzen Oberfläche in Prozent (100 = wie vom System vorgegeben). Wirkt
+    sofort: Texte, Tabellenzeilen, Knöpfe und Menüs wachsen mit."""
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return
+    try:
+        factor = min(max(float(percent or 100), 50), 300) / 100
+    except (TypeError, ValueError):
+        factor = 1.0
+    if _scale["base"] is None:
+        base = settings.props.gtk_xft_dpi
+        _scale["base"] = base if base and base > 0 else 96 * 1024
+    _scale["factor"] = factor
+    settings.props.gtk_xft_dpi = int(round(_scale["base"] * factor))
+
+
+def text_scale():
+    """Aktueller Faktor (1.0 = 100 %) für selbst gezeichnete Schrift (Wellenform, Deck)."""
+    return _scale["factor"]
+
+
 def apply(choice):
     """Erscheinungsbild setzen: "system", "light" oder "dark"."""
     choice = choice if choice in THEME_KEYS else DEFAULT

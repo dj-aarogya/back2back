@@ -183,6 +183,7 @@ class Track(GObject.Object):
     date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
     year = GObject.Property(type=str, default="")              # Erscheinungsjahr (Original, JJJJ)
     isrc = GObject.Property(type=str, default="")              # International Standard Recording Code
+    comment = GObject.Property(type=str, default="")           # Kommentar (auch mehrzeilig)
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart

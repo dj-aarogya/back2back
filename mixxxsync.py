@@ -364,7 +364,7 @@ def _meta(track):
     return {"title": track.title, "artist": track.artist, "album": track.album,
             "album_artist": track.album_artist, "genre": track.genre,
             "year": (track.date_released or "")[:4], "tracknumber": (track.number or "")[:3],
-            "comment": track.catalog_number or ""}
+            "comment": track.comment or track.catalog_number or ""}
 
 
 def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_tree):

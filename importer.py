@@ -11,7 +11,8 @@ Aus jeder Datei entsteht ein Track mit Exemplaren. Zuordnung der Tags:
                      Lässt sich der Text keinem Format zuordnen, bekommt das erste Exemplar den
                      Status "Andere" und der Text kommt in dessen Notizen.
     Grouping      -> Label der Exemplare
-    Comment       -> Katalognummer der Exemplare (erste Zeile)
+    Comment       -> Kommentar; die erste Zeile auch als Katalognummer der Exemplare
+                     (abschaltbar, siehe COMMENT_AS_CATALOG)
     Date          -> Erscheinungsdatum der Exemplare
     Rating        -> Sternebewertung (0 bis 5), siehe rating_from_tag:
                      MP3: POPM-Frame (0–255, Skala wie Windows Media Player/MusicBee),
@@ -62,6 +63,7 @@ ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers"
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
 COPY_KEYS = ("label", "catalog_number")
+COMMENT_AS_CATALOG = True      # erste Kommentarzeile als Katalognummer (Einstellung "comment_catalog")
 
 COMPILATIONS_FOLDER = "Compilations"
 TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahlen); 0 = aus
@@ -241,8 +243,11 @@ def read_tags(path):
     if label:
         props["label"] = label
 
-    lines = first("comment").splitlines()          # Kommentar: nur die erste Zeile
-    if lines and lines[0].strip():
+    comment = first("comment").strip()
+    if comment:
+        props["comment"] = comment
+    lines = comment.splitlines()                   # erste Zeile auch als Katalognummer
+    if COMMENT_AS_CATALOG and lines and lines[0].strip():
         props["catalog_number"] = lines[0].strip()
 
     for text in values("isrc"):                    # erste gültige ISRC
