@@ -32,11 +32,13 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import SourceList, LIBRARY, PLAYLISTS, SOURCE_LABELS, is_import_item, is_inside
+from sourcelist import SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, is_import_item, is_inside
 from trackbrowser import TrackBrowser
-from trackeditor import TrackEditor
+from trackeditor import TrackEditor, _available_height
 
 DATA_FILE = storage.default_path()
+DECK_MIN_HEIGHT = 380                   # Deck-Panel: Höhe, ab der es nicht mehr scrollt
+DECK_SMALLEST = 200                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
 
 # Diese Sources bekommen eine Ordnerstruktur Jahr/Monat/Tag nach dem Kaufdatum der Exemplare
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
@@ -91,6 +93,7 @@ def on_activate(app):
             os.replace(DATA_FILE, DATA_FILE + ".broken")       # nichts überschreiben
             print("Defekte Datei gesichert als", DATA_FILE + ".broken")
             sl.clear_source(PLAYLISTS)                          # evtl. halb geladene Playlists
+            sl.clear_source(SYNC)
             library = None
     if library is None:
         library = {}                                            # leer starten
@@ -113,9 +116,10 @@ def on_activate(app):
     deck_error = None
     try:
         from deckpanel import DeckPanel                         # braucht numpy und Cairo
-        deck_revealer.set_child(Gtk.ScrolledWindow(
-            child=DeckPanel(deck, player), min_content_height=380, max_content_height=640,
-            propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        deck_scroll = Gtk.ScrolledWindow(
+            child=DeckPanel(deck, player), min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
+            propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        deck_revealer.set_child(deck_scroll)
     except ImportError as err:
         deck_error = str(err)
 
@@ -177,7 +181,7 @@ def on_activate(app):
         settings["collapsed_sources"] = sl.collapsed_sources()
         settings["sidebar_width"] = paned.get_position()
         settings["browser_height"] = browser.get_position()
-        settings["browser_filters"] = browser.filters_visible
+        settings["browser_filters"] = filters_setting()
         settings["table"] = browser.table_state()
 
     def on_close(_win):
@@ -371,12 +375,13 @@ def on_activate(app):
         if moved and settings.get("reorganize", True):
             organize(list(moved.values()))                      # Dateien folgen den neuen Daten
         made = ""
-        if options.get("playlists"):                            # Import-Ordner aktualisieren
+        sl.set_sync_lists(kind, options.get("lists") or {})     # „Fehlt in …“, „Unklar zugeordnet“
+        if options.get("playlists"):                            # „Abgleich → …“ aktualisieren
             folder = sl.import_folder(kind, create=bool(nodes))
             if folder is not None:
                 diff = externalsync.diff_playlists(storage._export_nodes(folder), nodes)
                 sl.sync_tree(folder, nodes)
-                made = f"\n{diff.summary()} (Ordner „{folder.title}“)."
+                made = f"\n{diff.summary()} („Abgleich → {folder.title}“)."
         deck.reset()                                            # geladener Track: Cues/Raster neu zeigen
         library_changed()
         counts = {}
@@ -400,13 +405,13 @@ def on_activate(app):
 
     def mixxx_tree(marks=None):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
-        Standard: alles unter „Playlists“; „Mixxx-Import“ fehlt."""
+        Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt."""
         playlists = sl.sources[PLAYLISTS]
         return CheckTree(
-            list(sl.sources.values()), settings.get("mixxx_marks") if marks is None else marks,
+            sl.visible_sources(), settings.get("mixxx_marks") if marks is None else marks,
             default=lambda source: source is playlists,
-            skip=lambda item: (item.kind == "folder" and item.parent_item is playlists
-                               and item.title == mixxxsync.IMPORT_FOLDER))
+            skip=lambda item: (item.parent_item is sl.sources[SYNC]
+                               and item.title == mixxxsync.IMPORT_FOLDER))   # „Abgleich → Mixxx“
 
     def our_playlists(tree=None):
         """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] der angehakten Einträge (siehe mixxx_tree).
@@ -553,6 +558,8 @@ def on_activate(app):
                       f"{err}\nMixxx blieb unverändert; Sicherungen: {backup}, {mixxx_backup}")
             return
         new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
+        sl.set_sync_lists("mixxx", {"missing": [t.id for t in library.values()
+                                                if t.id not in report["present"]]})
         try:
             save_now()                                          # erst die Mediathek, dann der Stand
             mixxxsync.save_base(mixxx_base_file, new_base)
@@ -648,6 +655,8 @@ def on_activate(app):
                 storage._import_nodes(sl, netsync.playlists_with_ids(plan.merged["playlists"], id_of), None)
             elif gone:
                 remove_from_playlists(sl.sources[PLAYLISTS], gone)
+            if gone:
+                sl.remove_track_refs(gone)                      # auch „Abgleich → …“
             if plan.settings_pull:
                 settings.update(plan.settings_pull)
                 apply_shared_settings()
@@ -684,7 +693,7 @@ def on_activate(app):
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
-            win, library, list(sl.sources.values()), browser._tracks_for,
+            win, library, sl.visible_sources(), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
     def open_preferences(_button=None, tab="general"):
@@ -870,15 +879,47 @@ def on_activate(app):
 
     browser.connect("analyze-requested", on_analyze_requested)
 
+    # Bei offenem Deck sind die Filtertabellen eingeklappt (mehr Platz); beim Schließen kommen sie
+    # wieder, wenn sie vorher offen waren. Gespeichert wird der Zustand ohne Deck.
+    filters_before = {"value": None}
+
+    def filters_setting():
+        if filters_before["value"] is not None and not browser.filters_visible:
+            return filters_before["value"]
+        return browser.filters_visible
+
+    def fold_filters(deck_open):
+        if deck_open and filters_before["value"] is None:
+            filters_before["value"] = browser.filters_visible
+            if browser.filters_visible:
+                browser.set_filters_visible(False)
+        elif not deck_open and filters_before["value"] is not None:
+            before, filters_before["value"] = filters_before["value"], None
+            if before and not browser.filters_visible:
+                browser.set_filters_visible(True)
+
     def on_deck_toggled(button):
         if deck_error is not None and button.get_active():
             button.set_active(False)
             show_info("Deck nicht verfügbar",
                       f"{deck_error}\n\nBenötigt: sudo apt install python3-numpy python3-gi-cairo")
             return
+        if button.get_active() and deck_error is None:
+            fold_filters(True)                      # beim Schließen erst, wenn das Deck weg ist
+        if button.get_active() and deck_error is None:
+            # Auf kleinen Bildschirmen scrollt das Deck in sich, statt das Fenster über den
+            # Bildschirm hinaus wachsen zu lassen: Platz = Bildschirm minus Kopfleiste, Tabellen
+            # (Mindesthöhe), Player-Leiste und Reserve für Fensterrahmen und Bedienleisten.
+            header_h = header.measure(Gtk.Orientation.VERTICAL, -1)[0]
+            used = (header_h + paned.measure(Gtk.Orientation.VERTICAL, -1)[0]
+                    + player.measure(Gtk.Orientation.VERTICAL, -1)[0] + 80)
+            deck_scroll.set_min_content_height(
+                max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, _available_height(win, used))))
         deck_revealer.set_reveal_child(button.get_active())
 
     deck_toggle.connect("toggled", on_deck_toggled)
+    deck_revealer.connect("notify::child-revealed",
+                          lambda r, _p: None if r.get_child_revealed() else fold_filters(False))
 
     # Änderungen am Deck speichern; die Tabelle (BPM) kurz danach auffrischen
     table_refresh = {"id": 0}
@@ -964,7 +1005,7 @@ def on_activate(app):
 
     def on_table_changed(_w):
         settings["table"] = browser.table_state()                       # gleich sichern, nicht erst beim Schließen
-        settings["browser_filters"] = browser.filters_visible
+        settings["browser_filters"] = filters_setting()
         schedule_save()
 
     browser.connect("table-changed", on_table_changed)

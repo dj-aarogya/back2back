@@ -459,21 +459,12 @@ def rekordbox_playlist_nodes(data, track_for_rid):
 
 
 # ---------- Playlists aktualisieren ----------
-# Die Playlists einer Quelle landen in einem festen Ordner unter „Playlists“. Ein späterer Abgleich
-# aktualisiert ihn: neue Playlists und Ordner kommen dazu, vorhandene bekommen die Tracks der Quelle
-# (in deren Reihenfolge), was die Quelle nicht mehr hat, wird entfernt. Zugeordnet wird nach Art
-# und Titel innerhalb desselben Ordners (bei gleichen Titeln nach ihrer Reihenfolge).
-IMPORT_FOLDERS = {"rekordbox": "Rekordbox-Import", "itunes": "iTunes-Import", "mixxx": "Mixxx-Import"}
-
-
-def find_import_folder(titles, kind):
-    """Index des Import-Ordners („Rekordbox-Import“) in einer Liste von (Art, Titel) der obersten
-    Ebene, sonst None."""
-    base = IMPORT_FOLDERS[kind]
-    for index, (node_kind, title) in enumerate(titles):
-        if node_kind == "folder" and title == base:
-            return index
-    return None
+# Die Playlists einer Quelle landen unter der Source „Abgleich“ im Eintrag der Quelle (z. B.
+# „Abgleich → Rekordbox“). Ein späterer Abgleich aktualisiert sie: neue Playlists und Ordner kommen
+# dazu, vorhandene bekommen die Tracks der Quelle (in deren Reihenfolge), was die Quelle nicht mehr
+# hat, wird entfernt. Zugeordnet wird nach Art und Titel innerhalb desselben Ordners (bei gleichen
+# Titeln nach ihrer Reihenfolge).
+IMPORT_FOLDERS = {"rekordbox": "Rekordbox", "itunes": "iTunes", "mixxx": "Mixxx"}
 
 
 def match_nodes(old, new, kind_of, title_of):

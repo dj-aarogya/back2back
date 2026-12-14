@@ -105,7 +105,7 @@ class MixxxOptions(Gtk.Box):
         self.append(row)
         self._playlists = self._option(
             "Playlists abgleichen (in Mixxx als „Ordner / Playlist“; übrige Mixxx-Playlists und "
-            f"Crates kommen schreibgeschützt in „{ms.IMPORT_FOLDER}“)", saved["playlists"])
+            f"Crates kommen schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)", saved["playlists"])
         if tree is not None:
             tree.on_change = self._changed
             scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
@@ -262,7 +262,7 @@ class MixxxWindow(Gtk.Window):
         skipped = plan.only_mixxx - len(plan.from_mixxx) - plan.missing_files
         if skipped:
             lines.append(f"{skipped} Track(s), die nur Mixxx kennt, bleiben außerhalb der Mediathek "
-                         f"(auch in „{ms.IMPORT_FOLDER}“ fehlen sie).")
+                         f"(auch in „Abgleich → {ms.IMPORT_FOLDER}“ fehlen sie).")
         if opts["import"] == "base" and not opts["base_folder"]:
             lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Allgemein) – es wird nichts übernommen.")
         if plan.no_file:
@@ -274,7 +274,7 @@ class MixxxWindow(Gtk.Window):
             parts = [f"{len(plan.pl_create)} neu", f"{len(plan.pl_push)} nach Mixxx",
                      f"{len(plan.pl_pull)} aus Mixxx", f"{len(plan.pl_delete)} in Mixxx entfernt"]
             lines.append("Playlists: " + " · ".join(parts) +
-                         f" · „{ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) " +
+                         f" · „Abgleich → {ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) " +
                          ("wird aktualisiert" if plan.pl_import_changed else "unverändert"))
         running = self._is_running()
         self._running.set_visible(running)
