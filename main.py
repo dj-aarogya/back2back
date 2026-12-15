@@ -36,7 +36,8 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, is_import_item, is_inside
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+                        is_inside)
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor, _available_height
 
@@ -166,6 +167,9 @@ def on_activate(app):
                           tag_specs=autolists.tag_nodes(tagged))
 
     refresh_groups()
+    hidden = settings.get(HIDDEN_SETTING)
+    if isinstance(hidden, list):                                # von Hand ausgeblendete Sources
+        sl.set_hidden_sources([key for key in hidden if isinstance(key, str)])
     collapsed = settings.get("collapsed_sources")
     if isinstance(collapsed, list):                             # zuletzt eingeklappte Sources
         sl.set_collapsed([key for key in collapsed if isinstance(key, str)])
@@ -473,7 +477,7 @@ def on_activate(app):
         if more is None:
             more = mixxxdialog.saved_options(settings)["more_lists"]
         return CheckTree(
-            sl.visible_sources() if more else [playlists],
+            sl.visible_sources(include_hidden=True) if more else [playlists],
             settings.get("mixxx_marks") if marks is None else marks,
             default=lambda source: source is playlists,
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
@@ -956,7 +960,8 @@ def on_activate(app):
     def tidal_tree():
         """Auswahl der Playlists, die nach Tidal gehen (anfangs keine); „Abgleich → Tidal“ fehlt."""
         return CheckTree(
-            sl.visible_sources(), settings.get(tidal.MARKS_SETTING), default=lambda source: False,
+            sl.visible_sources(include_hidden=True), settings.get(tidal.MARKS_SETTING),
+            default=lambda source: False,
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
                                and item.title == externalsync.IMPORT_FOLDERS["tidal"]))
 
@@ -1161,10 +1166,11 @@ def on_activate(app):
         apply_deck_settings(deck, settings)
         deck.notify()
         shortcut_manager._reload()
+        sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
-            win, library, sl.visible_sources(), browser._tracks_for,
+            win, library, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
     def open_preferences(_button=None, tab="general"):
@@ -1179,6 +1185,7 @@ def on_activate(app):
             theme.apply(settings.get("theme"))
             theme.set_text_scale(settings.get("text_scale", 100))
             importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
+            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
             if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
                 keys.set_format(settings.get("key_format"))
                 browser.refresh_keys()
@@ -1195,7 +1202,7 @@ def on_activate(app):
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
 
         PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree).present()
+                          mixxx_tree, sl.hideable_sources()).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -1287,6 +1294,12 @@ def on_activate(app):
     sl.connect("item-removed", on_removed)
     sl.connect("item-renamed", schedule_save)
     sl.connect("structure-changed", schedule_save)
+
+    def on_hidden_changed(_sl):
+        settings[HIDDEN_SETTING] = sl.hidden_sources()
+        schedule_save()
+
+    sl.connect("hidden-changed", on_hidden_changed)
     browser.connect("playlist-edited", schedule_save)
     browser.connect("tracks-edited", lambda w, tracks: library_changed())   # Favoriten ändern Listen
 

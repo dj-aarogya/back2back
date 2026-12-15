@@ -13,7 +13,8 @@ from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, te
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
                     GENRE_SEPARATOR, Track, color_label, format_bpm, format_rating, normalize_genres,
                     parse_genres)
-from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, collect_ids, is_import_item
+from sourcelist import (TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, FAVORITES, TAGS, collect_ids,
+                        is_import_item)
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
 # Kaskade: jede Spalte zeigt nur Werte, die zu den Auswahlen links davon passen.
@@ -412,12 +413,16 @@ class TrackBrowser(Gtk.Paned):
         self._refresh(0)
 
     def _source_tracks(self, key):
-        """Tracks einer festen Source (Mediathek, Format oder Abgegeben)."""
+        """Tracks einer festen Source (Mediathek, Favoriten, Tags, Format oder Abgegeben)."""
         lib = self.library
         if key == LIBRARY:                       # ohne Tracks, die nur auf der Wunschliste stehen
             return [t for t in lib.values() if not t.is_wanted()]
         if key == GONE:                          # Tracks mit verkauften/verschenkten/verlorenen Exemplaren
             return [t for t in lib.values() if t.has_gone_copy()]
+        if key == FAVORITES:                     # wie die Listen darin: ohne reine Wunschliste
+            return [t for t in lib.values() if t.favorite and not t.is_wanted()]
+        if key == TAGS:
+            return [t for t in lib.values() if t.tags]
         return [t for t in lib.values() if t.has_owned_copy(key)]
 
     def _tracks_for(self, item):
