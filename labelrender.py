@@ -36,27 +36,31 @@ CUT_GAP_MM = 4                              # Abstand zwischen Labels auf einem 
 MODES = (("tracks", "Tracks"), ("albums", "Alben (je Exemplar)"))
 MODE_COLUMNS = {
     "tracks": ("number", "artist", "title", "album", "album_artist", "bpm", "key", "color", "genre",
-               "year", "disc", "rating", "duration"),
+               "year", "disc", "rating", "duration", "tags", "comment"),
     "albums": ("artist", "album", "label", "catalog_number", "format", "media_condition",
-               "sleeve_condition", "sale_value", "price", "year", "date_purchased", "location", "note"),
+               "sleeve_condition", "sale_value", "price", "year", "date_purchased", "location", "note",
+               "tags", "comment"),
 }
 COLUMNS = MODE_COLUMNS["tracks"]
 MODE_TITLES = {
     "tracks": {"number": "Nr.", "artist": "Interpret", "title": "Titel", "album": "Album",
                "album_artist": "Album-Interpret", "bpm": "BPM", "key": "Tonart", "color": "Farbe",
                "genre": "Genre", "year": "Jahr", "disc": "Disc", "rating": "Bewertung",
-               "duration": "Dauer"},
+               "duration": "Dauer", "tags": "Tags", "comment": "Kommentar"},
     "albums": {"artist": "Interpret", "album": "Album", "label": "Label", "catalog_number": "Kat.-Nr.",
                "format": "Format", "media_condition": "Zustand Tonträger",
                "sleeve_condition": "Zustand Hülle", "sale_value": "Verkaufswert", "price": "Kaufpreis",
-               "year": "Jahr", "date_purchased": "Kaufdatum", "location": "Standort", "note": "Notiz"},
+               "year": "Jahr", "date_purchased": "Kaufdatum", "location": "Standort", "note": "Notiz",
+               "tags": "Tags", "comment": "Kommentar"},
 }
 COLUMN_TITLES = MODE_TITLES["tracks"]
 RIGHT_ALIGNED = {"bpm", "duration", "sale_value", "price"}
 # Höchstbreite in mm für Spalten mit langem Text (länger wird mit … gekürzt)
 MODE_MAX_MM = {
-    "tracks": {"artist": 45, "title": 60, "album": 40, "album_artist": 40, "color": 25, "genre": 25},
-    "albums": {"artist": 45, "album": 55, "label": 30, "catalog_number": 25, "location": 25, "note": 40},
+    "tracks": {"artist": 45, "title": 60, "album": 40, "album_artist": 40, "color": 25, "genre": 25,
+               "tags": 35, "comment": 40},
+    "albums": {"artist": 45, "album": 55, "label": 30, "catalog_number": 25, "location": 25, "note": 40,
+               "tags": 35, "comment": 40},
 }
 DEFAULT_MAX_MM = MODE_MAX_MM["tracks"]
 # Spalten mit Darstellungsvarianten: (Wert, Titel), der erste ist die Vorgabe
@@ -204,7 +208,23 @@ def album_fields(item):
         "date_purchased": c("date_purchased"),
         "location": c("location"),
         "note": c("note").splitlines()[0] if copy and copy.note else "",
+        "tags": ", ".join(_album_tags(item.tracks)),
+        "comment": next((_first_line(t.comment) for t in item.tracks if _first_line(t.comment)), ""),
     }
+
+
+def _first_line(text):
+    """Erste nicht leere Zeile (mehrzeilige Kommentare passen nicht auf ein Label)."""
+    return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+
+
+def _album_tags(tracks):
+    """Tags aller Tracks eines Albums, ohne Doppelte (Schreibweise des ersten Vorkommens)."""
+    found = {}
+    for track in tracks:
+        for tag in track.tag_list():
+            found.setdefault(tag.casefold(), tag)
+    return list(found.values())
 
 
 def _luminance(hexvalue):
@@ -272,6 +292,8 @@ def track_fields(track, variants=None):
         "disc": track.disc or "",
         "rating": format_rating(track.rating),
         "duration": format_duration(track.duration),
+        "tags": ", ".join(track.tag_list()),
+        "comment": _first_line(track.comment),
     }
 
 
