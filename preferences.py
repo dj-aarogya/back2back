@@ -19,6 +19,7 @@ import shortcuts
 from deck import LOOP_SIZES
 from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
 from trackeditor import _wrap_dialog
+from sourcelist import HIDDEN_SETTING
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 TABS = ("general", "network", "mixxx", "rekordbox", "itunes", "deck", "colors", "shortcuts")
@@ -68,7 +69,7 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None):
+                 mixxx_tree=None, sources=()):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 660)
         self._on_apply = on_apply
@@ -79,6 +80,7 @@ class PreferencesWindow(Gtk.Window):
         self.connect("close-request", self._on_close_request)
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
         self._mixxx_tree = mixxx_tree
+        self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
 
         pages = [self._general_page(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
@@ -236,7 +238,18 @@ class PreferencesWindow(Gtk.Window):
         look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 2, 1, 1)
         look_grid.attach(self._text_scale, 1, 2, 1, 1)
 
-        return _page(x.note("general"), _heading("Darstellung"), look_grid,
+        # Seitenleiste: Sources ein- und ausblenden (die Mediathek bleibt immer)
+        hidden = settings.get(HIDDEN_SETTING) or []
+        self._source_checks = {}
+        source_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=5,
+                                 min_children_per_line=2, column_spacing=12, homogeneous=True)
+        for key, title in self._sources:
+            check = Gtk.CheckButton(label=title, active=key not in hidden)
+            self._source_checks[key] = check
+            source_box.append(check)
+        sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
+
+        return _page(x.note("general"), _heading("Darstellung"), look_grid, *sidebar,
                      _heading("Mediathek-Ordner"), library_box,
                      _heading("Import"), import_grid, import_expert, _heading("Sicherungen"),
                      _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
@@ -606,6 +619,8 @@ class PreferencesWindow(Gtk.Window):
             "save_covers": self._save_covers.get_active(),
             "comment_catalog": self._comment_catalog.get_active(),
             "text_scale": theme.TEXT_SCALES[self._text_scale.get_selected()],
+            **({HIDDEN_SETTING: [k for k, c in self._source_checks.items() if not c.get_active()]}
+               if self._source_checks else {}),
             "backup_keep": int(self._backup_keep.get_value()),
             "sync_itunes_modes": {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
             "sync_itunes_added": self._it_added.get_active(),

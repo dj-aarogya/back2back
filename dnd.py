@@ -74,7 +74,24 @@ def make_popover(parent, menu):
     popover.set_parent(parent)
     popover.set_has_arrow(False)
     popover.set_halign(Gtk.Align.START)
+    _fit_short_menu(popover)
     return popover
+
+
+def _fit_short_menu(widget):
+    """Das ScrolledWindow im PopoverMenu ist mindestens so hoch wie seine (unsichtbare)
+    Scrollleiste lang sein muss; ein Menü mit nur einem Eintrag bekäme so unten Leerraum, als
+    fehlte ein zweiter. Mit EXTERNAL zählt die Scrollleiste nicht mit (scrollen geht weiter)."""
+    child = widget.get_first_child()
+    while child is not None:
+        if isinstance(child, Gtk.ScrolledWindow):
+            hpolicy, _v = child.get_policy()
+            child.set_policy(hpolicy, Gtk.PolicyType.EXTERNAL)
+            return True
+        if _fit_short_menu(child):
+            return True
+        child = child.get_next_sibling()
+    return False
 
 
 def popup_at(popover, rect):
