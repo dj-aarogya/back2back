@@ -5,6 +5,7 @@ Die Rechenarbeit steckt in externalsync.py. Hier sind nur die Fenster:
     start()      Ablauf: Dateidialog -> Lesen (im Hintergrund) -> Zuordnen -> Vorschau
 """
 import datetime
+import os
 import threading
 
 import gi
@@ -323,6 +324,17 @@ class SyncWindow(Gtk.Window):
             return -float(self._settings.get("mp3_offset_ms", MP3_OFFSET_MS)) / 1000.0
         return 0.0
 
+    def can_apply(self):
+        return self._apply_button.get_sensitive()
+
+    def apply_silently(self):
+        """Ohne Fenster anwenden (automatischer Abgleich). True, wenn es etwas zu übernehmen gab."""
+        if not self.can_apply():
+            self.destroy()
+            return False
+        self._apply(None)
+        return True
+
     def _apply(self, _button):
         opts = self.options()
         if getattr(self, "_no_source_playlists", False):
@@ -356,12 +368,40 @@ def _shown(kind, value):
     return value or ""
 
 
-def start(win, kind, library, show_info, on_apply, settings=None, existing_playlists=None):
-    """Fragt nach der XML-Datei, liest und ordnet zu und zeigt die Vorschau.
+# Rekordbox: zuletzt abgeglichene XML-Datei und ihr Änderungszeitpunkt beim Abgleich
+XML_SETTING, MTIME_SETTING, AUTO_SETTING = "rekordbox_xml", "rekordbox_xml_mtime", "rekordbox_auto"
+AUTO_MODES = (("off", "nicht prüfen"), ("ask", "nachfragen"), ("auto", "automatisch abgleichen"))
+
+
+def saved_xml(settings):
+    """Pfad der gemerkten rekordbox.xml, wenn es sie noch gibt, sonst None."""
+    path = (settings or {}).get(XML_SETTING) or ""
+    return path if path and os.path.isfile(path) else None
+
+
+def xml_is_newer(settings):
+    """Wurde die gemerkte rekordbox.xml seit dem letzten Abgleich geändert?"""
+    path = saved_xml(settings)
+    if path is None:
+        return False
+    try:
+        return os.path.getmtime(path) > float(settings.get(MTIME_SETTING) or 0) + 1
+    except OSError:
+        return False
+
+
+def start(win, kind, library, show_info, on_apply, settings=None, existing_playlists=None,
+          path=None, auto=False, on_unchanged=None):
+    """Fragt nach der XML-Datei (oder nimmt path), liest und ordnet zu und zeigt die Vorschau.
 
     on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen;
-    existing_playlists(kind) liefert den Baum des vorhandenen Import-Ordners (oder None)."""
+    existing_playlists(kind) liefert den Baum des vorhandenen Import-Ordners (oder None).
+    auto=True: ohne Fenster mit den gespeicherten Einstellungen anwenden. Gibt es nichts zu tun,
+    wird on_unchanged(auto) aufgerufen. Bei Rekordbox merkt sich settings Pfad und Stand der Datei."""
+    settings = settings if settings is not None else {}
     dialog = Gtk.FileDialog(title=f"{TITLES[kind]}-Datei wählen")
+    if kind == "rekordbox" and saved_xml(settings):
+        dialog.set_initial_file(Gio.File.new_for_path(saved_xml(settings)))
     xml = Gtk.FileFilter(name="XML-Dateien")
     xml.add_suffix("xml")
     filters = Gio.ListStore(item_type=Gtk.FileFilter)
@@ -388,6 +428,16 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
         wait.present()
         box = {}
 
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = 0
+
+        def remember():
+            if kind == "rekordbox":
+                settings[XML_SETTING] = path
+                settings[MTIME_SETTING] = mtime
+
         def work():
             try:
                 if kind == "itunes":
@@ -411,13 +461,30 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                 rekordbox = box["rekordbox"]
                 records = rekordbox.records
             result = ex.match(records.values(), library.values())
-            SyncWindow(win, kind, records, result, library,
-                       lambda changes, nodes, options: on_apply(kind, changes, nodes, options),
-                       itunes=data, settings=settings, rekordbox=rekordbox,
-                       existing_playlists=existing_playlists(kind) if existing_playlists else None
-                       ).present()
+
+            def applied(changes, nodes, options):
+                remember()
+                on_apply(kind, changes, nodes, options)
+
+            window = SyncWindow(win, kind, records, result, library, applied,
+                                itunes=data, settings=settings, rekordbox=rekordbox,
+                                existing_playlists=existing_playlists(kind) if existing_playlists else None)
+            if kind == "rekordbox":
+                settings[XML_SETTING] = path            # beim nächsten Mal vorgeschlagen
+            unchanged = not window.can_apply()
+            if unchanged:
+                remember()                              # nichts zu tun: dieser Stand ist abgeglichen
+            if auto:
+                window.apply_silently()
+            else:
+                window.present()
+            if unchanged and on_unchanged:
+                on_unchanged(auto)
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=work, daemon=True).start()
 
-    dialog.open(win, None, chosen)
+    if path:
+        read(path)
+    else:
+        dialog.open(win, None, chosen)
