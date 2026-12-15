@@ -247,10 +247,7 @@ class PreferencesWindow(Gtk.Window):
             check = Gtk.CheckButton(label=title, active=key not in hidden)
             self._source_checks[key] = check
             source_box.append(check)
-        sidebar = [_heading("Seitenleiste"), source_box,
-                   _note("Favoriten, Tags und Abgleich erscheinen nur, wenn sie etwas enthalten. "
-                         "Ausblenden ändert nur die Anzeige; auch per Rechtsklick auf eine Source.")
-                   ] if self._sources else []
+        sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
 
         return _page(x.note("general"), _heading("Darstellung"), look_grid, *sidebar,
                      _heading("Mediathek-Ordner"), library_box,
