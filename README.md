@@ -56,6 +56,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Export** (Menü „Export“)
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
   Wellenformen, Cues und Beatgrid schreiben.
+- **Playlists für Navidrome**: ausgewählte Listen als M3U-Dateien in einen Ordner,
+  den Navidrome beim Scan einliest (Pfade relativ oder mit ersetztem Anfang).
 - **Labels drucken** auf einem Brother P-touch Cube (PT-P300BT) per Bluetooth.
 
 ## Installation

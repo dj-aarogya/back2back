@@ -25,6 +25,7 @@ import purchases
 import tidal
 import tidaldialog
 import exportdialog
+import navidromedialog
 import externalsync
 import keys
 import theme
@@ -1173,6 +1174,11 @@ def on_activate(app):
             win, library, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
+    def open_navidrome(_button=None):
+        navidromedialog.NavidromeWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save).present()
+
     def open_preferences(_button=None, tab="general"):
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
@@ -1479,7 +1485,8 @@ def on_activate(app):
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", open_export)])
+                [("USB-Stick (Pioneer) …", open_export),
+                 ("Playlists für Navidrome …", open_navidrome)])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
