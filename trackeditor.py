@@ -38,6 +38,7 @@ TRACK_FIELDS = [
     Field("year",         "Erscheinungsjahr", "year"),
     Field("isrc",         "ISRC",            "isrc"),
     Field("comment",      "Kommentar",       "multiline"),
+    Field("tags",         "Tags",            "tags"),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -65,6 +66,7 @@ HINTS = {
     "isrc": "Kennung der Aufnahme, 12 Zeichen, z. B. DEA123456789 (Bindestriche werden entfernt)",
     "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
+    "tags": "Mehrere Tags mit Semikolon trennen",
     "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
                "Die Artist-Tabelle ordnet den Track jedem dieser Künstler zu; ist das Feld leer, "
                "gilt der Artist.",
@@ -117,6 +119,7 @@ class NameList(Gtk.Box):
     WORDS = {   # Feldart -> (Platzhalter, Tooltip „hinzufügen“, Hinweis unter der Liste)
         "artists": ("Name des Künstlers", "Künstler hinzufügen", ""),
         "genres": ("Genre", "Genre hinzufügen", "Das oberste Genre ist das Hauptgenre."),
+        "tags": ("Tag", "Tag hinzufügen", ""),
     }
 
     def __init__(self, names, kind="artists"):
@@ -239,7 +242,7 @@ class FieldForm(Gtk.Grid):
                 if field.kind == "color":
                     widget.set_factory(self._color_factory(choices))
                 widget.set_selected([k for k, _ in choices].index(initial))
-            elif field.kind in ("artists", "genres") and not mixed:
+            elif field.kind in ("artists", "genres", "tags") and not mixed:
                 initial = self._to_text(field.kind, value)
                 widget = NameList(parse_genres(initial), field.kind)
             elif field.kind == "bool":
@@ -330,7 +333,9 @@ class FieldForm(Gtk.Grid):
             text = text.strip()
             ok = len(text) == 4 and text.isascii() and text.isdigit()
             return (text, text) if ok else None
-        if kind in ("genres", "artists"):
+        if kind in ("genres", "artists", "tags"):
+            if kind == "tags":                    # "/" und "*" trennen in Rekordbox den Tag-Block
+                text = text.replace("/", "-").replace("*", "")
             normalized = normalize_genres(text)
             return normalized, normalized
         if kind == "key":

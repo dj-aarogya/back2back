@@ -29,6 +29,7 @@ from typing import Callable, Optional
 from urllib.parse import unquote
 
 import beatgrid
+from models import normalize_genres, parse_genres, split_comment_tags
 
 DURATION_TOLERANCE = 2.0          # Sekunden Abweichung, die als "gleiche Dauer" gilt
 PURCHASE_FOLDER = "datePurchased"
@@ -48,7 +49,8 @@ class Record:
     date_added: str = ""               # Datum "Hinzugefügt" (JJJJ-MM-TT)
     label: str = ""                    # iTunes: Gruppierung; Rekordbox: Label, sonst Gruppierung
     catalog_number: str = ""           # Kommentar (erste Zeile)
-    comment: str = ""                  # Kommentar (ganz)
+    comment: str = ""                  # Kommentar (ganz, ohne Tag-Block)
+    tags: str = ""                     # Rekordbox My Tags aus dem Kommentar ("/* A / B */"), "A; B"
     album_artist: str = ""
     genre: str = ""
     number: str = ""
@@ -209,8 +211,7 @@ def read_itunes(path):
             duration=(t.get("Total Time") or 0) / 1000.0,
             date_added=_iso_date(t.get("Date Added")),
             label=(t.get("Grouping") or "").strip(),
-            catalog_number=((t.get("Comments") or "").strip().splitlines() or [""])[0].strip(),
-            comment=(t.get("Comments") or "").strip(),
+            **_comment_fields(t.get("Comments")),
             album_artist=t.get("Album Artist", ""), genre=t.get("Genre", ""),
             number=str(t.get("Track Number") or ""), disc=str(t.get("Disc Number") or ""),
             compilation=bool(t.get("Compilation")),
@@ -369,6 +370,14 @@ def _number(value):
     return "" if text in ("", "0") else text
 
 
+def _comment_fields(text):
+    """Kommentar der Quelle -> Record-Felder: Tags ("/* A / B */") abgetrennt, der Rest als
+    Kommentar, dessen erste Zeile als Katalognummer."""
+    tags, comment = split_comment_tags(text)
+    return {"tags": normalize_genres(";".join(tags)), "comment": comment,
+            "catalog_number": _first_line(comment)}
+
+
 def _first_line(text):
     return ((text or "").strip().splitlines() or [""])[0].strip()
 
@@ -402,8 +411,7 @@ def read_rekordbox(path):
             disc=_number(el.get("DiscNumber")), year=_number(el.get("Year")),
             date_added=(el.get("DateAdded") or "")[:10],
             label=(el.get("Label") or el.get("Grouping") or "").strip(),
-            catalog_number=_first_line(el.get("Comments")),
-            comment=(el.get("Comments") or "").strip(),
+            **_comment_fields(el.get("Comments")),
             composer=(el.get("Composer") or "").strip(),
             rating=stars_from_rekordbox(el.get("Rating")), color=color_from_rekordbox(el.get("Colour")),
             duration=total, bpm=bpm, key=el.get("Tonality", "") or "",
@@ -680,6 +688,7 @@ TAG_FIELDS = (
     ("rating", "Bewertung", "track"),
     ("year", "Erscheinungsjahr", "track"),
     ("comment", "Kommentar", "track"),
+    ("tags", "Tags", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
     ("date_purchased", "Kaufdatum", "file"),
@@ -698,6 +707,7 @@ REKORDBOX_FIELDS = (
     ("color", "Farbe", "track"),
     ("year", "Erscheinungsjahr", "track"),
     ("comment", "Kommentar", "track"),
+    ("tags", "Tags (My Tag)", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer (Kommentar)", "owned"),
     ("copies", "Exemplare (Composer)", "special"),
@@ -707,8 +717,8 @@ INT_FIELDS = ("rating",)
 FIELD_LABELS = {name: label for name, label, _t in TAG_FIELDS + REKORDBOX_FIELDS}
 MODES = ("off", "fill", "replace")             # ignorieren / nur leere füllen / ersetzen
 DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}
-# Bewertung und Farbe pflegt man in Rekordbox: dort gewinnt Rekordbox von Haus aus
-REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color") else "fill"
+# Bewertung, Farbe und My Tags pflegt man in Rekordbox: dort gewinnt Rekordbox von Haus aus
+REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color", "tags") else "fill"
                            for name, _l, _t in REKORDBOX_FIELDS}
 NEVER_CLEARED = ("title", "date_purchased", "merchant")   # leerer Wert der Quelle löscht hier nichts
 
@@ -748,6 +758,9 @@ def differs(name, current, new):
         return bool(have) if not new else new.casefold() not in have
     if name == "year":
         return current[:4] != new[:4]
+    if name == "tags":                              # Reihenfolge und Schreibweise egal
+        return ({t.casefold() for t in parse_genres(current)}
+                != {t.casefold() for t in parse_genres(new)})
     return current != new
 
 

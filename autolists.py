@@ -156,3 +156,15 @@ def favorites_nodes(entries, threshold=THRESHOLD):
             rows = [(d, tid) for dates, tid in items for d in (dates or [""])]
             genre_specs.append(Spec(title, [], time_nodes(rows, threshold)))
     return [datum, Spec("Genre", [], genre_specs)]
+
+def tag_nodes(entries):
+    """Inhalt des Ordners "Tags" unter "Mediathek": je Tag eine Liste, alphabetisch.
+
+    entries: Liste von (Tags, track_id). Groß-/Kleinschreibung zählt nicht ("Warm-up" = "warm-up");
+    angezeigt wird die Schreibweise des ersten Vorkommens. Ohne Tags: leere Liste."""
+    by_tag = {}
+    for tags, tid in entries:
+        for tag in tags:
+            found = by_tag.setdefault(tag.casefold(), [tag, []])
+            found[1].append(tid)
+    return [Spec(by_tag[k][0], _unique(by_tag[k][1])) for k in sorted(by_tag)]
