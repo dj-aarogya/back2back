@@ -139,7 +139,10 @@ def on_activate(app):
         owned, gone, all_rows, favorites = [], [], [], []
         undigitized = {}                                        # Format: Tracks ohne Audiodatei
         wanted = []                                             # Tracks mit gesuchtem Exemplar
+        tagged = []                                             # (Tags, Track-id)
         for track in library.values():
+            if track.tags:
+                tagged.append((track.tag_list(), track.id))
             for copy in track.copies:
                 if copy.status == "owned":
                     date = copy.date_purchased or track.date_added      # ohne Kaufdatum: Hinzugefügt
@@ -162,7 +165,8 @@ def on_activate(app):
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
-                          undigitized=undigitized, wanted=wanted)
+                          undigitized=undigitized, wanted=wanted,
+                          tag_specs=autolists.tag_nodes(tagged))
 
     refresh_groups()
     collapsed = settings.get("collapsed_sources")
@@ -416,13 +420,50 @@ def on_activate(app):
                    or "Keine Track-Änderungen.") + made +
                   f"\nSicherung vorher: {backup}")
 
-    def start_sync(kind):
+    def start_sync(kind, path=None, auto=False):
         def existing_playlists(kind):
             folder = sl.import_folder(kind)
             return storage._export_nodes(folder) if folder is not None else None
 
+        def unchanged(was_auto):
+            schedule_save()                                     # Stand der rekordbox.xml merken
+            if was_auto and not auto_quiet.get("quiet"):
+                show_info("Automatisch mit Rekordbox abgeglichen",
+                          "Nichts zu übernehmen: die Mediathek ist auf dem Stand der rekordbox.xml.")
+
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
-                         existing_playlists=existing_playlists)
+                         existing_playlists=existing_playlists, path=path, auto=auto,
+                         on_unchanged=unchanged)
+
+    auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
+
+    def check_rekordbox_xml():
+        """Beim Start: Ist die gemerkte rekordbox.xml neuer als beim letzten Abgleich?"""
+        mode = settings.get(syncdialog.AUTO_SETTING, "ask")
+        if mode == "off" or not syncdialog.xml_is_newer(settings):
+            return GLib.SOURCE_REMOVE
+        path = syncdialog.saved_xml(settings)
+        if mode == "auto":
+            start_sync("rekordbox", path=path, auto=True)
+            return GLib.SOURCE_REMOVE
+        stamp = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%d.%m.%Y, %H:%M")
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Neue rekordbox.xml")
+        dialog.set_detail(f"{path}\nwurde seit dem letzten Abgleich geändert (Stand {stamp}). Jetzt abgleichen?")
+        dialog.set_buttons(["Später", "Abgleichen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(1)
+
+        def answered(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                start_sync("rekordbox", path=path)
+
+        dialog.choose(win, None, answered)
+        return GLib.SOURCE_REMOVE
 
     # ---- Abgleich mit Mixxx ----
     mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
@@ -1514,6 +1555,7 @@ def on_activate(app):
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
+    GLib.timeout_add(700, check_rekordbox_xml)                  # neuere rekordbox.xml?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))

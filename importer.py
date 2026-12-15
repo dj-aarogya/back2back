@@ -37,7 +37,8 @@ import shutil
 from collections import namedtuple
 
 import artistnames
-from models import RATING_MAX, Copy, Track, normalize_genres, normalize_isrc, normalize_rating
+from models import (RATING_MAX, Copy, Track, normalize_genres, normalize_isrc, normalize_rating,
+                    split_comment_tags)
 from autolists import normalize_date
 
 # Schreibweisen in den Tags -> interner Schlüssel des Formats
@@ -243,7 +244,9 @@ def read_tags(path):
     if label:
         props["label"] = label
 
-    comment = first("comment").strip()
+    tags, comment = split_comment_tags(first("comment"))   # Rekordbox-Tags "/* A / B */" abtrennen
+    if tags:
+        props["tags"] = normalize_genres(";".join(tags))
     if comment:
         props["comment"] = comment
     lines = comment.splitlines()                   # erste Zeile auch als Katalognummer

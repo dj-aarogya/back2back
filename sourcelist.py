@@ -835,7 +835,7 @@ class SourceList(Gtk.ListView):
                 self._add_specs(node, spec.children, leaf_icon)
 
     def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=(),
-                       undigitized=None, wanted=None):
+                       undigitized=None, wanted=None, tag_specs=()):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
         owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
@@ -848,6 +848,8 @@ class SourceList(Gtk.ListView):
         undigitized:  {source_key: Track-ids} ohne Audiodatei; als Liste „Nicht digitalisiert“
                       ganz oben in der Source
         wanted:       Track-ids mit gesuchtem Exemplar: Liste „Wunschliste“ ganz oben in der Mediathek
+        tag_specs:    Listen je Tag (autolists.tag_nodes); Ordner „Tags“ in der Mediathek, nach der
+                      Wunschliste
         Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum". Die Auswahl in der
         Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
@@ -911,6 +913,9 @@ class SourceList(Gtk.ListView):
                 if wanted:
                     self._add_node(library_src, "Wunschliste", "entry", "bookmark-new-symbolic",
                                    track_ids=list(wanted))
+                if tag_specs:
+                    tags = self._add_node(library_src, "Tags", "group", "folder-symbolic")
+                    self._add_specs(tags, tag_specs, "view-list-symbolic")
                 self._add_specs(library_src, library_specs)
 
             playlists = self.sources.get(PLAYLISTS)

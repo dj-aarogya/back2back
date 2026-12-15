@@ -118,6 +118,34 @@ def normalize_genres(text):
     return (GENRE_SEPARATOR + " ").join(parse_genres(text))
 
 
+# Tags (Rekordbox "My Tag"): Rekordbox schreibt sie an den Anfang des Kommentars,
+# "/* Tag1 / Tag2 / Tag3 */ Rest". Hier stehen sie im eigenen Feld, mit Semikolon getrennt.
+TAG_BLOCK = re.compile(r"/\*(.*?)\*/", re.S)
+
+
+def split_comment_tags(text):
+    """"/* A / B */ CAT-1" -> (["A", "B"], "CAT-1"). Ohne Tag-Block: ([], Text)."""
+    text = text or ""
+    tags = []
+    for found in TAG_BLOCK.findall(text):
+        tags.extend(found.split("/"))
+    if not TAG_BLOCK.search(text):
+        return [], text.strip()
+    rest = TAG_BLOCK.sub("", text)
+    rest = "\n".join(line.strip() for line in rest.strip().splitlines()).strip()
+    return parse_genres(GENRE_SEPARATOR.join(tags)), rest
+
+
+def join_comment_tags(tags, comment):
+    """Gegenstück zu split_comment_tags: die Tags wieder als Block vor den Kommentar."""
+    tags = [t.replace("/", "-").replace("*", "") for t in tags if t]
+    comment = (comment or "").strip()
+    if not tags:
+        return comment
+    block = "/* " + " / ".join(tags) + " */"
+    return f"{block} {comment}" if comment else block
+
+
 @dataclass
 class Cue:
     """Cue-Punkt oder Loop eines Tracks (Zeiten in Sekunden)."""
@@ -184,6 +212,7 @@ class Track(GObject.Object):
     year = GObject.Property(type=str, default="")              # Erscheinungsjahr (Original, JJJJ)
     isrc = GObject.Property(type=str, default="")              # International Standard Recording Code
     comment = GObject.Property(type=str, default="")           # Kommentar (auch mehrzeilig)
+    tags = GObject.Property(type=str, default="")              # Tags, mit Semikolon getrennt
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart
@@ -212,6 +241,13 @@ class Track(GObject.Object):
     # ---------- Genres und Cover ----------
     def genre_list(self):
         return parse_genres(self.genre)
+
+    def tag_list(self):
+        return parse_genres(self.tags)
+
+    def comment_with_tags(self, comment=None):
+        """Kommentar mit vorangestelltem Tag-Block, wie Rekordbox ihn schreibt (für Exporte)."""
+        return join_comment_tags(self.tag_list(), self.comment if comment is None else comment)
 
     def artist_list(self):
         """Einzelne Künstler ("Reemco Beekwilder; Tarkno"); leer, wenn nicht gepflegt."""
