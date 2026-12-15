@@ -19,7 +19,10 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,
   - die „Wunschliste“ für gesuchte Tracks,
-  - je eigenem Tag eine Liste unter „Tags“.
+  - „Favoriten“ nach Datum und Genre,
+  - „Tags“ mit einer Liste je Tag.
+
+  Einzelne Sources lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
 - Browser nach Genre, Interpret und Album. Die Track-Tabelle hat frei wählbare
   Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags.
 - Eigene Tags je Track, über das Kontextmenü oder den Editor. Die „My Tags“ aus
