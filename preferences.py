@@ -13,6 +13,7 @@ import netsync
 import purchases
 import tidal
 import storage
+import syncdialog
 import theme
 import shortcuts
 from deck import LOOP_SIZES
@@ -294,9 +295,29 @@ class PreferencesWindow(Gtk.Window):
         self._expert.only(ms_row, "rekordbox", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
+        # Gemerkte rekordbox.xml und Prüfung beim Start
+        self._rb_xml = Gtk.Entry(text=settings.get(syncdialog.XML_SETTING, "") or "", hexpand=True,
+                                 placeholder_text="wird beim ersten Abgleich gemerkt")
+        rb_browse = Gtk.Button(label="Wählen …")
+        rb_browse.connect("clicked", self._on_rb_browse)
+        xml_row = Gtk.Box(spacing=8)
+        xml_row.append(Gtk.Label(label="rekordbox.xml"))
+        xml_row.append(self._rb_xml)
+        xml_row.append(rb_browse)
+        self._rb_auto = Gtk.DropDown.new_from_strings([t for _k, t in syncdialog.AUTO_MODES])
+        auto_keys = [k for k, _t in syncdialog.AUTO_MODES]
+        current = settings.get(syncdialog.AUTO_SETTING, "ask")
+        self._rb_auto.set_selected(auto_keys.index(current) if current in auto_keys else 1)
+        auto_row = Gtk.Box(spacing=8)
+        auto_row.append(Gtk.Label(label="Ist sie beim Programmstart neuer als beim letzten Abgleich:"))
+        auto_row.append(self._rb_auto)
+        rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe "
+                        "Stelle. „Automatisch“ gleicht mit den Einstellungen unten ab, ohne Vorschau.")
+
         return (
             _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
-            _page(self._expert.note("rekordbox"), *rb_boxes, ms_row,
+            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row, auto_row, rb_note,
+                  _heading("Übernehmen"), *rb_boxes, ms_row,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
                                      "rekordbox")),
             _page(self._expert.note("itunes"), self._it_added, self._it_playlists,
@@ -525,6 +546,26 @@ class PreferencesWindow(Gtk.Window):
             self._manager.restore(self._shortcuts_before)
         return False
 
+    def _on_rb_browse(self, _button):
+        dialog = Gtk.FileDialog(title="rekordbox.xml wählen")
+        xml = Gtk.FileFilter(name="XML-Dateien")
+        xml.add_suffix("xml")
+        filters = Gio.ListStore(item_type=Gtk.FileFilter)
+        filters.append(xml)
+        dialog.set_filters(filters)
+        current = self._rb_xml.get_text().strip()
+        if current and os.path.isfile(current):
+            dialog.set_initial_file(Gio.File.new_for_path(current))
+
+        def done(dlg, result):
+            try:
+                path = dlg.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            if path:
+                self._rb_xml.set_text(path)
+        dialog.open(self, None, done)
+
     def _on_open_backups(self, _button):
         if self._backup_folder and os.path.isdir(self._backup_folder):
             Gtk.FileLauncher.new(Gio.File.new_for_path(self._backup_folder)).launch(self, None, lambda *_a: None)
@@ -570,6 +611,8 @@ class PreferencesWindow(Gtk.Window):
             "sync_itunes_added": self._it_added.get_active(),
             "sync_itunes_playlists": self._it_playlists.get_active(),
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
+            syncdialog.XML_SETTING: os.path.expanduser(self._rb_xml.get_text().strip()),
+            syncdialog.AUTO_SETTING: syncdialog.AUTO_MODES[self._rb_auto.get_selected()][0],
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "mp3_offset_ms": self._mp3_ms.get_value(),
             "mixxx_db": os.path.expanduser(self._mixxx_db.get_text().strip()),
