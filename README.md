@@ -18,10 +18,14 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Sidebar mit automatischen Listen, unter anderem:
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,
-  - die „Wunschliste“ für gesuchte Tracks.
+  - die „Wunschliste“ für gesuchte Tracks,
+  - je eigenem Tag eine Liste unter „Tags“.
 - Browser nach Genre, Interpret und Album. Die Track-Tabelle hat frei wählbare
-  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung und Farbe.
-- Tags (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
+  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags.
+- Eigene Tags je Track, über das Kontextmenü oder den Editor. Die „My Tags“ aus
+  Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
+  übernommen und beim Export wieder in den Kommentar geschrieben.
+- Metadaten der Dateien (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
 
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.

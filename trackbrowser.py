@@ -11,7 +11,8 @@ from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
-                    Track, color_label, format_bpm, format_rating)
+                    GENRE_SEPARATOR, Track, color_label, format_bpm, format_rating, normalize_genres,
+                    parse_genres)
 from sourcelist import TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, collect_ids, is_import_item
 
 # Browser-Spalten oben, von links nach rechts. Die Reihenfolge ist zugleich die
@@ -111,6 +112,7 @@ TRACK_COLUMNS = [
     ("date_added",     "Hinzugefügt",     95,   str,           "text"),
     ("isrc",           "ISRC",            115,  str,           "text"),
     ("comment",        "Kommentar",       160,  _fmt_one_line, "text"),
+    ("tags",           "Tags",            140,  str,           "text"),
     ("bpm",            "BPM",             60,   format_bpm,    "num"),
     ("musical_key",    "Tonart",          65,   keys.convert,  "key"),
     ("duration",       "Dauer",           70,   _fmt_duration, "num"),
@@ -119,7 +121,7 @@ TRACK_COLUMNS = [
 
 # Spalten, die erst eingeblendet werden, wenn man sie im Spaltenmenü wählt (auch bei gespeicherten
 # Tabellen-Einstellungen, die sie noch nicht kennen)
-HIDDEN_BY_DEFAULT = ("isrc", "comment")
+HIDDEN_BY_DEFAULT = ("isrc", "comment", "tags")
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
 COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "♥ Favorit", "number": "Track-Nr.",
@@ -131,7 +133,7 @@ def search_text(track):
     """Alles, worin die Suche sucht (klein geschrieben): Track-Felder und Angaben der Exemplare."""
     parts = [track.title, track.artist, track.artists, track.album_artist, track.album,
              track.genre, track.label, track.catalog_number, track.musical_key,
-             keys.convert(track.musical_key), track.formats, track.comment]
+             keys.convert(track.musical_key), track.formats, track.comment, track.tags]
     for copy in track.copies:
         parts += [copy.label, copy.catalog_number, copy.merchant, copy.note, copy.location]
     return " ".join(p for p in parts if p).casefold()
@@ -1001,18 +1003,27 @@ class TrackBrowser(Gtk.Paned):
         color.connect("activate", lambda a, p: self._set_color(self._selected_tracks(),
                                                                 p.get_string()))
         group.add_action(color)
+        tag = Gio.SimpleAction.new("tag", GLib.VariantType.new("s"))
+        tag.connect("activate", lambda a, p: self._toggle_tag(self._selected_tracks(),
+                                                               p.get_string()))
+        group.add_action(tag)
+        add_tag = Gio.SimpleAction.new("add-tag", None)
+        add_tag.connect("activate", lambda a, p: self._prompt_tag(self._selected_tracks()))
+        group.add_action(add_tag)
         self.view.insert_action_group("tracks", group)
 
-        # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
-        self._popovers = {True: make_popover(self.view, self._build_menu(True)),
-                          False: make_popover(self.view, self._build_menu(False))}
+        # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover); das
+        # Untermenü "Tags" wird vor jedem Öffnen neu gefüllt (_fill_tag_menu)
+        self._tag_menus = {True: Gio.Menu(), False: Gio.Menu()}
+        self._popovers = {flag: make_popover(self.view, self._build_menu(flag, self._tag_menus[flag]))
+                          for flag in (True, False)}
         self._color_names = []          # (Schlüssel, Label im Menü) für refresh_color_names
         for popover in self._popovers.values():
             for key, _label, value in TRACK_COLORS:
                 popover.add_child(self._color_entry(popover, key, value), _color_id(key))
 
     @staticmethod
-    def _build_menu(in_playlist):
+    def _build_menu(in_playlist, tag_menu):
         menu = Gio.Menu()
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
@@ -1030,6 +1041,7 @@ class TrackBrowser(Gtk.Paned):
             item.set_attribute_value("custom", GLib.Variant.new_string(_color_id(key)))
             colors.append_item(item)
         edit.append_submenu("Farbe", colors)
+        edit.append_submenu("Tags", tag_menu)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
@@ -1148,7 +1160,90 @@ class TrackBrowser(Gtk.Paned):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
+        self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
         popup_at(self._popovers[in_playlist], rect)
+
+    # ---------- Tags ----------
+    def all_tags(self):
+        """Alle Tags der Mediathek, alphabetisch (Schreibweise des ersten Vorkommens)."""
+        found = {}
+        for track in self.library.values():
+            for tag in track.tag_list():
+                found.setdefault(tag.casefold(), tag)
+        return [found[k] for k in sorted(found)]
+
+    def _fill_tag_menu(self, menu, tracks):
+        """Untermenü "Tags": "Neuer Tag …" und je Tag der Mediathek ein Eintrag zum Setzen oder
+        Entfernen; ✓ = alle markierten Tracks haben ihn, – = nur manche."""
+        menu.remove_all()
+        new = Gio.Menu()
+        new.append("Neuer Tag …", "tracks.add-tag")
+        menu.append_section(None, new)
+        known = Gio.Menu()
+        for tag in self.all_tags():
+            have = sum(1 for t in tracks if tag.casefold() in {x.casefold() for x in t.tag_list()})
+            mark = "✓ " if tracks and have == len(tracks) else ("– " if have else "    ")
+            item = Gio.MenuItem.new(mark + tag, None)
+            item.set_action_and_target_value("tracks.tag", GLib.Variant.new_string(tag))
+            known.append_item(item)
+        if known.get_n_items():
+            menu.append_section(None, known)
+
+    def _toggle_tag(self, tracks, tag):
+        """Haben alle markierten Tracks den Tag, wird er entfernt, sonst allen hinzugefügt."""
+        key = tag.casefold()
+        if all(key in {x.casefold() for x in t.tag_list()} for t in tracks):
+            self._set_tags(tracks, lambda tags: [x for x in tags if x.casefold() != key])
+        else:
+            self._set_tags(tracks, lambda tags: tags + [tag])
+
+    def _set_tags(self, tracks, change):
+        changed = []
+        for track in tracks:
+            value = normalize_genres(GENRE_SEPARATOR.join(change(track.tag_list())))
+            if value != track.tags:
+                track.tags = value
+                changed.append(track)
+        if not changed:
+            return
+        if self.context is not None:
+            self.show_item(self.context, keep_selection=True)
+        self.emit("tracks-edited", changed)
+
+    def _prompt_tag(self, tracks):
+        """Kleines Fenster mit Eingabefeld; der Tag kommt zu allen markierten Tracks."""
+        if not tracks:
+            return
+        dialog = Gtk.Window(title="Neuer Tag", modal=True, resizable=False,
+                            transient_for=self.get_root())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14,
+                      margin_bottom=14, margin_start=14, margin_end=14)
+        n = len(tracks)
+        box.append(Gtk.Label(label=f"Tag für {n} Track{'s' if n != 1 else ''}:", xalign=0))
+        entry = Gtk.Entry(placeholder_text="z. B. Warm-up", width_chars=28)
+        box.append(entry)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Abbrechen")
+        ok = Gtk.Button(label="Hinzufügen", css_classes=["suggested-action"])
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+
+        def apply(*_a):
+            text = entry.get_text().replace("/", "-").replace("*", "").strip()
+            dialog.close()
+            new = parse_genres(text)          # "A; B" fügt beide hinzu
+            if new:
+                self._set_tags(tracks, lambda tags: tags + new)
+
+        ok.connect("clicked", apply)
+        entry.connect("activate", apply)
+        cancel.connect("clicked", lambda *_a: dialog.close())
+        dialog.set_default_widget(ok)
+        dialog.present()
+        entry.grab_focus()
+        self._tag_dialog = dialog           # für Tests
 
     def _on_activate(self, view, position):
         track = self.selection.get_item(position)

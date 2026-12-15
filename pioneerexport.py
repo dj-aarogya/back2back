@@ -479,7 +479,8 @@ def export_tracks_from_library(tracks):
         out.append(ExportTrack(
             id=n, src=track.path, title=track.title, artist=track.artist, album=track.album,
             album_artist=track.album_artist, genre=genres[0] if genres else "",
-            label=copy.label if copy else "", comment=track.comment or (copy.catalog_number if copy else ""),
+            label=copy.label if copy else "", comment=track.comment_with_tags(
+                track.comment or (copy.catalog_number if copy else "")),
             key=keys.convert(track.musical_key), number=_digits(track.number), disc=_digits(track.disc),
             year=_year(track.year or (copy.date_released if copy else "")), bpm=track.bpm, duration=float(track.duration or 0), isrc=track.isrc,
             date_added=track.date_added, grid=track.grid, cues=list(track.cues),

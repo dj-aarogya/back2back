@@ -10,14 +10,14 @@ import os
 
 from gi.repository import GLib
 
-from models import Copy, Cue, Track
+from models import Copy, Cue, Track, normalize_genres, split_comment_tags
 from externalsync import IMPORT_FOLDERS
 from sourcelist import PLAYLISTS, SYNC
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
                 "album_artist", "artists", "disc", "compilation", "favorite", "origin",
-                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment")
+                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags")
 
 
 def default_path():
@@ -100,6 +100,10 @@ def load(path, sidebar):
     library = {}
     for entry in data.get("tracks", []):
         props = {k: v for k, v in entry.items() if k in TRACK_FIELDS}
+        if "tags" not in props and "/*" in (props.get("comment") or ""):   # ältere Dateien
+            tags, rest = split_comment_tags(props["comment"])
+            if tags:
+                props["tags"], props["comment"] = normalize_genres(";".join(tags)), rest
         copies = [Copy.from_dict(c) for c in entry.get("copies", [])]
         cues = [Cue.from_dict(c) for c in entry.get("cues", [])]
         track = Track(int(entry["id"]), uid=entry.get("uid"), copies=copies, grid=entry.get("grid"),

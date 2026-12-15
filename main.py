@@ -136,7 +136,10 @@ def on_activate(app):
         owned, gone, all_rows, favorites = [], [], [], []
         undigitized = {}                                        # Format: Tracks ohne Audiodatei
         wanted = []                                             # Tracks mit gesuchtem Exemplar
+        tagged = []                                             # (Tags, Track-id)
         for track in library.values():
+            if track.tags:
+                tagged.append((track.tag_list(), track.id))
             for copy in track.copies:
                 if copy.status == "owned":
                     date = copy.date_purchased or track.date_added      # ohne Kaufdatum: Hinzugefügt
@@ -159,7 +162,8 @@ def on_activate(app):
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
-                          undigitized=undigitized, wanted=wanted)
+                          undigitized=undigitized, wanted=wanted,
+                          tag_specs=autolists.tag_nodes(tagged))
 
     refresh_groups()
     collapsed = settings.get("collapsed_sources")
