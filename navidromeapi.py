@@ -162,29 +162,59 @@ def _is_real_path(path):
     return bool(path) and (path.startswith("/") or (len(path) > 2 and path[1] == ":"))
 
 
+def _parts(path):
+    """Pfad -> Bestandteile (klein, NFC, ohne leere), für den Vergleich von Pfad-Enden."""
+    text = unicodedata.normalize("NFC", str(path or "")).replace("\\", "/").casefold()
+    return [p for p in text.split("/") if p]
+
+
+def _common_tail(a, b):
+    n = 0
+    while n < len(a) and n < len(b) and a[-1 - n] == b[-1 - n]:
+        n += 1
+    return n
+
+
 def match_tracks(tracks, songs, mapper=None):
     """Ordnet Tracks (mit Audiodatei) den Navidrome-Tracks zu.
     mapper(lokaler Pfad) -> Pfad auf dem Server oder None (siehe navidrome.make_path_mapper);
-    nur genutzt, wenn der Server echte Pfade meldet.
+    nur genutzt, wenn der Server echte Pfade meldet. Meldet er sie, zählt außerdem das Ende des
+    Pfads: der Kandidat, dessen Pfad mit den meisten Bestandteilen gleich endet (mindestens
+    Ordner und Datei), gewinnt - so geht es auch ohne Angabe, wo die Musik auf dem Server liegt.
     Gibt ({Track-id: Song-id}, [Track-ids ohne Treffer], [Track-ids mit mehreren Treffern],
     echte_pfade) zurück."""
+    unique = {}
+    for song in songs:                                # doppelt gelieferte Einträge nur einmal
+        if song.get("id") and song["id"] not in unique:
+            unique[song["id"]] = song
+    songs = list(unique.values())
     real = any(_is_real_path(s.get("path")) for s in songs)
-    by_path, by_key = {}, {}
+    by_path, by_key, by_name = {}, {}, {}
     for song in songs:
         if real and song.get("path"):
             by_path[unicodedata.normalize("NFC", song["path"])] = song
+            parts = _parts(song["path"])
+            if parts:
+                by_name.setdefault(parts[-1], []).append(song)
         by_key.setdefault((_norm(song.get("artist")), _norm(song.get("title"))), []).append(song)
 
     matched, missing, ambiguous = {}, [], []
     for track in tracks:
         if not track.path:
             continue
-        if real and mapper is not None:
-            target = mapper(track.path)
+        if real:
+            target = mapper(track.path) if mapper is not None else track.path
             song = by_path.get(unicodedata.normalize("NFC", target)) if target else None
             if song is not None:
                 matched[track.id] = song["id"]
                 continue
+            local = _parts(track.path)
+            if local:
+                scored = sorted(((_common_tail(local, _parts(c["path"])), c["id"])
+                                 for c in by_name.get(local[-1], [])), reverse=True)
+                if scored and scored[0][0] >= 2 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
+                    matched[track.id] = scored[0][1]
+                    continue
         candidates = list(by_key.get((_norm(track.artist), _norm(track.title)), []))
         if len(candidates) > 1 and track.duration:
             near = [s for s in candidates

@@ -114,8 +114,9 @@ class NavidromeWindow(Gtk.Window):
             grid.attach(widget, 1, row, 1, 1)
         grid.attach(self._test, 2, 2, 1, 1)
 
+        self._base = settings.get("library_folder", "") or ""     # Basis-Pfad als Vorgabe
         self._from_api = Gtk.Entry(text=settings.get(nd.FROM_SETTING, "") or "", hexpand=True,
-                                   placeholder_text="leer = gleicher Pfad wie auf dem Server")
+                                   placeholder_text=self._base or "z. B. /Volumes/Musik")
         self._to_api = Gtk.Entry(text=settings.get(nd.TO_SETTING, "") or "", hexpand=True,
                                  placeholder_text="z. B. /music")
         grid.attach(Gtk.Label(label="Pfad hier", xalign=1), 0, 3, 1, 1)
@@ -126,8 +127,10 @@ class NavidromeWindow(Gtk.Window):
         self._scan = Gtk.CheckButton(label="Vorher neue Dateien scannen lassen (wartet, bis Navidrome fertig ist)",
                                      active=bool(settings.get(na.SCAN_SETTING, False)))
         note = _label("Zugeordnet wird über Artist, Titel, Dauer und Album. Genauer geht es über den "
-                      "Pfad: dazu in Navidrome unter „Spieler“ bei „back2back“ „Echten Pfad melden“ "
-                      "einschalten und hier angeben, wie der Musikordner auf dem Server heißt.")
+                      "Pfad: dazu in Navidrome unter „Players“ bei „back2back [Back2Back]“ „Report "
+                      "Real Path“ einschalten (erscheint nach dem ersten Abgleich). Die Pfade müssen "
+                      "dann meist nicht angegeben werden; nur wenn Ordner und Dateinamen auf dem "
+                      "Server anders heißen, hier den Anfang ersetzen (leer = Basis-Pfad).")
         note.add_css_class("dim-label")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.append(grid)
@@ -345,9 +348,10 @@ class NavidromeWindow(Gtk.Window):
             return
         entries = [(name, [_plain(t) for t in tracks]) for name, tracks in self._entries()]
         all_tracks = [_plain(t) for t in self.library.values() if t.path]
-        path_from, path_to = self._from_api.get_text().strip(), self._to_api.get_text().strip()
-        mapper = (nd.make_path_mapper("", "replace", path_from, path_to) if path_from
-                  else (lambda path: path))
+        path_from = self._from_api.get_text().strip() or self._base
+        path_to = self._to_api.get_text().strip()
+        mapper = (nd.make_path_mapper("", "replace", path_from, path_to) if path_from and path_to
+                  else None)                    # ohne Server-Pfad: gleicher Pfad oder Pfadende
         key = na.owner_key(self._url.get_text(), self._user.get_text().strip())
         owned_all = dict(self.settings.get(na.OWNED_SETTING) or {})
         owned = dict(owned_all.get(key) or {})
@@ -410,6 +414,10 @@ class NavidromeWindow(Gtk.Window):
             lists.append(f"{n} {'ist' if n == 1 else 'sind'} unklar zugeordnet")
         if lists:
             text += " " + " und ".join(lists) + " (siehe „Abgleich → Navidrome“)."
+        if result["ambiguous"] and not result["real"]:
+            text += (" Unklar heißt meist: Navidrome hat die Datei mehrfach (z. B. Original und "
+                     "Kopie). Abhilfe: in Navidrome unter „Players“ bei „back2back [Back2Back]“ "
+                     "„Report Real Path“ einschalten und erneut abgleichen.")
         n = r["skipped"]
         if n:
             text += (f" {n} Playlist-{'Eintrag' if n == 1 else 'Einträge'} ohne Navidrome-Track "

@@ -99,11 +99,13 @@ prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
 Genauer geht es über den Dateipfad:
 
 1. Einmal abgleichen, damit Navidrome den Spieler „back2back [Back2Back]“ kennt.
-2. In Navidrome unter „Spieler“ bei diesem Spieler „Echten Pfad melden“
+2. In Navidrome unter „Players“ bei diesem Spieler „Report Real Path“
    einschalten (der Benutzer muss Admin sein oder der Server
    `EnableReportRealPaths` erlauben).
-3. Liegt die Musik auf dem Server unter einem anderen Pfad, in Back2Back
-   „Pfad hier“ und „auf dem Server“ angeben, z. B. `/Volumes/Musik` und `/music`.
+3. Meist genügt das: Back2Back vergleicht das Ende der Pfade (Ordner und
+   Dateiname). Nur wenn diese auf dem Server anders heißen, „Pfad hier“
+   (Vorgabe: Basis-Pfad) und „auf dem Server“ angeben, z. B. `/Volumes/Musik`
+   und `/music`.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf
