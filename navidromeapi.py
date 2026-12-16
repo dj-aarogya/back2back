@@ -28,6 +28,7 @@ API_VERSION = "1.16.1"
 PAGE = 500                       # Tracks je search3-Anfrage
 CHUNK = 400                      # Track-IDs je Anfrage beim Füllen einer Playlist
 DURATION_SLACK = 2               # Sekunden
+EXAMPLES = 3                     # Beispiele unklarer Tracks für die Meldung
 
 URL_SETTING = "navidrome_url"
 USER_SETTING = "navidrome_user"
@@ -175,14 +176,28 @@ def _common_tail(a, b):
     return n
 
 
-def match_tracks(tracks, songs, mapper=None):
+def _same_recording(songs):
+    """Gleiche Aufnahme in mehreren Kopien? (Artist, Titel, Album gleich, Dauer ±2 s)"""
+    keys = {(_norm(s.get("artist")), _norm(s.get("title")), _norm(s.get("album"))) for s in songs}
+    durations = [int(s.get("duration") or 0) for s in songs]
+    return len(keys) == 1 and max(durations) - min(durations) <= DURATION_SLACK
+
+
+def match_tracks(tracks, songs, mapper=None, info=None):
     """Ordnet Tracks (mit Audiodatei) den Navidrome-Tracks zu.
     mapper(lokaler Pfad) -> Pfad auf dem Server oder None (siehe navidrome.make_path_mapper);
     nur genutzt, wenn der Server echte Pfade meldet. Meldet er sie, zählt außerdem das Ende des
     Pfads: der Kandidat, dessen Pfad mit den meisten Bestandteilen gleich endet (mindestens
     Ordner und Datei), gewinnt - so geht es auch ohne Angabe, wo die Musik auf dem Server liegt.
+    Bleiben mehrere Kandidaten, die dieselbe Aufnahme sind (Kopien), wird der mit dem
+    passendsten Pfad genommen (für Playlists ist es egal, welche Kopie spielt).
     Gibt ({Track-id: Song-id}, [Track-ids ohne Treffer], [Track-ids mit mehreren Treffern],
-    echte_pfade) zurück."""
+    echte_pfade) zurück. info (dict, optional) bekommt "duplicates" (Anzahl der Tracks, die in
+    Navidrome mehrfach liegen) und "examples" [(lokaler Pfad, [Pfade der Kandidaten])] für bis zu
+    EXAMPLES unklare Tracks."""
+    info = info if info is not None else {}
+    info.setdefault("duplicates", 0)
+    info.setdefault("examples", [])
     unique = {}
     for song in songs:                                # doppelt gelieferte Einträge nur einmal
         if song.get("id") and song["id"] not in unique:
@@ -223,10 +238,18 @@ def match_tracks(tracks, songs, mapper=None):
         if len(candidates) > 1 and track.album:
             same = [s for s in candidates if _norm(s.get("album")) == _norm(track.album)]
             candidates = same or candidates
-        if len(candidates) == 1:
+        if len(candidates) > 1 and _same_recording(candidates):
+            local = _parts(track.path)
+            best = max(candidates, key=lambda c: (_common_tail(local, _parts(c.get("path"))),
+                                                  -len(c.get("path") or ""), c["id"]))
+            matched[track.id] = best["id"]
+            info["duplicates"] += 1
+        elif len(candidates) == 1:
             matched[track.id] = candidates[0]["id"]
         elif candidates:
             ambiguous.append(track.id)
+            if len(info["examples"]) < EXAMPLES:
+                info["examples"].append((track.path, [c.get("path") or "" for c in candidates[:4]]))
         else:
             missing.append(track.id)
     return matched, missing, ambiguous, real

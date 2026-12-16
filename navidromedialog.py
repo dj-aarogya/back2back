@@ -371,7 +371,8 @@ class NavidromeWindow(Gtk.Window):
                     self._set_progress("Navidrome scannt …")
                     time.sleep(1)
             songs = client.songs(lambda n: self._set_progress(f"Lese Tracks aus Navidrome … {n}"))
-            matched, missing, ambiguous, real = na.match_tracks(all_tracks, songs, mapper)
+            info = {}
+            matched, missing, ambiguous, real = na.match_tracks(all_tracks, songs, mapper, info)
             done_names = []
 
             def log(name):
@@ -379,7 +380,8 @@ class NavidromeWindow(Gtk.Window):
                 self._set_progress(f"Playlists: {name}", len(done_names) / max(len(entries), 1))
             new_owned, report = na.sync_playlists(client, entries, matched, owned, log)
             return {"owned": new_owned, "report": report, "missing": missing, "ambiguous": ambiguous,
-                    "real": real, "songs": len(songs), "matched": len(matched)}
+                    "real": real, "songs": len(songs), "matched": len(matched),
+                    "duplicates": info["duplicates"], "examples": info["examples"]}
 
         def done(result, error):
             if error:
@@ -405,6 +407,10 @@ class NavidromeWindow(Gtk.Window):
         text = "Playlists: " + ", ".join(parts) + "."
         text += (f" {result['matched']} Tracks zugeordnet (Navidrome hat {result['songs']}),"
                  f" über {'den Pfad' if result['real'] else 'Artist und Titel'}.")
+        n = result.get("duplicates", 0)
+        if n:
+            text += (f" {n} davon {'liegt' if n == 1 else 'liegen'} in Navidrome mehrfach "
+                     "(gleiche Aufnahme; genommen wurde die Datei mit dem passendsten Pfad).")
         lists = []
         n = len(result["missing"])
         if n:
@@ -422,6 +428,8 @@ class NavidromeWindow(Gtk.Window):
         if n:
             text += (f" {n} Playlist-{'Eintrag' if n == 1 else 'Einträge'} ohne Navidrome-Track "
                      "übersprungen.")
+        for local, paths in result.get("examples") or []:
+            text += f"\nUnklar: {local}\n  in Navidrome: " + "\n  in Navidrome: ".join(paths)
         for name, message in r["failed"]:
             text += f"\n„{name}“: {message}"
         return text
