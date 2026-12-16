@@ -1,4 +1,5 @@
 import os
+import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -9,6 +10,7 @@ import externalsync as ex
 import keys
 import mixxxdb
 import mixxxdialog
+import navidromeapi as na
 import netsync
 import purchases
 import tidal
@@ -22,7 +24,8 @@ from trackeditor import _wrap_dialog
 from sourcelist import HIDDEN_SETTING
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "network", "mixxx", "rekordbox", "itunes", "deck", "colors", "shortcuts")
+TABS = ("general", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
+        "deck", "colors", "shortcuts")
 DEFAULT_BACKUP_KEEP = 10
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
 
@@ -84,8 +87,9 @@ class PreferencesWindow(Gtk.Window):
 
         pages = [self._general_page(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
+                 self._navidrome_page(settings),
                  self._deck_page(settings), self._colors_page(settings)]
-        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Tidal", "Deck", "Farben"]
+        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Tidal", "Navidrome", "Deck", "Farben"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             labels.append("Tastenkürzel")
@@ -95,7 +99,7 @@ class PreferencesWindow(Gtk.Window):
             notebook.append_page(page, Gtk.Label(label=text))
         wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "purchases": "Käufe",
                   "mixxx": "Mixxx",
-                  "rekordbox": "Rekordbox", "itunes": "iTunes", "tidal": "Tidal", "deck": "Deck",
+                  "rekordbox": "Rekordbox", "itunes": "iTunes", "tidal": "Tidal", "navidrome": "Navidrome", "deck": "Deck",
                   "colors": "Farben",
                   "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
         if wanted in labels:
@@ -465,6 +469,115 @@ class PreferencesWindow(Gtk.Window):
             grid, logout,
             _note("Die Anmeldung wird nur auf diesem Gerät gespeichert (nicht im Netzwerk-Abgleich)."))
 
+    def _navidrome_page(self, settings):
+        """Server und Anmeldung für „Mit Navidrome abgleichen“; Pfade und Scan für Experten."""
+        x = self._expert
+        self._nd_auth = settings.get(na.AUTH_SETTING) or None
+        self._nd_url = Gtk.Entry(hexpand=True, text=settings.get(na.URL_SETTING, "") or "",
+                                 placeholder_text="z. B. http://192.168.1.20:4533")
+        self._nd_user = Gtk.Entry(hexpand=True, text=settings.get(na.USER_SETTING, "") or "")
+        self._nd_password = Gtk.PasswordEntry(
+            show_peek_icon=True, hexpand=True,
+            placeholder_text="(gespeichert)" if (self._nd_auth or {}).get("token") else "")
+        test = self._nd_test = Gtk.Button(label="Verbindung prüfen")
+        test.connect("clicked", self._on_navidrome_test)
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (text, entry) in enumerate((("Server", self._nd_url), ("Benutzer", self._nd_user),
+                                             ("Passwort", self._nd_password))):
+            grid.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
+            grid.attach(entry, 1, row, 1, 1)
+        grid.attach(test, 2, 2, 1, 1)
+        self._nd_status = _note("")
+        self._nd_status.set_selectable(True)
+
+        base = settings.get("library_folder", "") or ""
+        self._nd_from = Gtk.Entry(hexpand=True, text=settings.get(na.FROM_SETTING, "") or "",
+                                  placeholder_text=base or "z. B. /Volumes/Musik")
+        self._nd_to = Gtk.Entry(hexpand=True, text=settings.get(na.TO_SETTING, "") or "",
+                                placeholder_text="z. B. /music (leer = Pfadende vergleichen)")
+        paths = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (text, entry) in enumerate((("Pfad hier", self._nd_from),
+                                             ("auf dem Server", self._nd_to))):
+            paths.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
+            paths.attach(entry, 1, row, 1, 1)
+            x.watch(entry, "changed")
+        self._nd_scan = Gtk.CheckButton(
+            label="Vor dem Abgleich neue Dateien scannen lassen (wartet, bis Navidrome fertig ist)",
+            active=bool(settings.get(na.SCAN_SETTING, False)))
+        x.watch(self._nd_scan, "toggled")
+        expert_box = _box(
+            _heading("Pfade"),
+            _note("Nur nötig, wenn Ordner und Dateinamen auf dem Server anders heißen: Pfade, die "
+                  "hier mit dem ersten Anfang beginnen (leer = Basis-Pfad), liegen auf dem Server "
+                  "unter dem zweiten. Ohne Angabe zählt das gleiche Pfadende."),
+            paths, _heading("Scan"), self._nd_scan)
+        x.only(expert_box, "navidrome",
+               lambda: bool(self._nd_from.get_text().strip() or self._nd_to.get_text().strip()
+                            or self._nd_scan.get_active()))
+        return _page(
+            x.note("navidrome"),
+            _heading("Navidrome-Server"),
+            _note("„Abgleich → Mit Navidrome abgleichen …“ legt ausgewählte Playlists in Navidrome an "
+                  "und hält sie aktuell. Das Passwort wird nicht gespeichert, nur ein daraus "
+                  "abgeleitetes Token, und nur auf diesem Gerät."),
+            grid, self._nd_status,
+            _heading("Zuordnung der Tracks"),
+            _note("Am sichersten über den Pfad: in Navidrome unter „Players“ bei „back2back "
+                  "[Back2Back]“ „Report Real Path“ einschalten (erscheint nach dem ersten Abgleich "
+                  "oder „Verbindung prüfen“). Ohne Admin-Rechte muss dafür auf dem Server "
+                  "EnableReportRealPaths eingeschaltet sein. Sonst wird über Artist, Titel, Dauer und "
+                  "Album zugeordnet."),
+            expert_box)
+
+    def _navidrome_auth(self):
+        password = self._nd_password.get_text()
+        return na.make_auth(password) if password else self._nd_auth
+
+    def _navidrome_values(self):
+        values = {na.URL_SETTING: na.normalize_url(self._nd_url.get_text()),
+                  na.USER_SETTING: self._nd_user.get_text().strip(),
+                  na.FROM_SETTING: os.path.expanduser(self._nd_from.get_text().strip()),
+                  na.TO_SETTING: self._nd_to.get_text().strip(),
+                  na.SCAN_SETTING: self._nd_scan.get_active()}
+        auth = self._navidrome_auth()
+        if auth:
+            values[na.AUTH_SETTING] = auth
+        return values
+
+    def _on_navidrome_test(self, _button):
+        url, user, auth = self._nd_url.get_text().strip(), self._nd_user.get_text().strip(), \
+            self._navidrome_auth()
+        if not (url and user):
+            self._nd_status.set_label("Bitte Server und Benutzer eintragen.")
+            return
+        if not auth:
+            self._nd_status.set_label("Bitte das Passwort eingeben.")
+            return
+        if self._nd_password.get_text():
+            self._nd_auth = auth                 # gleiches Token beim Sichern
+            self._nd_password.set_text("")
+            self._nd_password.set_property("placeholder-text", "(neu, wird beim Sichern gespeichert)")
+        self._nd_test.set_sensitive(False)
+        self._nd_status.set_label("Verbinde …")
+        client = na.Client(url, user, auth)
+
+        def work():
+            try:
+                kind, version = client.ping()
+                text = f"Verbunden mit {kind.capitalize()} {version}".strip() + "."
+            except na.NavidromeError as err:
+                text = str(err)
+            except Exception as err:             # unerwartet: Meldung statt Absturz
+                text = f"{type(err).__name__}: {err}"
+            GLib.idle_add(done, text)
+
+        def done(text):
+            self._nd_test.set_sensitive(True)
+            self._nd_status.set_label(text)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _purchases_page(self, settings):
         """Download-Ordner der Shops: neue Dateien dort werden als Käufe übernommen."""
         folders = settings.get(purchases.SETTING)
@@ -641,6 +754,7 @@ class PreferencesWindow(Gtk.Window):
             purchases.AUTO_SETTING: self._purchase_auto.get_active(),
             tidal.CLIENT_SETTING: self._tidal_client.get_text().strip(),
             tidal.REDIRECT_SETTING: self._tidal_redirect.get_text().strip(),
+            **self._navidrome_values(),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
             "deck_snap": self._snap.get_active(),

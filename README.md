@@ -58,8 +58,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Export** (Menü „Export“)
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
   Wellenformen, Cues und Beatgrid schreiben.
-- **Playlists für Navidrome**: ausgewählte Listen als M3U-Dateien in einen Ordner,
-  den Navidrome beim Scan einliest (Pfade relativ oder mit ersetztem Anfang).
+- **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
+  Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
 - **Labels drucken** auf einem Brother P-touch Cube (PT-P300BT) per Bluetooth.
 
 ## Installation
@@ -93,19 +93,19 @@ nur ein Token, nicht das Passwort) und die Liste der schon
 übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
 
 ## Navidrome einrichten
-Unter „Abgleich → Mit Navidrome abgleichen …“ Server-Adresse (z. B.
-`http://192.168.1.20:4533`), Benutzer und Passwort eintragen und „Verbindung
-prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
+In den Einstellungen, Reiter „Navidrome“ (auch über „Einstellungen …“ im
+Abgleichsfenster), Server-Adresse (z. B. `http://192.168.1.20:4533`), Benutzer
+und Passwort eintragen und „Verbindung prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
 Genauer geht es über den Dateipfad:
 
-1. Einmal abgleichen, damit Navidrome den Spieler „back2back [Back2Back]“ kennt.
+1. Einmal abgleichen oder die Verbindung prüfen, damit Navidrome den Spieler „back2back [Back2Back]“ kennt.
 2. In Navidrome unter „Players“ bei diesem Spieler „Report Real Path“
    einschalten (der Benutzer muss Admin sein oder der Server
    `EnableReportRealPaths` erlauben).
 3. Meist genügt das: Back2Back vergleicht das Ende der Pfade (Ordner und
-   Dateiname). Nur wenn diese auf dem Server anders heißen, „Pfad hier“
-   (Vorgabe: Basis-Pfad) und „auf dem Server“ angeben, z. B. `/Volumes/Musik`
-   und `/music`.
+   Dateiname). Nur wenn diese auf dem Server anders heißen, in den
+   Experteneinstellungen „Pfad hier“ (Vorgabe: Basis-Pfad) und „auf dem Server“
+   angeben, z. B. `/Volumes/Musik` und `/music`.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf

@@ -1,14 +1,14 @@
-"""Playlists für Navidrome: angehakte Sidebar-Einträge als M3U-Dateien in einen Ordner schreiben.
+"""Playlists als M3U-Dateien: angehakte Sidebar-Einträge in einen Ordner schreiben.
 
-Navidrome importiert Playlist-Dateien (.m3u/.m3u8), die es beim Scan in seinem Musikordner findet
-(Voreinstellung AutoImportPlaylists). Die Pfade darin sind entweder relativ zur Playlist-Datei
-(der Ordner liegt dann im selben Verzeichnisbaum wie die Musik, auf beiden Rechnern gleich
-aufgebaut) oder absolut mit ersetztem Anfang (lokal "/Volumes/Musik" -> auf dem Server "/music").
+Für Player und Server, die Playlist-Dateien lesen (Navidrome, Jellyfin, VLC, foobar2000 …).
+Pfade in den Dateien: relativ zur Playlist-Datei (Vorgabe; der Ordner liegt dann im selben
+Verzeichnisbaum wie die Musik), absolut, oder absolut mit ersetztem Anfang (lokal "/Volumes/Musik"
+-> auf dem Server "/music").
 
-Navidrome kennt keine Playlist-Ordner: aus "Ordner › Playlist" wird der Name "Ordner – Playlist".
-Eine kleine Liste im Zielordner (MANIFEST) merkt sich die hier geschriebenen Dateien; was nicht
-mehr ausgewählt ist, wird beim nächsten Export entfernt, fremde Dateien bleiben unberührt.
-Unveränderte Dateien werden nicht neu geschrieben (sonst liest Navidrome sie bei jedem Scan neu).
+Playlist-Ordner kennen die meisten Player nicht: aus "Ordner › Playlist" wird der Name
+"Ordner – Playlist". Eine kleine Liste im Zielordner (MANIFEST) merkt sich die hier geschriebenen
+Dateien; was nicht mehr ausgewählt ist, wird beim nächsten Export entfernt, fremde Dateien
+bleiben unberührt. Unveränderte Dateien werden nicht neu geschrieben.
 """
 import json
 import os
@@ -17,14 +17,16 @@ import re
 from checktree import children as _children
 
 EXTENSION = ".m3u8"
-MANIFEST = ".back2back-navidrome.json"
+MANIFEST = ".back2back-playlists.json"
+OLD_MANIFESTS = (".back2back-navidrome.json",)      # frühere Namen, werden übernommen
 NAME_SEPARATOR = " – "
-FOLDER_SETTING = "navidrome_folder"
-MARKS_SETTING = "navidrome_marks"
-MODE_SETTING = "navidrome_paths"          # "relative" oder "replace"
-FROM_SETTING = "navidrome_path_from"      # Pfadanfang hier ...
-TO_SETTING = "navidrome_path_to"          # ... und auf dem Navidrome-Server
-PATH_MODES = (("relative", "relativ zum Playlist-Ordner"), ("replace", "Pfadanfang ersetzen"))
+FOLDER_SETTING = "playlist_export_folder"
+MARKS_SETTING = "playlist_export_marks"
+MODE_SETTING = "playlist_export_paths"     # siehe PATH_MODES
+FROM_SETTING = "playlist_export_from"      # Pfadanfang hier ...
+TO_SETTING = "playlist_export_to"          # ... und dort, wo die Playlists gelesen werden
+PATH_MODES = (("relative", "relativ zum Playlist-Ordner"), ("absolute", "absolut"),
+              ("replace", "absolut, Pfadanfang ersetzen"))
 
 
 def playlist_entries(sources, checked, playlists_source, tracks_of_item):
@@ -58,8 +60,10 @@ def safe_filename(name):
 
 def make_path_mapper(folder, mode="relative", path_from="", path_to=""):
     """Funktion Pfad -> Text für die Playlist oder None, wenn sich der Pfad nicht abbilden lässt.
-    relative: relativ zum Zielordner (immer mit "/"). replace: Anfang path_from durch path_to
-    ersetzen (Pfade außerhalb von path_from: None)."""
+    relative: relativ zum Zielordner (immer mit "/"). absolute: der Pfad, wie er ist.
+    replace: Anfang path_from durch path_to ersetzen (Pfade außerhalb von path_from: None)."""
+    if mode == "absolute":
+        return lambda path: os.path.abspath(path)
     if mode == "replace":
         src = os.path.normpath(os.path.expanduser(path_from or "")) if path_from else ""
         dst = (path_to or "").rstrip("/\\")
@@ -100,13 +104,15 @@ def m3u_text(name, tracks, mapper):
 
 
 def _read_manifest(folder):
-    try:
-        with open(os.path.join(folder, MANIFEST), encoding="utf-8") as fh:
-            files = json.load(fh).get("files", [])
-        return [f for f in files if isinstance(f, str) and f.endswith(EXTENSION) and "/" not in f
-                and "\\" not in f]
-    except (OSError, ValueError, AttributeError):
-        return []
+    files = []
+    for name in (MANIFEST, *OLD_MANIFESTS):
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                files += json.load(fh).get("files", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+    return [f for f in files if isinstance(f, str) and f.endswith(EXTENSION) and "/" not in f
+            and "\\" not in f]
 
 
 def export(folder, entries, mapper):
@@ -149,4 +155,9 @@ def export(folder, entries, mapper):
                 pass
     with open(os.path.join(folder, MANIFEST), "w", encoding="utf-8") as fh:
         json.dump({"files": files}, fh, ensure_ascii=False, indent=1)
+    for name in OLD_MANIFESTS:
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
     return report

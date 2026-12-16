@@ -7,8 +7,9 @@ Anmeldung: Subsonic-Token. Gespeichert wird nicht das Passwort, sondern Salt und
 md5(Passwort + Salt); das bleibt auf diesem Gerät (nicht im Netzwerk-Abgleich).
 
 Zuordnung (match_tracks):
-1. Pfad, wenn Navidrome echte Pfade meldet (in Navidrome beim Spieler „back2back“ „Echten Pfad
-   melden“ einschalten). Der Anfang des lokalen Pfads wird wie beim M3U-Export ersetzt.
+1. Pfad, wenn Navidrome echte Pfade meldet (in Navidrome unter „Players“ bei „back2back
+   [Back2Back]“ „Report Real Path“ einschalten). Auf Wunsch wird der Anfang des lokalen Pfads
+   ersetzt (path_mapper), sonst zählt das gleiche Pfadende.
 2. Sonst Artist + Titel (ohne Groß-/Kleinschreibung und Akzente), bei mehreren Treffern
    zusätzlich Dauer (±2 s) und Album. Bleiben mehrere: „Unklar zugeordnet“.
 
@@ -35,6 +36,24 @@ USER_SETTING = "navidrome_user"
 AUTH_SETTING = "navidrome_auth"          # {"salt": …, "token": …} (nur dieses Gerät)
 OWNED_SETTING = "navidrome_owned"        # {"url|user": {Playlist-Name: ID}}
 SCAN_SETTING = "navidrome_scan"          # vor dem Abgleich scannen lassen
+MARKS_SETTING = "navidrome_marks"        # Auswahl im Abgleichsfenster
+FROM_SETTING = "navidrome_path_from"     # Pfadanfang hier (leer = Basis-Pfad) ...
+TO_SETTING = "navidrome_path_to"         # ... und auf dem Server (leer = nicht ersetzen)
+
+
+def configured(settings):
+    """Server und Benutzer eingetragen und ein Token gespeichert?"""
+    return bool(settings.get(URL_SETTING) and settings.get(USER_SETTING)
+                and (settings.get(AUTH_SETTING) or {}).get("token"))
+
+
+def path_mapper(path_from, path_to):
+    """Lokaler Pfad -> Pfad auf dem Server (Anfang path_from durch path_to ersetzt) oder None,
+    wenn nichts zu ersetzen ist (dann zählt der gleiche Pfad bzw. das Pfadende)."""
+    if not (path_from and path_to):
+        return None
+    import m3uexport
+    return m3uexport.make_path_mapper("", "replace", path_from, path_to)
 
 
 class NavidromeError(Exception):
@@ -185,7 +204,7 @@ def _same_recording(songs):
 
 def match_tracks(tracks, songs, mapper=None, info=None):
     """Ordnet Tracks (mit Audiodatei) den Navidrome-Tracks zu.
-    mapper(lokaler Pfad) -> Pfad auf dem Server oder None (siehe navidrome.make_path_mapper);
+    mapper(lokaler Pfad) -> Pfad auf dem Server oder None (siehe path_mapper);
     nur genutzt, wenn der Server echte Pfade meldet. Meldet er sie, zählt außerdem das Ende des
     Pfads: der Kandidat, dessen Pfad mit den meisten Bestandteilen gleich endet (mindestens
     Ordner und Datei), gewinnt - so geht es auch ohne Angabe, wo die Musik auf dem Server liegt.

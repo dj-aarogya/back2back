@@ -25,6 +25,7 @@ import purchases
 import tidal
 import tidaldialog
 import exportdialog
+import m3udialog
 import navidromedialog
 import externalsync
 import keys
@@ -1174,17 +1175,29 @@ def on_activate(app):
             win, library, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
-    def open_navidrome(_button=None, method=None):
-        """Navidrome: Playlists über die API abgleichen oder als M3U-Dateien exportieren."""
-        navidromedialog.NavidromeWindow(
+    def skip_navidrome_lists(item):
+        return (item.parent_item is sl.sources[SYNC]
+                and item.title == externalsync.IMPORT_FOLDERS["navidrome"])
+
+    def open_navidrome(_button=None):
+        """Playlists mit einem Navidrome-Server abgleichen (Server usw. in den Einstellungen)."""
+        window = navidromedialog.NavidromeWindow(
             win, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save, library=library,
             on_lists=lambda lists: sl.set_sync_lists("navidrome", lists),
-            skip=lambda item: (item.parent_item is sl.sources[SYNC]
-                               and item.title == externalsync.IMPORT_FOLDERS["navidrome"]),
-            method=method).present()
+            skip=skip_navidrome_lists,
+            open_settings=lambda: open_preferences(tab="navidrome", parent=window,
+                                                   after=window.settings_changed))
+        window.present()
 
-    def open_preferences(_button=None, tab="general"):
+    def open_playlist_export(_button=None):
+        m3udialog.PlaylistExportWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save,
+            skip=skip_navidrome_lists).present()
+
+    def open_preferences(_button=None, tab="general", parent=None, after=None):
+        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach dem Sichern."""
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
             shops_before = {shop for shop, _f in purchases.folders_from(settings)}
@@ -1211,8 +1224,10 @@ def on_activate(app):
                 GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
             if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
+            if after is not None:
+                after()
 
-        PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
+        PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree, sl.hideable_sources()).present()
 
     def import_files(_button=None):
@@ -1487,12 +1502,12 @@ def on_activate(app):
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
                  ("Mit Mixxx abgleichen …", start_mixxx),
                  ("Mit Tidal abgleichen …", start_tidal),
-                 ("Mit Navidrome abgleichen …", lambda: open_navidrome(method="api")), None,
+                 ("Mit Navidrome abgleichen …", open_navidrome), None,
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
                 [("USB-Stick (Pioneer) …", open_export),
-                 ("Playlists für Navidrome (M3U) …", lambda: open_navidrome(method="m3u"))])
+                 ("Playlists (M3U) …", open_playlist_export)])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
