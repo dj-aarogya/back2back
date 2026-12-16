@@ -1174,10 +1174,15 @@ def on_activate(app):
             win, library, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
-    def open_navidrome(_button=None):
+    def open_navidrome(_button=None, method=None):
+        """Navidrome: Playlists über die API abgleichen oder als M3U-Dateien exportieren."""
         navidromedialog.NavidromeWindow(
             win, sl.visible_sources(include_hidden=True), browser._tracks_for,
-            sl.sources.get(PLAYLISTS), settings, schedule_save).present()
+            sl.sources.get(PLAYLISTS), settings, schedule_save, library=library,
+            on_lists=lambda lists: sl.set_sync_lists("navidrome", lists),
+            skip=lambda item: (item.parent_item is sl.sources[SYNC]
+                               and item.title == externalsync.IMPORT_FOLDERS["navidrome"]),
+            method=method).present()
 
     def open_preferences(_button=None, tab="general"):
         def apply(values):
@@ -1476,17 +1481,18 @@ def on_activate(app):
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
                  ("Neue Käufe übernehmen …", take_purchases),
                  None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal oder anderen Geräten abgleichen, "
+    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
                  ("Mit Mixxx abgleichen …", start_mixxx),
-                 ("Mit Tidal abgleichen …", start_tidal), None,
+                 ("Mit Tidal abgleichen …", start_tidal),
+                 ("Mit Navidrome abgleichen …", lambda: open_navidrome(method="api")), None,
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
                 [("USB-Stick (Pioneer) …", open_export),
-                 ("Playlists für Navidrome …", open_navidrome)])
+                 ("Playlists für Navidrome (M3U) …", lambda: open_navidrome(method="m3u"))])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)

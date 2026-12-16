@@ -49,6 +49,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   - Lieblingstracks und eigene Playlists importieren.
   - Unbekannte Tracks auf die Wunschliste setzen.
   - Playlists nach Tidal schreiben.
+- **Navidrome**: ausgewählte Listen über die Server-API als Playlists anlegen,
+  aktualisieren und wieder löschen; zeigt, welche Tracks in Navidrome fehlen.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern abgleichen.
 - **Fehlende Dateien suchen**: verschobene Audiodateien wiederfinden.
@@ -86,8 +88,22 @@ Mediathek und Einstellungen liegen in `library.json`:
 - Linux: `~/.local/share/back2back/`
 - Windows: `%LOCALAPPDATA%\back2back\`
 
-Im selben Ordner liegen auch die Tidal-Anmeldung und die Liste der schon
+Im selben Ordner liegen auch die Tidal- und Navidrome-Anmeldung (bei Navidrome
+nur ein Token, nicht das Passwort) und die Liste der schon
 übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
+
+## Navidrome einrichten
+Unter „Abgleich → Mit Navidrome abgleichen …“ Server-Adresse (z. B.
+`http://192.168.1.20:4533`), Benutzer und Passwort eintragen und „Verbindung
+prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
+Genauer geht es über den Dateipfad:
+
+1. Einmal abgleichen, damit Navidrome den Spieler „back2back [Back2Back]“ kennt.
+2. In Navidrome unter „Spieler“ bei diesem Spieler „Echten Pfad melden“
+   einschalten (der Benutzer muss Admin sein oder der Server
+   `EnableReportRealPaths` erlauben).
+3. Liegt die Musik auf dem Server unter einem anderen Pfad, in Back2Back
+   „Pfad hier“ und „auf dem Server“ angeben, z. B. `/Volumes/Musik` und `/music`.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf
