@@ -50,7 +50,9 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   - Unbekannte Tracks auf die Wunschliste setzen.
   - Playlists nach Tidal schreiben.
 - **Navidrome**: ausgewählte Listen über die Server-API als Playlists anlegen,
-  aktualisieren und wieder löschen; zeigt, welche Tracks in Navidrome fehlen.
+  aktualisieren und wieder löschen; eigene Playlists von dort übernehmen;
+  Favoriten und Bewertungen in beide Richtungen abgleichen; zeigt, welche Tracks
+  in Navidrome fehlen. Auf Wunsch automatisch beim Start und nach Änderungen.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern abgleichen.
 - **Fehlende Dateien suchen**: verschobene Audiodateien wiederfinden.
@@ -106,6 +108,12 @@ Genauer geht es über den Dateipfad:
    Dateiname). Nur wenn diese auf dem Server anders heißen, in den
    Experteneinstellungen „Pfad hier“ (Vorgabe: Basis-Pfad) und „auf dem Server“
    angeben, z. B. `/Volumes/Musik` und `/music`.
+
+In den Experteneinstellungen des Reiters lassen sich außerdem der automatische
+Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die
+Übernahme der Navidrome-Playlists abschalten. Bei Favoriten und Bewertungen
+gilt: was nur in Navidrome geändert wurde, kommt hierher, sonst gilt der Wert
+von hier. Der letzte Stand liegt in `navidrome-abgleich.json` im Datenordner.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf

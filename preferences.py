@@ -505,7 +505,29 @@ class PreferencesWindow(Gtk.Window):
             label="Vor dem Abgleich neue Dateien scannen lassen (wartet, bis Navidrome fertig ist)",
             active=bool(settings.get(na.SCAN_SETTING, False)))
         x.watch(self._nd_scan, "toggled")
+        self._nd_ratings = Gtk.CheckButton(
+            label="Favoriten und Bewertungen in beide Richtungen abgleichen",
+            active=bool(settings.get(na.RATINGS_SETTING, True)))
+        self._nd_import = Gtk.CheckButton(
+            label="Eigene Playlists aus Navidrome übernehmen (unter „Abgleich → Navidrome“)",
+            active=bool(settings.get(na.IMPORT_SETTING, True)))
+        auto_keys = [k for k, _l in na.AUTO_MODES]
+        self._nd_auto = Gtk.DropDown.new_from_strings([label for _k, label in na.AUTO_MODES])
+        auto = settings.get(na.AUTO_SETTING, "off")
+        self._nd_auto.set_selected(auto_keys.index(auto) if auto in auto_keys else 0)
+        auto_row = Gtk.Box(spacing=8)
+        auto_row.append(Gtk.Label(label="Automatisch abgleichen"))
+        auto_row.append(self._nd_auto)
+        for widget, signal in ((self._nd_ratings, "toggled"), (self._nd_import, "toggled"),
+                               (self._nd_auto, "notify::selected")):
+            x.watch(widget, signal)
         expert_box = _box(
+            _heading("Abgleich"), self._nd_ratings, self._nd_import, auto_row,
+            _note("Automatisch: mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne "
+                  "Fenster. „Nach Änderungen“ heißt: eine Minute nach der letzten Änderung an "
+                  "Playlists, Favoriten oder Bewertungen. Ist der Server nicht erreichbar, wird "
+                  "das still übergangen. Bei Favoriten und Bewertungen gilt: was nur in Navidrome "
+                  "geändert wurde, kommt hierher; sonst gilt der Wert von hier."),
             _heading("Pfade"),
             _note("Nur nötig, wenn Ordner und Dateinamen auf dem Server anders heißen: Pfade, die "
                   "hier mit dem ersten Anfang beginnen (leer = Basis-Pfad), liegen auf dem Server "
@@ -513,12 +535,14 @@ class PreferencesWindow(Gtk.Window):
             paths, _heading("Scan"), self._nd_scan)
         x.only(expert_box, "navidrome",
                lambda: bool(self._nd_from.get_text().strip() or self._nd_to.get_text().strip()
-                            or self._nd_scan.get_active()))
+                            or self._nd_scan.get_active() or not self._nd_ratings.get_active()
+                            or not self._nd_import.get_active() or self._nd_auto.get_selected()))
         return _page(
             x.note("navidrome"),
             _heading("Navidrome-Server"),
             _note("„Abgleich → Mit Navidrome abgleichen …“ legt ausgewählte Playlists in Navidrome an "
-                  "und hält sie aktuell. Das Passwort wird nicht gespeichert, nur ein daraus "
+                  "und hält sie aktuell, übernimmt deine Playlists von dort und gleicht Favoriten "
+                  "und Bewertungen ab. Das Passwort wird nicht gespeichert, nur ein daraus "
                   "abgeleitetes Token, und nur auf diesem Gerät."),
             grid, self._nd_status,
             _heading("Zuordnung der Tracks"),
@@ -538,7 +562,10 @@ class PreferencesWindow(Gtk.Window):
                   na.USER_SETTING: self._nd_user.get_text().strip(),
                   na.FROM_SETTING: os.path.expanduser(self._nd_from.get_text().strip()),
                   na.TO_SETTING: self._nd_to.get_text().strip(),
-                  na.SCAN_SETTING: self._nd_scan.get_active()}
+                  na.SCAN_SETTING: self._nd_scan.get_active(),
+                  na.RATINGS_SETTING: self._nd_ratings.get_active(),
+                  na.IMPORT_SETTING: self._nd_import.get_active(),
+                  na.AUTO_SETTING: na.AUTO_MODES[self._nd_auto.get_selected()][0]}
         auth = self._navidrome_auth()
         if auth:
             values[na.AUTH_SETTING] = auth

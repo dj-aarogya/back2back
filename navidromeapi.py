@@ -1,7 +1,8 @@
 """Abgleich mit einem Navidrome-Server über die Subsonic-/OpenSubsonic-API.
 
-Stufe 1: Verbindung, Zuordnung der Tracks, Playlists nach Navidrome (anlegen, ersetzen, löschen)
-und auf Wunsch ein Scan vorab.
+Abgleich (run): auf Wunsch ein Scan vorab, Zuordnung der Tracks, Playlists nach Navidrome
+(anlegen, ersetzen, löschen), Favoriten und Bewertungen in beide Richtungen (plan_ratings) und
+die eigenen Playlists aus Navidrome übernehmen.
 
 Anmeldung: Subsonic-Token. Gespeichert wird nicht das Passwort, sondern Salt und
 md5(Passwort + Salt); das bleibt auf diesem Gerät (nicht im Netzwerk-Abgleich).
@@ -19,10 +20,12 @@ werden ersetzt oder gelöscht. Fremde Playlists in Navidrome bleiben unberührt.
 import hashlib
 import json
 import secrets
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from types import SimpleNamespace
 
 CLIENT = "back2back"
 API_VERSION = "1.16.1"
@@ -39,6 +42,12 @@ SCAN_SETTING = "navidrome_scan"          # vor dem Abgleich scannen lassen
 MARKS_SETTING = "navidrome_marks"        # Auswahl im Abgleichsfenster
 FROM_SETTING = "navidrome_path_from"     # Pfadanfang hier (leer = Basis-Pfad) ...
 TO_SETTING = "navidrome_path_to"         # ... und auf dem Server (leer = nicht ersetzen)
+RATINGS_SETTING = "navidrome_ratings"    # Favoriten und Bewertungen abgleichen (Vorgabe: ja)
+IMPORT_SETTING = "navidrome_import"      # eigene Playlists aus Navidrome übernehmen (Vorgabe: ja)
+AUTO_SETTING = "navidrome_auto"          # siehe AUTO_MODES
+AUTO_MODES = (("off", "nur von Hand"), ("start", "beim Programmstart"),
+              ("changes", "beim Programmstart und nach Änderungen"))
+SCAN_TIMEOUT = 600                       # Sekunden, die höchstens auf den Scan gewartet wird
 
 
 def configured(settings):
@@ -57,7 +66,11 @@ def path_mapper(path_from, path_to):
 
 
 class NavidromeError(Exception):
-    """Fehler mit einer Meldung für die Oberfläche."""
+    """Fehler mit einer Meldung für die Oberfläche; offline: Server nicht erreichbar."""
+
+    def __init__(self, message, offline=False):
+        super().__init__(message)
+        self.offline = offline
 
 
 def make_auth(password):
@@ -102,7 +115,9 @@ class Client:
         except urllib.error.HTTPError as err:
             raise NavidromeError(f"Server antwortet mit Fehler {err.code} ({err.reason}).") from err
         except urllib.error.URLError as err:
-            raise NavidromeError(f"Server nicht erreichbar: {err.reason}") from err
+            raise NavidromeError(f"Server nicht erreichbar: {err.reason}", offline=True) from err
+        except TimeoutError as err:
+            raise NavidromeError("Server antwortet nicht (Zeitüberschreitung).", offline=True) from err
         except (OSError, ValueError) as err:
             raise NavidromeError(f"Keine gültige Antwort vom Server: {err}") from err
         reply = body.get("subsonic-response") if isinstance(body, dict) else None
@@ -160,6 +175,14 @@ class Client:
     def _add_rest(self, playlist_id, song_ids):
         for i in range(0, len(song_ids), CHUNK):
             self.call("updatePlaylist", playlistId=playlist_id, songIdToAdd=list(song_ids[i:i + CHUNK]))
+
+    def star(self, song_ids, on=True):
+        song_ids = list(song_ids)
+        for i in range(0, len(song_ids), CHUNK):
+            self.call("star" if on else "unstar", id=song_ids[i:i + CHUNK])
+
+    def set_rating(self, song_id, rating):
+        self.call("setRating", id=song_id, rating=int(rating))
 
     def delete_playlist(self, playlist_id):
         self.call("deletePlaylist", id=playlist_id)
@@ -313,3 +336,186 @@ def sync_playlists(client, entries, matched, owned, log=None):
                 report["failed"].append((name, str(err)))
                 owned[name] = pid                      # beim nächsten Mal erneut versuchen
     return owned, report
+
+
+def plain(track):
+    """Die Felder, die der Abgleich braucht, als einfaches Objekt (für den Hintergrund-Thread)."""
+    return SimpleNamespace(id=track.id, path=track.path, artist=track.artist, title=track.title,
+                           album=track.album, duration=track.duration,
+                           favorite=bool(track.favorite), rating=int(track.rating or 0))
+
+
+# ---------- Favoriten und Bewertungen ----------
+def remote_marks(song):
+    """(Favorit, Sterne 0-5) eines Navidrome-Tracks."""
+    try:
+        rating = min(max(int(song.get("userRating") or 0), 0), 5)
+    except (TypeError, ValueError):
+        rating = 0
+    return bool(song.get("starred")), rating
+
+
+def plan_ratings(local, matched, songs_by_id, base):
+    """Abgleich in beide Richtungen, je Feld (Favorit, Sterne) für sich, mit dem Stand des letzten
+    Abgleichs (base {Track-id: (Favorit, Sterne)}, fehlt = (False, 0)):
+    gleich -> nichts; nur in Navidrome geändert -> hierher; sonst (hier geändert oder beide)
+    -> nach Navidrome (hier gewinnt).
+    local: {Track-id: (Favorit, Sterne)}. Gibt ({Track-id: (Favorit, Sterne)} für hier,
+    {Song-id: Favorit} und {Song-id: Sterne} für Navidrome, neuer Stand) zurück."""
+    here, star, rate = {}, {}, {}
+    new_base = dict(base)
+    for tid, sid in matched.items():
+        song = songs_by_id.get(sid)
+        if song is None or tid not in local:
+            continue
+        mine, theirs = local[tid], remote_marks(song)
+        before = tuple(base.get(tid) or (False, 0))
+        result = []
+        for field in (0, 1):
+            ours, other, old = mine[field], theirs[field], before[field]
+            if ours == other:
+                value = ours
+            elif ours == old:
+                value = other                           # nur in Navidrome geändert
+            else:
+                value = ours
+                (star if field == 0 else rate)[sid] = ours
+            result.append(value)
+        result = (bool(result[0]), int(result[1]))
+        if result != tuple(mine):
+            here[tid] = result
+        if result == (False, 0):
+            new_base.pop(tid, None)
+        else:
+            new_base[tid] = result
+    return here, star, rate, new_base
+
+
+# ---------- Ganzer Abgleich ----------
+def run(client, entries, tracks, owned, base, options, progress=None):
+    """Der Abgleich im Hintergrund (ohne Oberfläche).
+    entries [(Name, [Tracks])]: Playlists nach Navidrome; tracks: alle Tracks mit Datei (mit
+    id, path, artist, title, album, duration, favorite, rating); owned {Name: ID}; base: Stand
+    der Favoriten/Bewertungen. options: scan, ratings, import (bool), mapper.
+    progress(Text, Anteil oder None). Gibt ein dict für summary() und die Übernahme zurück."""
+    say = progress or (lambda _text, _fraction=None: None)
+    say("Verbinde …")
+    client.ping()
+    if options.get("scan"):
+        client.start_scan()
+        started = time.monotonic()
+        time.sleep(1)
+        while client.scanning():
+            if time.monotonic() - started > SCAN_TIMEOUT:
+                raise NavidromeError("Der Scan dauert zu lange; bitte später erneut abgleichen.")
+            say("Navidrome scannt …")
+            time.sleep(1)
+    songs = client.songs(lambda n: say(f"Lese Tracks aus Navidrome … {n}"))
+    info = {}
+    matched, missing, ambiguous, real = match_tracks(tracks, songs, options.get("mapper"), info)
+    done = []
+
+    def log(name):
+        done.append(name)
+        say(f"Playlists: {name}", len(done) / max(len(entries), 1))
+    new_owned, report = sync_playlists(client, entries, matched, owned, log)
+    result = {"owned": new_owned, "report": report, "missing": missing, "ambiguous": ambiguous,
+              "real": real, "songs": len(songs), "matched": len(matched),
+              "duplicates": info["duplicates"], "examples": info["examples"],
+              "ratings": None, "imported": None}
+
+    if options.get("ratings"):
+        say("Favoriten und Bewertungen …")
+        by_id = {s.get("id"): s for s in songs}
+        local = {t.id: (bool(t.favorite), int(t.rating or 0)) for t in tracks}
+        here, star, rate, new_base = plan_ratings(local, matched, by_id, base)
+        failed = []
+        for on in (True, False):
+            ids = [sid for sid, fav in star.items() if fav == on]
+            try:
+                client.star(ids, on)
+            except NavidromeError as err:
+                failed.append(str(err))
+                for tid, sid in matched.items():        # beim nächsten Mal erneut versuchen
+                    if sid in ids:
+                        new_base.pop(tid, None)
+        for sid, stars in rate.items():
+            try:
+                client.set_rating(sid, stars)
+            except NavidromeError as err:
+                failed.append(str(err))
+        result["ratings"] = {"here": here, "stars": len(star), "rated": len(rate),
+                             "base": new_base, "failed": failed[:3]}
+
+    if options.get("import"):
+        say("Playlists aus Navidrome …")
+        mine = set(new_owned.values())
+        track_of = {}
+        for tid, sid in matched.items():
+            track_of.setdefault(sid, tid)
+        imported, unknown = [], 0
+        for playlist in client.playlists():
+            pid = playlist.get("id")
+            if pid in mine or (playlist.get("owner") and playlist.get("owner") != client.user):
+                continue
+            ids = []
+            for sid in client.playlist_song_ids(pid):
+                if sid in track_of:
+                    ids.append(track_of[sid])
+                else:
+                    unknown += 1
+            imported.append((playlist.get("name") or "Playlist", list(dict.fromkeys(ids))))
+        result["imported"] = {"lists": imported, "unknown": unknown}
+    return result
+
+
+def summary(result):
+    """Text zum Ergebnis von run()."""
+    r = result["report"]
+    parts = [f"{r['created']} angelegt", f"{r['updated']} aktualisiert", f"{r['unchanged']} unverändert"]
+    if r["deleted"]:
+        parts.append(f"{r['deleted']} gelöscht")
+    text = "Playlists nach Navidrome: " + ", ".join(parts) + "."
+    text += (f" {result['matched']} Tracks zugeordnet (Navidrome hat {result['songs']}),"
+             f" über {'den Pfad' if result['real'] else 'Artist und Titel'}.")
+    n = result.get("duplicates", 0)
+    if n:
+        text += (f" {n} davon {'liegt' if n == 1 else 'liegen'} in Navidrome mehrfach "
+                 "(gleiche Aufnahme; genommen wurde die Datei mit dem passendsten Pfad).")
+    lists = []
+    n = len(result["missing"])
+    if n:
+        lists.append(f"{n} {'fehlt' if n == 1 else 'fehlen'} in Navidrome")
+    n = len(result["ambiguous"])
+    if n:
+        lists.append(f"{n} {'ist' if n == 1 else 'sind'} unklar zugeordnet")
+    if lists:
+        text += " " + " und ".join(lists) + " (siehe „Abgleich → Navidrome“)."
+    if result["ambiguous"] and not result["real"]:
+        text += (" Unklar heißt meist: Navidrome hat die Datei mehrfach (z. B. Original und "
+                 "Kopie). Abhilfe: in Navidrome unter „Players“ bei „back2back [Back2Back]“ "
+                 "„Report Real Path“ einschalten und erneut abgleichen.")
+    n = r["skipped"]
+    if n:
+        text += f" {n} Playlist-{'Eintrag' if n == 1 else 'Einträge'} ohne Navidrome-Track übersprungen."
+    ratings = result.get("ratings")
+    if ratings:
+        here, out = len(ratings["here"]), ratings["stars"] + ratings["rated"]
+        if here or out:
+            text += (f"\nFavoriten/Bewertungen: {here} hier übernommen, "
+                     f"{out} nach Navidrome geschrieben.")
+        else:
+            text += "\nFavoriten/Bewertungen: stimmen überein."
+        for message in ratings["failed"]:
+            text += f"\nFavoriten/Bewertungen: {message}"
+    imported = result.get("imported")
+    if imported and imported["lists"]:
+        n = len(imported["lists"])
+        text += f"\n{n} Playlist{'' if n == 1 else 's'} aus Navidrome unter „Abgleich → Navidrome“"
+        n = imported["unknown"]
+        text += f" ({n} {'Eintrag' if n == 1 else 'Einträge'} ohne Track hier übergangen)." if n else "."
+    for local, paths in result.get("examples") or []:
+        text += f"\nUnklar: {local}\n  in Navidrome: " + "\n  in Navidrome: ".join(paths)
+    for name, message in r["failed"]:
+        text += f"\n„{name}“: {message}"
+    return text
