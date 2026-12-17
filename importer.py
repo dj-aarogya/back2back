@@ -60,7 +60,8 @@ _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist"
                "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
                "discnumber": "TPOS", "isrc": "TSRC"}
 
-ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers")
+ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers cancelled",
+                          defaults=(False,))
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
 COPY_KEYS = ("label", "catalog_number")
@@ -481,15 +482,23 @@ def organize_track(track, base):
     return candidate
 
 
-def organize_tracks(tracks, base, copy_outside=False):
+def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=None, assign=setattr):
     """Sortiert die Dateien der Tracks (soweit sie unter `base` liegen) neu ein und setzt
     track.path. Mit `copy_outside` werden Dateien außerhalb von `base` dorthin kopiert (wie beim
     Import: das Original bleibt, `origin` merkt sich den alten Ort).
 
+    progress(Text, Anteil) vor jeder Datei; cancelled(): True = aufhören. assign(track, Feld,
+    Wert) setzt path/origin (im Hintergrund-Thread: sammeln und danach im Hauptthread setzen).
+
     Gibt (Anzahl verschoben, Anzahl kopiert, Anzahl außerhalb von base oder fehlend,
     Liste von Fehlermeldungen) zurück."""
     moved, copied, outside, problems = 0, 0, 0, []
-    for track in tracks:
+    for number, track in enumerate(tracks):
+        if cancelled is not None and cancelled():
+            break
+        if progress is not None:
+            progress(f"{number + 1} von {len(tracks)}: {track.artist} – {track.title}",
+                     number / max(len(tracks), 1))
         if not track.path or not os.path.isfile(track.path):
             outside += 1
             continue
@@ -504,8 +513,8 @@ def organize_tracks(tracks, base, copy_outside=False):
                 continue
             if dest != track.path:
                 if not track.origin:
-                    track.origin = track.path
-                track.path = dest
+                    assign(track, "origin", track.path)
+                assign(track, "path", dest)
                 copied += 1
             continue
         try:
@@ -514,14 +523,15 @@ def organize_tracks(tracks, base, copy_outside=False):
             problems.append(f"{os.path.basename(track.path)}: {err}")
             continue
         if new_path != track.path:
-            track.path = new_path
+            assign(track, "path", new_path)
             moved += 1
     return moved, copied, outside, problems
 
 
 # ---------- Import ----------
 def import_paths(paths, library, default_format="file", library_folder="",
-                 artist_exceptions=artistnames.DEFAULT_EXCEPTIONS, save_covers=True):
+                 artist_exceptions=artistnames.DEFAULT_EXCEPTIONS, save_covers=True,
+                 progress=None, cancelled=None):
     """Legt Tracks für die Dateien an (noch nicht in `library` eingetragen).
 
     `default_format` ist das Format des Exemplars, wenn weder Composer noch Sort Composer eines
@@ -537,7 +547,10 @@ def import_paths(paths, library, default_format="file", library_folder="",
 
     Gibt ein ImportResult zurück: tracks (alle Tracks zu den Pfaden in Reihenfolge), new (davon neu
     angelegte), have_tags (mutagen vorhanden), problems (Fehlermeldungen), covers (Anzahl neu
-    geschriebener Cover).
+    geschriebener Cover), cancelled (abgebrochen; dann nur die Dateien bis dahin).
+
+    progress(Text, Anteil) vor jeder Datei; cancelled(): True = aufhören. Ändert nichts an
+    `library` und an vorhandenen Tracks, darf also im Hintergrund-Thread laufen.
     """
     known = {}
     for t in library.values():
@@ -548,8 +561,14 @@ def import_paths(paths, library, default_format="file", library_folder="",
     today = datetime.date.today().isoformat()
     known_names = artistnames.known_artists(library.values())
 
-    tracks, new, problems, have_tags, covers = [], [], [], True, 0
-    for path in paths:
+    tracks, new, problems, have_tags, covers, stopped = [], [], [], True, 0, False
+    for number, path in enumerate(paths):
+        if cancelled is not None and cancelled():
+            stopped = True
+            break
+        if progress is not None:
+            progress(f"{number + 1} von {len(paths)}: {os.path.basename(path)}",
+                     number / max(len(paths), 1))
         if path in known:
             tracks.append(known[path])
             continue
@@ -591,7 +610,7 @@ def import_paths(paths, library, default_format="file", library_folder="",
         tracks.append(track)
         known[path] = track
         next_id += 1
-    return ImportResult(tracks, new, have_tags, problems, covers)
+    return ImportResult(tracks, new, have_tags, problems, covers, stopped)
 
 
 # ---------- Löschen kopierter Dateien ----------
