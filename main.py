@@ -10,6 +10,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
 import artistnames
+import busy
 import autolists
 import importer
 import shortcuts
@@ -264,7 +265,8 @@ def on_activate(app):
                 show_info(f"{trashed} Datei(en) in den Papierkorb gelegt", "\n".join(notes))
 
     def organize(tracks, announce=False):
-        """Sortiert Dateien unter dem Basis-Pfad passend zu ihren Daten neu ein.
+        """Sortiert Dateien unter dem Basis-Pfad passend zu ihren Daten neu ein (im Hintergrund,
+        mit Fortschritt; danach wird die Ansicht neu aufgebaut).
 
         announce=False (nach dem Bearbeiten): nur bei Fehlern eine Meldung.
         announce=True (von Hand ausgelöst): immer eine Zusammenfassung.
@@ -274,22 +276,41 @@ def on_activate(app):
             if announce:
                 show_info("Kein Basis-Pfad gesetzt", "Lege ihn in den Einstellungen fest.")
             return
-        moved, copied, outside, problems = importer.organize_tracks(
-            tracks, folder, copy_outside=announce)
-        if problems or announce:
-            notes = []
-            if copied:
-                notes.append(f"{copied} Datei(en) von außerhalb in den Basis-Pfad kopiert "
-                             "(die Originale bleiben liegen).")
-            if outside:
-                notes.append(f"{outside} Datei(en) fehlen und wurden übersprungen."
-                             if announce else
-                             f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
-                             "und wurden nicht angefasst.")
-            notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
-            title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
-                     else f"{moved} Datei(en) neu einsortiert")
-            show_info(title, "\n".join(notes))
+        tracks = list(tracks)
+        assigned = []
+
+        def work(progress, cancelled):
+            return importer.organize_tracks(
+                tracks, folder, copy_outside=announce, progress=progress, cancelled=cancelled,
+                assign=lambda track, name, value: assigned.append((track, name, value)))
+
+        def done(result, error):
+            for track, name, value in assigned:                 # erst jetzt, im Hauptthread
+                setattr(track, name, value)
+            if assigned:
+                library_changed()
+            if error is not None:
+                show_info("Einsortieren fehlgeschlagen", str(error))
+                return
+            moved, copied, outside, problems = result
+            if problems or announce:
+                notes = []
+                if copied:
+                    notes.append(f"{copied} Datei(en) von außerhalb in den Basis-Pfad kopiert "
+                                 "(die Originale bleiben liegen).")
+                if outside:
+                    notes.append(f"{outside} Datei(en) fehlen und wurden übersprungen."
+                                 if announce else
+                                 f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
+                                 "und wurden nicht angefasst.")
+                if window.cancelled:
+                    notes.append("Abgebrochen; die übrigen Dateien bleiben, wo sie sind.")
+                notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
+                title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
+                         else f"{moved} Datei(en) neu einsortiert")
+                show_info(title, "\n".join(notes))
+
+        window = busy.run(win, "Dateien einsortieren", work, done)
 
     def edit_tracks(tracks):
         def apply(changes):
@@ -321,26 +342,42 @@ def on_activate(app):
 
     def do_import(paths):
         """Importiert Dateien (Ordner werden durchsucht), egal ob per Dialog oder Drag & Drop."""
-        files = importer.collect_audio_files(paths)
-        if not files:
-            show_info("Keine Audiodateien gefunden",
-                      "Unterstützt: " + ", ".join(importer.AUDIO_SUFFIXES))
-            return
-        # Neue Tracks bekommen die Source, in der du gerade bist (sonst "File"),
-        # sofern der Tag "Composer" keine nennt
         ctx = browser.context
         fallback = settings.get("default_format", "file")
         source = (ctx.key if ctx is not None and ctx.key in DATE_SOURCES
                   else fallback if fallback in DATE_SOURCES else "file")
         wants_copy = bool(settings.get("copy_on_import"))
         folder = settings.get("library_folder", "") if wants_copy else ""
-        result = importer.import_paths(
-            files, library, default_format=source, library_folder=folder,
-            artist_exceptions=artistnames.exceptions_from(settings),
-            save_covers=bool(settings.get("save_covers", True)))
+        options = dict(default_format=source, library_folder=folder,
+                       artist_exceptions=artistnames.exceptions_from(settings),
+                       save_covers=bool(settings.get("save_covers", True)))
+
+        def work(progress, cancelled):
+            progress("Suche Audiodateien …", None)
+            files = importer.collect_audio_files(paths)
+            if not files:
+                return None
+            return importer.import_paths(files, library, progress=progress, cancelled=cancelled,
+                                         **options)
+
+        def done(result, error):
+            if error is not None:
+                show_info("Import fehlgeschlagen", str(error))
+            elif result is None:
+                show_info("Keine Audiodateien gefunden",
+                          "Unterstützt: " + ", ".join(importer.AUDIO_SUFFIXES))
+            else:
+                finish_import(result, ctx, source, wants_copy, folder)
+
+        busy.run(win, "Dateien importieren", work, done)
+
+    def finish_import(result, ctx, source, wants_copy, folder):
+        """Importierte Tracks in die Mediathek (und die offene Playlist) übernehmen."""
         tracks, new, have_tags, problems = (result.tracks, result.new, result.have_tags,
                                             result.problems)
         for track in new:
+            if track.id in library:                             # inzwischen vergeben (Import lief im Hintergrund)
+                track.id = max(library) + 1
             library[track.id] = track
         copied = sum(1 for track in new if track.origin)
 
@@ -369,6 +406,8 @@ def on_activate(app):
         if not have_tags:
             notes.append("Ohne das Modul mutagen (python3-mutagen) wurden nur die "
                          "Dateinamen als Titel übernommen" + (" und nichts kopiert." if folder else "."))
+        if result.cancelled:
+            notes.append("Abgebrochen; die übrigen Dateien wurden nicht importiert.")
         show_info(f"{len(new)} Track(s) importiert", "\n".join(notes))
 
     backup_folder = os.path.join(os.path.dirname(DATA_FILE), "backups")
@@ -545,18 +584,26 @@ def on_activate(app):
 
         dialog.open(win, None, done)
 
+    def read_mixxx(path, then, title="Mixxx-Datenbank nicht lesbar"):
+        """Liest die Mixxx-Datenbank im Hintergrund; then(mdata) danach im Hauptthread."""
+        def done(mdata, error):
+            if error is not None:
+                show_info(title, f"{path}\n{error}")
+            else:
+                then(mdata)
+        busy.run(win, "Mixxx-Datenbank lesen", lambda progress, _c: (
+            progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
+            cancellable=False)
+
     def open_mixxx(path):
-        try:
-            mdata = mixxxdb.read(path)
-        except (ValueError, OSError, sqlite3.Error) as err:
-            show_info("Mixxx-Datenbank nicht lesbar", f"{path}\n{err}")
-            return
-        base = mixxxsync.load_base(mixxx_base_file, path)
-        folder = sl.import_folder("mixxx")
-        mixxxdialog.MixxxWindow(win, library, mixxx_tree, our_playlists, mdata, base, settings,
-                                lambda plan, opts: apply_mixxx(plan, opts, base),
-                                mixxxdb.is_running,
-                                storage._export_nodes(folder) if folder is not None else None).present()
+        def show(mdata):
+            base = mixxxsync.load_base(mixxx_base_file, path)
+            folder = sl.import_folder("mixxx")
+            mixxxdialog.MixxxWindow(win, library, mixxx_tree, our_playlists, mdata, base, settings,
+                                    lambda plan, opts: apply_mixxx(plan, opts, base),
+                                    mixxxdb.is_running,
+                                    storage._export_nodes(folder) if folder is not None else None).present()
+        read_mixxx(path, show)
 
     def auto_mixxx(announce=False):
         """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
@@ -569,23 +616,42 @@ def on_activate(app):
         if mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
             return GLib.SOURCE_REMOVE
-        base = mixxxsync.load_base(mixxx_base_file, path)
-        try:
-            mdata = mixxxdb.read(path)
-        except (ValueError, OSError, sqlite3.Error) as err:
-            show_info(title, f"Mixxx-Datenbank nicht lesbar: {path}\n{err}")
-            return GLib.SOURCE_REMOVE
-        opts = mixxxdialog.saved_options(settings)
-        folder = sl.import_folder("mixxx")
-        plan = mixxxsync.plan(library, our_playlists(), mdata, base, opts,
-                              storage._export_nodes(folder) if folder is not None else None)
-        if plan.has_changes():
-            apply_mixxx(plan, opts, base, auto=True)
-        elif announce:
-            show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
+
+        def go(mdata):
+            base = mixxxsync.load_base(mixxx_base_file, path)
+            opts = mixxxdialog.saved_options(settings)
+            folder = sl.import_folder("mixxx")
+            plan = mixxxsync.plan(library, our_playlists(), mdata, base, opts,
+                                  storage._export_nodes(folder) if folder is not None else None)
+            if plan.has_changes():
+                apply_mixxx(plan, opts, base, auto=True)
+            elif announce:
+                show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
+        read_mixxx(path, go, title)
         return GLib.SOURCE_REMOVE
 
     def apply_mixxx(plan, opts, base, auto=False):
+        """Neue Tracks aus Mixxx erst im Hintergrund lesen (Fortschritt), dann abgleichen."""
+        if mixxxdb.is_running():
+            show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
+            return
+        paths = [mt.location for mt in plan.from_mixxx]
+        if not paths:
+            execute_mixxx(plan, opts, base, [], auto)
+            return
+        options = dict(default_format=settings.get("default_format", "file"),
+                       artist_exceptions=artistnames.exceptions_from(settings),
+                       save_covers=bool(settings.get("save_covers", True)))
+
+        def done(result, error):
+            if error is not None:
+                show_info("Abgleich mit Mixxx fehlgeschlagen", f"Neue Tracks nicht lesbar: {error}")
+            else:
+                execute_mixxx(plan, opts, base, result.new, auto)
+        busy.run(win, "Neue Tracks aus Mixxx", lambda progress, _c: importer.import_paths(
+            paths, library, progress=progress, **options), done, cancellable=False)
+
+    def execute_mixxx(plan, opts, base, new_tracks, auto=False):
         if mixxxdb.is_running():
             show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
             return
@@ -596,14 +662,12 @@ def on_activate(app):
             show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
             return
 
-        def import_tracks(paths):
-            result = importer.import_paths(
-                paths, library, default_format=settings.get("default_format", "file"),
-                artist_exceptions=artistnames.exceptions_from(settings),
-                save_covers=bool(settings.get("save_covers", True)))
-            for track in result.new:
+        def import_tracks(_paths):
+            for track in new_tracks:                            # schon im Hintergrund gelesen
+                if track.id in library:
+                    track.id = max(library) + 1
                 library[track.id] = track
-            return result.new
+            return new_tracks
 
         def set_playlist(path, ids, in_mixxx):
             item = playlist_at(path)
@@ -799,46 +863,79 @@ def on_activate(app):
             print("Liste der übernommenen Käufe nicht gespeichert:", err)
 
     def process_purchases(files, seen, announce):
+        """Dateien lesen, zuordnen und kopieren im Hintergrund; danach im Hauptthread übernehmen."""
         shop_of = dict((path, shop) for shop, path in files)
-        result = importer.import_paths(
-            [path for _shop, path in files], library, default_format="file",
-            artist_exceptions=artistnames.exceptions_from(settings), save_covers=False)
         base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
-        added, fulfilled, problems = [], [], list(result.problems)
-        duplicates, completed = 0, 0
-        for track in result.new:
-            source = track.path
-            shop = shop_of.get(source, "")
-            date = purchases.purchase_date(source)
-            wanted = purchases.find_wanted(
-                track, [t for t in library.values() if t.has_wanted_copy()])
-            existing = None if wanted is not None else purchases.find_existing(
-                track, [t for t in library.values() if not t.is_wanted()] + added)
-            if existing is not None:                            # schon da (z. B. früher von Hand importiert)
-                duplicates += 1
-                completed += purchases.complete(existing, shop, date)
-                continue
-            if base:                                            # wie beim Import: in den Basis-Pfad
-                try:
-                    dest = importer.copy_into_library(source, track, base)
-                except OSError as err:
-                    problems.append(f"{os.path.basename(source)}: {err}")
+        exceptions = artistnames.exceptions_from(settings)
+        save_covers = settings.get("save_covers", True)
+        wanted_tracks = [t for t in library.values() if t.has_wanted_copy()]
+        owned_tracks = [t for t in library.values() if not t.is_wanted()]
+
+        def work(progress, cancelled):
+            result = importer.import_paths(
+                [path for _shop, path in files], library, default_format="file",
+                artist_exceptions=exceptions, save_covers=False, progress=progress, cancelled=cancelled)
+            steps, problems, new_tracks = [], list(result.problems), []
+            for number, track in enumerate(result.new):
+                progress(f"Übernehme {number + 1} von {len(result.new)}: {track.artist} – {track.title}",
+                         number / max(len(result.new), 1))
+                source = track.path
+                shop = shop_of.get(source, "")
+                date = purchases.purchase_date(source)
+                wanted = purchases.find_wanted(track, wanted_tracks)
+                existing = None if wanted is not None else purchases.find_existing(
+                    track, owned_tracks + new_tracks)
+                if existing is not None:                        # schon da (z. B. früher von Hand importiert)
+                    steps.append(("complete", existing, track, shop, date))
+                    continue
+                if base:                                        # wie beim Import: in den Basis-Pfad
+                    try:
+                        dest = importer.copy_into_library(source, track, base)
+                    except OSError as err:
+                        problems.append(f"{os.path.basename(source)}: {err}")
+                    else:
+                        if dest != source:
+                            track.origin, track.path = source, dest
+                if save_covers and not os.path.exists(os.path.join(os.path.dirname(track.path), "cover.png")):
+                    cover = importer.read_cover(source)
+                    if cover:
+                        importer.save_embedded_cover(cover, os.path.dirname(track.path))
+                if wanted is not None:
+                    wanted_tracks.remove(wanted)                # nicht zweimal erfüllen
+                    steps.append(("fulfil", wanted, track, shop, date))
                 else:
-                    if dest != source:
-                        track.origin, track.path = source, dest
-            if settings.get("save_covers", True) and not os.path.exists(
-                    os.path.join(os.path.dirname(track.path), "cover.png")):
-                cover = importer.read_cover(source)
-                if cover:
-                    importer.save_embedded_cover(cover, os.path.dirname(track.path))
-            if wanted is not None:
-                purchases.fulfil(wanted, track, shop, date)
-                fulfilled.append(wanted)
+                    new_tracks.append(track)
+                    steps.append(("add", None, track, shop, date))
+            return result, steps, problems
+
+        def done(outcome, error):
+            if error is not None:
+                show_info("Käufe übernehmen fehlgeschlagen", str(error))
+                return
+            finish_purchases(files, seen, announce, *outcome)
+
+        busy.run(win, "Neue Käufe übernehmen", work, done)
+
+    def finish_purchases(files, seen, announce, result, steps, problems):
+        added, fulfilled = [], []
+        duplicates, completed = 0, 0
+        for kind, other, track, shop, date in steps:
+            if kind == "complete":
+                duplicates += 1
+                completed += purchases.complete(other, shop, date)
+            elif kind == "fulfil":
+                purchases.fulfil(other, track, shop, date)
+                fulfilled.append(other)
             else:
                 track.copies = [purchases.purchase_copy(track, shop, date)]
                 track.update_summary()
+                if track.id in library:                         # inzwischen vergeben
+                    track.id = max(library) + 1
                 library[track.id] = track
                 added.append(track)
+        if result.cancelled:                                    # nicht gelesene Dateien bleiben „neu“
+            done_paths = {p for t in result.tracks for p in (t.path, t.origin) if p}
+            files = [(shop, path) for shop, path in files if path in done_paths]
         seen.update(path for _shop, path in files)
         remember_seen(seen)
         if added or fulfilled or completed:
