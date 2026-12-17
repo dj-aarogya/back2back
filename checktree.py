@@ -64,6 +64,18 @@ class CheckTree:
         return [i for i in self.all_items()
                 if i in self.checked and (self.parent.get(i) is None or self.parent[i] not in self.checked)]
 
+    def partial(self, item):
+        """Gemischt: nicht angehakt, aber mindestens ein Eintrag darunter (Strich in der Checkbox)."""
+        if item in self.checked:
+            return False
+        stack = list(self.children(item))
+        while stack:
+            child = stack.pop()
+            if child in self.checked:
+                return True
+            stack.extend(self.children(child))
+        return False
+
     def marks(self):
         return {self.path(i): i in self.checked for i in self.all_items()}
 
@@ -76,7 +88,8 @@ class CheckTree:
 
     def _build(self, item):
         kids = self.children(item)
-        check = Gtk.CheckButton(label=item.title, active=item in self.checked)
+        check = Gtk.CheckButton(label=item.title, active=item in self.checked,
+                                inconsistent=self.partial(item))
         self._buttons[item] = check
         check.connect("toggled", self._on_toggled, item)
         if not kids:
@@ -112,6 +125,9 @@ class CheckTree:
             parent = self.parent.get(item)
             while parent is not None:
                 self._apply(parent, all(c in self.checked for c in self.children(parent)))
+                button = self._buttons.get(parent)
+                if button is not None:
+                    button.set_inconsistent(self.partial(parent))
                 parent = self.parent.get(parent)
         finally:
             self._updating = False
@@ -127,8 +143,10 @@ class CheckTree:
         else:
             self.checked.discard(item)
         button = self._buttons.get(item)
-        if button is not None and button.get_active() != value:
-            button.set_active(value)
+        if button is not None:
+            button.set_inconsistent(False)          # ganzer Teilbaum gleich: nicht gemischt
+            if button.get_active() != value:
+                button.set_active(value)
 
     def _restore(self, marks):
         marks = dict(marks) if isinstance(marks, dict) else {}
