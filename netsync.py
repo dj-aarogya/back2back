@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 
 import merge3
 from merge3 import MISSING, PULL, PUSH
+from collection import SETTING as COLLECTION_SETTING, SHARED_SETTING as COLLECTION_SHARED
 
 STATE_FILE = "back2back-netz.json"
 LOCK_FILE = "sperre.json"
@@ -127,9 +128,12 @@ def playlists_with_ids(nodes, id_of):
 def local_state(library, playlist_nodes, settings, base, net_audio=""):
     """Der Stand dieses Geräts im Format des Austauschordners."""
     uid_of = {t.id: t.uid for t in library.values()}
+    shared = {k: settings[k] for k in SHARED_SETTINGS if k in settings}
+    if settings.get(COLLECTION_SHARED):                 # Sammelliste nur, wenn eingeschaltet
+        shared[COLLECTION_SETTING] = settings.get(COLLECTION_SETTING) or []
     return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
-            "settings": {k: settings[k] for k in SHARED_SETTINGS if k in settings}}
+            "settings": shared}
 
 
 def read_json(path):
@@ -305,7 +309,8 @@ def plan(local, remote, base, prefer="ours"):
             continue
         if a is MISSING:
             merged["settings"][key] = b
-            result.settings_pull[key] = b
+            if key in SHARED_SETTINGS:      # sonst (Sammelliste hier nicht geteilt): nur durchreichen
+                result.settings_pull[key] = b
             continue
         action, _c = merge3.decide(base.get("settings", {}).get(key, MISSING), a, b, None, prefer)
         merged["settings"][key] = b if action == PULL else a
