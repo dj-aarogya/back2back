@@ -1414,6 +1414,88 @@ def on_activate(app):
         schedule_save()
 
     sl.connect("hidden-changed", on_hidden_changed)
+
+    # ---- Tags in der ganzen Mediathek umbenennen oder entfernen (Rechtsklick unter „Tags“) ----
+    def tagged_tracks(tag):
+        key = tag.casefold()
+        return [t for t in library.values() if any(x.casefold() == key for x in t.tag_list())]
+
+    def change_tag(old, new):
+        if models.rename_tag(library.values(), old, new):
+            library_changed()
+
+    def ask_tag_rename(tag):
+        count = len(tagged_tracks(tag))
+        dialog = Gtk.Window(title="Tag umbenennen", modal=True, resizable=False, transient_for=win)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14,
+                      margin_bottom=14, margin_start=14, margin_end=14)
+        box.append(Gtk.Label(xalign=0, label=f"„{tag}“ in {count} Track{'' if count == 1 else 's'} "
+                                             "umbenennen in:"))
+        entry = Gtk.Entry(text=tag, width_chars=32, activates_default=True)
+        box.append(entry)
+        hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Abbrechen")
+        ok = Gtk.Button(label="Umbenennen", css_classes=["suggested-action"])
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+        dialog.set_default_widget(ok)
+        known = {t.casefold(): t for t in browser.all_tags()}
+
+        def update(*_a):
+            new = models.clean_tag(entry.get_text())
+            other = known.get(new.casefold()) if new.casefold() != tag.casefold() else None
+            hint.set_label(f"„{other}“ gibt es schon: beide Tags werden zusammengeführt." if other
+                           else "")
+            hint.set_visible(bool(other))
+            ok.set_label("Zusammenführen" if other else "Umbenennen")
+            ok.set_sensitive(bool(new) and new != tag)
+
+        def apply(*_a):
+            new = models.clean_tag(entry.get_text())
+            if not new or new == tag:
+                return
+            dialog.close()
+            change_tag(tag, new)
+
+        entry.connect("changed", update)
+        ok.connect("clicked", apply)
+        cancel.connect("clicked", lambda *_a: dialog.close())
+        update()
+        dialog.present()
+        entry.grab_focus()
+        inst_tag_dialog["window"] = dialog              # für Tests
+
+    inst_tag_dialog = {}
+
+    def ask_tag_remove(tag):
+        count = len(tagged_tracks(tag))
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"Tag „{tag}“ entfernen?")
+        dialog.set_detail(f"Der Tag wird aus {count} Track{'' if count == 1 else 's'} entfernt. "
+                          "Die Tracks selbst bleiben.")
+        dialog.set_buttons(["Abbrechen", "Entfernen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                change_tag(tag, "")
+
+        dialog.choose(win, None, done)
+
+    def on_tag_requested(_sl, action, tag):
+        (ask_tag_rename if action == "rename" else ask_tag_remove)(tag)
+
+    sl.connect("tag-requested", on_tag_requested)
     browser.connect("playlist-edited", schedule_save)
     browser.connect("tracks-edited", lambda w, tracks: library_changed())   # Favoriten ändern Listen
 
