@@ -139,6 +139,29 @@ def split_comment_tags(text):
     return parse_genres(GENRE_SEPARATOR.join(tags)), rest
 
 
+def clean_tag(text):
+    """Ein Tag, wie er gespeichert wird: "/" und "*" trennen in Rekordbox den Tag-Block."""
+    return text.replace("/", "-").replace("*", "").replace(GENRE_SEPARATOR, ",").strip()
+
+
+def rename_tag(tracks, old, new):
+    """Tag old (ohne Beachtung der Groß-/Kleinschreibung) in allen Tracks durch new ersetzen,
+    new leer = entfernen. Hat ein Track new schon, wird zusammengeführt. Gibt die geänderten
+    Tracks zurück."""
+    key, new = old.casefold(), clean_tag(new)
+    changed = []
+    for track in tracks:
+        tags = track.tag_list()
+        if not any(t.casefold() == key for t in tags):
+            continue
+        value = normalize_genres(GENRE_SEPARATOR.join(
+            new if t.casefold() == key else t for t in tags if new or t.casefold() != key))
+        if value != track.tags:
+            track.tags = value
+            changed.append(track)
+    return changed
+
+
 def join_comment_tags(tags, comment):
     """Gegenstück zu split_comment_tags: die Tags wieder als Block vor den Kommentar."""
     tags = [t.replace("/", "-").replace("*", "") for t in tags if t]
