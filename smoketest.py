@@ -50,7 +50,7 @@ class SmokeTest:
 
     def _run(self, app):
         for name, check in (("Fenster", lambda: self._window(app)), ("GStreamer", self._gstreamer),
-                            ("Labeldruck", self._labels), ("Drucker-Anschlüsse", self._ports)):
+                            ("Labeldruck", self._labels)):
             try:
                 check()
             except Exception:
@@ -78,7 +78,6 @@ class SmokeTest:
 
     def _labels(self):
         import labelrender as lr
-        import ptouch
         from models import Track
         tracks = []
         for i, (num, artist, title, bpm, key, color, rating, dur) in enumerate((
@@ -93,14 +92,8 @@ class SmokeTest:
         surface = renderer.render(tracks)
         path = os.path.join(self.folder, "smoke-label.png")
         surface.write_to_png(path)
-        lines = lr.label_lines(renderer.render(tracks))
-        job = ptouch.build_job(lines)
-        self._log(f"Testlabel {surface.get_width()} Punkte lang, Auftrag {len(job)} Byte -> {path}",
-                  len(lines) == surface.get_width() and job.endswith(b"\x1a"))
-
-    def _ports(self):
-        import ptouch
-        self._log(f"Serielle Anschlüsse: {', '.join(ptouch.list_ports()) or 'keine'}")
+        self._log(f"Testlabel {surface.get_width()} × {surface.get_height()} Punkte -> {path}",
+                  surface.get_width() > 0 and surface.get_height() == renderer.height)
 
     def finish(self, status):
         report = os.path.join(self.folder, "smoke-test.txt")

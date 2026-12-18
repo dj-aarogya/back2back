@@ -8,7 +8,7 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[ROOT],
-    hiddenimports=["serial", "serial.win32", "mutagen", "numpy"],
+    hiddenimports=["mutagen", "numpy"],
     hooksconfig={
         "gi": {
             "icons": ["Adwaita"],

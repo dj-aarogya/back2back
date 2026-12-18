@@ -248,7 +248,7 @@ class TrackBrowser(Gtk.Paned):
         "collect-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, str)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will Labels für die Tracks drucken (P-touch)
+        # Nutzer will Labels für die Tracks drucken
         "labels-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Tracks wurden hier geändert (z. B. Favorit), zum Speichern
         "tracks-edited":    (GObject.SignalFlags.RUN_FIRST, None, (object,)),

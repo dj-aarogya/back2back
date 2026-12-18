@@ -2,10 +2,9 @@
 
 Spalten wählbar (siehe COLUMNS, DEFAULT_LAYOUT), Standard: Nr. | Interpret | Titel | BPM | Tonart |
 ● Farbe | Genre | Bewertung | Dauer.
-Gezeichnet wird mit cairo/Pango in der Auflösung des Druckers (180 dpi), quer zum Band
-ptouch.PRINT_HEIGHT Punkte hoch, die Länge ergibt sich aus dem Inhalt. Für den Druck wird das
-Bild schwarzweiß; der Farbpunkt wird dabei zu einem Graustufen-Raster (siehe color_gray), für die
-Vorschau gibt es ihn wahlweise farbig.
+Gezeichnet wird mit cairo/Pango in Punkten zu 1/180 Zoll (DPI): je Zeile ROW_HEIGHT Punkte hoch,
+die Breite ergibt sich aus dem Inhalt. Auf Papier (labelsheet.py) wird das in mm umgerechnet. Der
+Farbpunkt ist farbig oder, ohne Farbe, eine Graustufe (siehe color_gray).
 """
 import gi
 gi.require_version("Pango", "1.0")
@@ -14,13 +13,13 @@ gi.require_foreign("cairo")
 import cairo
 from gi.repository import Pango, PangoCairo
 
-import ptouch
 import keys
 from models import COLOR_VALUES, FORMAT_LABELS, color_label, format_rating
 
-HEIGHT = ptouch.PRINT_HEIGHT
-ROWS = 2                                    # Tracks je Label auf dem Band
-ROW_HEIGHT = HEIGHT // ROWS
+DPI = 180                                   # Zeichenpunkte je Zoll
+ROW_HEIGHT = 32                             # Höhe einer Zeile in Punkten (≈ 4,5 mm)
+ROWS = 2                                    # Tracks je Label (Vorgabe)
+HEIGHT = ROW_HEIGHT * ROWS
 MAX_PAPER_ROWS = 8
 FONT = "Sans Bold"
 FONT_PX = 21                                # Schrifthöhe in Druckpunkten (≈ 3 mm)
@@ -29,9 +28,15 @@ LINE = 2                                    # Stärke der Trennlinien
 END_MM = 3                                  # unbedruckter Rand vorn und hinten
 DOT = 18                                    # Durchmesser des Farbpunkts
 DOT_RING = 1.5                              # schwarzer Rand (hält auch helle Farben sichtbar)
-BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))   # Raster für Graustufen
 DOT_GAP = 5
-CUT_GAP_MM = 4                              # Abstand zwischen Labels auf einem Streifen
+
+
+def mm_to_dots(mm):
+    return int(round(mm * DPI / 25.4))
+
+
+def dots_to_mm(dots):
+    return dots * 25.4 / DPI
 
 MODES = (("tracks", "Tracks"), ("albums", "Alben (je Exemplar)"))
 MODE_COLUMNS = {
@@ -242,20 +247,6 @@ def color_gray(key):
     return 0.1 + 0.8 * ranked.index(key) / max(len(ranked) - 1, 1)
 
 
-def _dither_pattern(gray):
-    """Wiederholtes 4×4-Raster: Anteil schwarzer Punkte = 1 − gray (geordnetes Dithering)."""
-    tile = cairo.ImageSurface(cairo.FORMAT_RGB24, 4, 4)
-    data = tile.get_data()
-    stride = tile.get_stride()
-    for y in range(4):
-        for x in range(4):
-            value = 0 if BAYER4[y][x] + 0.5 > gray * 16 else 255
-            data[y * stride + x * 4:y * stride + x * 4 + 3] = bytes((value, value, value))
-    tile.mark_dirty()
-    pattern = cairo.SurfacePattern(tile)
-    pattern.set_extend(cairo.EXTEND_REPEAT)
-    pattern.set_filter(cairo.FILTER_NEAREST)
-    return pattern
 
 
 def format_bpm2(value):
@@ -308,12 +299,10 @@ def pairs(tracks, per_label=ROWS):
 
 
 class LabelRenderer:
-    def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, paper=False, mode="tracks"):
+    def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, mode="tracks"):
         """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Label. Im Modus "albums"
         trägt jedes Label ein Exemplar auf zwei Zeilen (Spalten je nach "line" oben oder unten).
-        paper=True: für normale Drucker (Schrift ohne Hinting, damit Messen und Drucken in
-        jeder Auflösung gleich breit ausfallen; Farbpunkt ohne Raster)."""
-        self.paper = paper
+        Schrift ohne Hinting, damit Messen und Drucken in jeder Auflösung gleich breit ausfallen."""
         self.mode = _mode(mode)
         layout = normalize_layout(layout or default_layout(self.mode), self.mode)
         self.columns = [e["key"] for e in layout if e["on"]]
@@ -325,7 +314,7 @@ class LabelRenderer:
             self.lines = None
         self.height = ROW_HEIGHT * self.rows
         self.variants = {e["key"]: e["variant"] for e in layout if "variant" in e}
-        self.max_px = {e["key"]: ptouch.mm_to_dots(e["max"]) for e in layout if "max" in e}
+        self.max_px = {e["key"]: mm_to_dots(e["max"]) for e in layout if "max" in e}
         self.font = Pango.FontDescription.from_string(font)
         self.font.set_absolute_size(font_px * Pango.SCALE)
         self._measure = cairo.Context(cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1))
@@ -335,12 +324,8 @@ class LabelRenderer:
         layout = PangoCairo.create_layout(cr)
         options = cairo.FontOptions()
         options.set_antialias(cairo.ANTIALIAS_GRAY)
-        if self.paper:
-            options.set_hint_style(cairo.HINT_STYLE_NONE)
-            options.set_hint_metrics(cairo.HINT_METRICS_OFF)
-        else:
-            options.set_hint_style(cairo.HINT_STYLE_FULL)
-            options.set_hint_metrics(cairo.HINT_METRICS_ON)
+        options.set_hint_style(cairo.HINT_STYLE_NONE)
+        options.set_hint_metrics(cairo.HINT_METRICS_OFF)
         PangoCairo.context_set_font_options(layout.get_context(), options)
         layout.set_font_description(self.font)
         layout.set_text(text, -1)
@@ -378,15 +363,15 @@ class LabelRenderer:
         return sum(widths[c] + 2 * PAD for c in columns) + LINE * max(len(columns) - 1, 0)
 
     def label_width(self, widths):
-        end = ptouch.mm_to_dots(END_MM)
+        end = mm_to_dots(END_MM)
         if self.lines:
             return 2 * end + max(self._row_width(widths, line) for line in self.lines)
         return 2 * end + self._row_width(widths, list(widths))
 
     # ---------- Zeichnen ----------
     def render(self, tracks, widths=None, color=False):
-        """Zeichnet ein Label (bis zu self.rows Tracks) -> cairo.ImageSurface (RGB24, weiß/schwarz;
-        mit color=True erscheint der Farbpunkt farbig, nur für die Vorschau)."""
+        """Zeichnet ein Label (bis zu self.rows Tracks) -> cairo.ImageSurface (RGB24, Vorschau und PNG;
+        mit color=True erscheint der Farbpunkt farbig, sonst als Graustufe)."""
         if widths is None:
             widths = self.column_widths(tracks)
         width = max(self.label_width(widths), 1)
@@ -399,11 +384,11 @@ class LabelRenderer:
         return surface
 
     def draw(self, cr, tracks, widths, color=False):
-        """Zeichnet ein Label in einen beliebigen cairo-Kontext (Einheit: Druckpunkte des
-        P-touch, Ursprung links oben, label_width(widths) × self.height), ohne Hintergrund."""
+        """Zeichnet ein Label in einen beliebigen cairo-Kontext (Einheit: Punkte zu 1/DPI Zoll,
+        Ursprung links oben, label_width(widths) × self.height), ohne Hintergrund."""
         cr.save()
         cr.set_source_rgb(0, 0, 0)
-        end = ptouch.mm_to_dots(END_MM)
+        end = mm_to_dots(END_MM)
         if self.lines:                                  # ein Eintrag auf zwei Zeilen
             values = item_fields(tracks[0], self.variants) if tracks else {}
             for row, line in enumerate(self.lines):
@@ -442,12 +427,9 @@ class LabelRenderer:
             cr.save()
             if color and hexvalue:
                 cr.set_source_rgb(*(int(hexvalue[i:i + 2], 16) / 255 for i in (1, 3, 5)))
-            elif hexvalue and self.paper:            # der Drucker rastert selbst
+            elif hexvalue:                           # ohne Farbe: Graustufe (der Drucker rastert)
                 gray = color_gray(value)
                 cr.set_source_rgb(gray, gray, gray)
-            elif hexvalue:
-                cr.set_antialias(cairo.ANTIALIAS_NONE)  # klare Rasterpunkte für den Druck
-                cr.set_source(_dither_pattern(color_gray(value)))
             cr.arc(cx, cy, radius, 0, 6.2832)
             cr.fill()
             cr.set_source_rgb(0, 0, 0)
@@ -469,49 +451,3 @@ class LabelRenderer:
         cr.move_to(x - logical.x, top + (ROW_HEIGHT - logical.height) / 2 - logical.y)
         PangoCairo.show_layout(cr, layout)
 
-
-# ---------- Druckdaten ----------
-def surface_rows(surface, threshold=128):
-    """Schwarzweiß-Zeilen (bytes, 1 = schwarz) aus einer RGB24-Fläche; dunkel = Helligkeit < threshold."""
-    width, height, stride = surface.get_width(), surface.get_height(), surface.get_stride()
-    data = bytes(surface.get_data())
-    rows = []
-    for y in range(height):
-        line = data[y * stride:y * stride + width * 4]
-        # Byte-Reihenfolge B, G, R, x (little endian); Helligkeit grob nach Rec. 601
-        rows.append(bytes(1 if (line[i] * 29 + line[i + 1] * 150 + line[i + 2] * 77) >> 8 < threshold
-                          else 0 for i in range(0, len(line), 4)))
-    return rows
-
-
-def label_lines(surface):
-    return ptouch.raster_lines_from_rows(surface_rows(surface), surface.get_width())
-
-
-def cut_mark_lines():
-    """Lücke zwischen zwei Labels auf einem Streifen, mit gestrichelter Schnittlinie in der Mitte."""
-    gap = ptouch.mm_to_dots(CUT_GAP_MM)
-    empty = bytes(ptouch.LINE_BYTES)
-    rows = [bytes([(y // 4) % 2 == 0]) for y in range(HEIGHT)]
-    mark = ptouch.raster_lines_from_rows(rows, 1)[0]
-    return [empty] * (gap // 2) + [mark] + [empty] * (gap - gap // 2)
-
-
-def strips(label_line_lists, max_lines=ptouch.MAX_LINES):
-    """Labels hintereinander auf möglichst wenige Streifen (je höchstens max_lines Rasterzeilen),
-    getrennt durch Schnittmarken. Ergebnis: [(Rasterzeilen, Anzahl Labels)]."""
-    result, current, count = [], [], 0
-    cut = cut_mark_lines()
-    for lines in label_line_lists:
-        if len(lines) > max_lines:
-            raise ptouch.PrinterError(f"Ein Label ist zu lang ({ptouch.dots_to_mm(len(lines)) / 10:.1f} cm)".replace(".", ","))
-        if current and len(current) + len(cut) + len(lines) > max_lines:
-            result.append((current, count))
-            current, count = [], 0
-        if current:
-            current = current + cut
-        current = current + lines
-        count += 1
-    if current:
-        result.append((current, count))
-    return result

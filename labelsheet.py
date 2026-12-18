@@ -1,7 +1,6 @@
 """Labels auf Papier über einen normalen Drucker (GTK-Druckdialog, unter Windows der des Systems).
 
-Jedes Label wird so groß wie auf dem 12-mm-Band gedruckt (je Zeile 6 mm hoch) (wahlweise vergrößert oder
-verkleinert) und bekommt einen dünnen grauen Rahmen als Schnittlinie. Die Labels liegen ohne
+Bei 100 % ist jede Zeile eines Labels 6 mm hoch (wahlweise vergrößert oder verkleinert) und bekommt einen dünnen grauen Rahmen als Schnittlinie. Die Labels liegen ohne
 Abstand nebeneinander und untereinander, damit ein Schnitt zwei Labels trennt. Ein Label,
 das breiter als die Seite ist, wird mit allen anderen zusammen auf Seitenbreite verkleinert.
 """
@@ -10,9 +9,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 import labelrender as lr
-import ptouch
 
-TAPE_MM = 12.0                  # Höhe eines Labels = Bandbreite
+ROW_MM = 6.0                    # Höhe einer Zeile bei 100 %
 FRAME_MM = 0.2                  # Strichstärke der Schnittlinie
 FRAME_GRAY = 0.6
 
@@ -20,13 +18,13 @@ _print_settings = None          # Auswahl im Druckdialog (Drucker, Papier …) f
 
 
 def frame_height_mm(renderer):
-    """Höhe eines Labels bei 100 %: 12 mm (Bandbreite) für zwei Zeilen, je Zeile 6 mm."""
-    return TAPE_MM / lr.ROWS * renderer.rows
+    """Höhe eines Labels bei 100 %: je Zeile 6 mm."""
+    return ROW_MM * renderer.rows
 
 
 def label_size_mm(renderer, widths, scale=1.0):
     """(Breite, Höhe) eines Labels auf Papier in mm."""
-    return ptouch.dots_to_mm(renderer.label_width(widths)) * scale, frame_height_mm(renderer) * scale
+    return lr.dots_to_mm(renderer.label_width(widths)) * scale, frame_height_mm(renderer) * scale
 
 
 def fit_scale(sizes_at_1, scale, page_width):
@@ -67,8 +65,8 @@ def draw_label(cr, renderer, tracks, widths, x, y, scale, color):
     cr.rectangle(0, 0, width, height)
     cr.clip()
     cr.scale(scale, scale)
-    cr.translate(0, (frame_height_mm(renderer) - ptouch.dots_to_mm(renderer.height)) / 2)
-    dot = 25.4 / ptouch.DPI
+    cr.translate(0, (frame_height_mm(renderer) - lr.dots_to_mm(renderer.height)) / 2)
+    dot = 25.4 / lr.DPI
     cr.scale(dot, dot)
     renderer.draw(cr, tracks, widths, color)
     cr.restore()

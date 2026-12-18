@@ -70,7 +70,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   Wellenformen, Cues und Beatgrid schreiben.
 - **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
   Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
-- **Labels drucken** auf einem Brother P-touch Cube (PT-P300BT) per Bluetooth.
+- **Labels drucken** auf einem normalen Drucker: zum Ausschneiden, mit wählbaren Spalten,
+  Vorlagen und Album-Etiketten je Exemplar.
 
 ## Installation
 
@@ -82,11 +83,11 @@ Das ZIP gibt es unter [Releases](https://github.com/dj-aarogya/back2back/release
 
 ### Linux
 Voraussetzungen sind Python ≥ 3.10, GTK 4, PyGObject, GStreamer (base, good, bad),
-pycairo, NumPy, Mutagen und, für den Labeldruck, pyserial.
+pycairo, NumPy und Mutagen.
 
 Debian/Ubuntu:
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad python3-numpy python3-mutagen python3-serial
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad python3-numpy python3-mutagen
 ```
 Starten:
 ```bash
@@ -148,11 +149,11 @@ später** (GPL-3.0-or-later). Den vollständigen Text enthält [`LICENSE`](LICEN
 Copyright © dj-aarogya und Mitwirkende.
 
 Das Windows-ZIP enthält zusätzlich Bibliotheken anderer Projekte (u. a. GTK,
-GStreamer, Python, NumPy, Mutagen, pyserial) unter ihren eigenen Lizenzen. Deren Texte
+GStreamer, Python, NumPy, Mutagen) unter ihren eigenen Lizenzen. Deren Texte
 liegen im ZIP im Ordner `Lizenzen`.
 
 ## Marken
-Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx, iTunes und Brother P-touch sind
+Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx, und iTunes sind
 Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
 keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
 nur die Kompatibilität.
