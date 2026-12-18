@@ -129,6 +129,8 @@ class SourceList(Gtk.ListView):
         # Struktur der Playlists hat sich geändert (neu, verschoben)
         "structure-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "hidden-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),   # Source ausgeblendet
+        # Rechtsklick auf eine Liste unter „Tags“: ("rename" oder "remove", Tag)
+        "tag-requested":     (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
     def __init__(self, sources=SOURCES):
@@ -479,6 +481,8 @@ class SourceList(Gtk.ListView):
             ("new-folder", lambda a, p: self._on_new("folder")),
             ("snapshot", lambda a, p: self._on_snapshot()),
             ("hide", lambda a, p: self._on_hide()),
+            ("tag-rename", lambda a, p: self._on_tag("rename")),
+            ("tag-remove", lambda a, p: self._on_tag("remove")),
         )
         for name, cb in actions:
             action = Gio.SimpleAction.new(name, None)
@@ -501,6 +505,10 @@ class SourceList(Gtk.ListView):
         folder.append_section(None, new)
         folder.append_section(None, edit)
         hide = section(("Ausblenden", "src.hide"))
+        tag = Gio.Menu()
+        tag.append_section(None, derived)
+        tag.append_section(None, section(("Tag umbenennen …", "src.tag-rename"),
+                                         ("Tag entfernen …", "src.tag-remove")))
         playlists = Gio.Menu()
         playlists.append_section(None, new)
         playlists.append_section(None, hide)
@@ -508,7 +516,7 @@ class SourceList(Gtk.ListView):
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", playlists), ("edit", edit), ("folder", folder),
                                             ("derived", derived), ("import", import_root),
-                                            ("source", hide))}
+                                            ("source", hide), ("tag", tag))}
 
 
     def _menu_for(self, item):
@@ -523,6 +531,8 @@ class SourceList(Gtk.ListView):
             return "folder"
         if item.kind == "playlist":
             return "edit"
+        if self.is_tag_item(item):
+            return "tag"
         return "derived"                 # automatisch verwaltete Gruppen und Listen
 
     def _on_list_right_click(self, gesture, n_press, x, y):
@@ -557,6 +567,15 @@ class SourceList(Gtk.ListView):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(pt.x), int(pt.y), 1, 1
         popup_at(self._popovers[menu], rect)
+
+    def is_tag_item(self, item):
+        """True für die Liste eines Tags (direkt unter der Source „Tags“)."""
+        return item.parent_item is not None and item.parent_item is self.sources.get(TAGS)
+
+    def _on_tag(self, action):
+        item = self._ctx_item
+        if item is not None and self.is_tag_item(item):
+            self.emit("tag-requested", action, item.title)
 
     def _on_rename(self):
         if self._ctx_item is not None:
