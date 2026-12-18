@@ -40,7 +40,6 @@ AUTH_SETTING = "navidrome_auth"          # {"salt": …, "token": …} (nur dies
 OWNED_SETTING = "navidrome_owned"        # {"url|user": {Playlist-Name: ID}}
 SCAN_SETTING = "navidrome_scan"          # vor dem Abgleich scannen lassen
 MARKS_SETTING = "navidrome_marks"        # Auswahl im Abgleichsfenster
-OLD_SETTINGS = ("navidrome_path_from", "navidrome_path_to")     # früher: Pfad-Zuordnung
 RATINGS_SETTING = "navidrome_ratings"    # Favoriten und Bewertungen abgleichen (Vorgabe: ja)
 IMPORT_SETTING = "navidrome_import"      # eigene Playlists aus Navidrome übernehmen (Vorgabe: ja)
 AUTO_SETTING = "navidrome_auto"          # siehe AUTO_MODES

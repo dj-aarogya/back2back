@@ -86,8 +86,6 @@ def as_float(value, default):
 def on_activate(app):
     install_css()
     settings = storage.load_settings(DATA_FILE)     # Fenster, Spalten, Lautstärke, Importordner …
-    for key in na.OLD_SETTINGS:                     # nicht mehr genutzte Einstellungen
-        settings.pop(key, None)
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
