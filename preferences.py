@@ -1,3 +1,4 @@
+import datetime
 import os
 import threading
 
@@ -13,6 +14,7 @@ import mixxxdialog
 import collection
 import navidromeapi as na
 import netsync
+import player
 import purchases
 import tidal
 import storage
@@ -26,7 +28,8 @@ from sourcelist import HIDDEN_SETTING
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
-SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"))),
+SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
+                          ("startup", "Beim Start"), ("backups", "Sicherungen"))),
            ("Abgleich", (("purchases", "Download-Ordner"), ("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"),
                          ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"),
                          ("network", "Netzwerk"))),
@@ -77,12 +80,13 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, sources=()):
+                 mixxx_tree=None, sources=(), backup_now=None):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
-        self.set_default_size(880, 660)
+        self.set_default_size(880, 760)
         self._on_apply = on_apply
         self._manager = manager
         self._backup_folder = backup_folder
+        self._backup_now = backup_now    # Funktion: jetzt sichern, gibt den Pfad der Sicherung zurück
         self._saved = False
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
@@ -90,12 +94,13 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_tree = mixxx_tree
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
 
-        pages = [*self._general_pages(settings), self._network_page(settings),
+        pages = [*self._general_pages(settings), self._audio_page(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._navidrome_page(settings),
-                 self._deck_page(settings), self._colors_page(settings)]
-        page_keys = ["display", "library", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
-                "deck", "colors"]
+                 self._deck_page(settings), self._colors_page(settings),
+                 self._startup_page(), self._backups_page(settings)]     # nach den Abgleich-Seiten (Schalter)
+        page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "itunes",
+                     "tidal", "navidrome", "deck", "colors", "startup", "backups"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
             page_keys.append("shortcuts")
@@ -146,7 +151,7 @@ class PreferencesWindow(Gtk.Window):
 
     # ---------- Seiten ----------
     def _general_pages(self, settings):
-        """Seiten „Anzeige“ (Darstellung, Seitenleiste) und „Mediathek“ (Ordner, Import, Sicherungen)."""
+        """Seiten „Anzeige“ (Darstellung, Seitenleiste) und „Mediathek“ (Ordner, Import)."""
         x = self._expert
         # Mediathek-Ordner: „Dateien automatisch verwalten“ = beim Import kopieren und bei
         # Änderungen neu einsortieren; im Expertenmodus beides einzeln.
@@ -246,18 +251,6 @@ class PreferencesWindow(Gtk.Window):
             "library", lambda: bool(self._exceptions_text().strip()))
         x.watch(self._exceptions.get_buffer(), "changed")
 
-        # Sicherungen
-        self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
-        self._backup_keep.set_value(float(settings.get("backup_keep", DEFAULT_BACKUP_KEEP)))
-        open_backups = Gtk.Button(label="Sicherungsordner öffnen", sensitive=bool(self._backup_folder),
-                                  halign=Gtk.Align.START)
-        open_backups.connect("clicked", self._on_open_backups)
-        backup_row = Gtk.Box(spacing=8)
-        backup_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
-        backup_row.append(self._backup_keep)
-        x.only(backup_row, "library", lambda: self._backup_keep.get_value() != DEFAULT_BACKUP_KEEP)
-        x.watch(self._backup_keep, "value-changed")
-
         # Darstellung
         self._theme = Gtk.DropDown.new_from_strings([label for _key, label in theme.THEMES])
         current = settings.get("theme", theme.DEFAULT)
@@ -293,9 +286,7 @@ class PreferencesWindow(Gtk.Window):
 
         display = _page(_heading("Darstellung"), look_grid, *sidebar)
         library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
-                        _heading("Import"), import_grid, import_expert, _heading("Sicherungen"),
-                        _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
-                        open_backups, backup_row)
+                        _heading("Import"), import_grid, import_expert)
         return display, library
 
     def _sync_pages(self, settings):
@@ -364,15 +355,13 @@ class PreferencesWindow(Gtk.Window):
         auto_keys = [k for k, _t in syncdialog.AUTO_MODES]
         current = settings.get(syncdialog.AUTO_SETTING, "ask")
         self._rb_auto.set_selected(auto_keys.index(current) if current in auto_keys else 1)
-        auto_row = Gtk.Box(spacing=8)
-        auto_row.append(Gtk.Label(label="Ist sie beim Programmstart neuer als beim letzten Abgleich:"))
-        auto_row.append(self._rb_auto)
         rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe "
-                        "Stelle. „Automatisch“ gleicht mit den Einstellungen unten ab, ohne Vorschau.")
+                        "Stelle. Der automatische Abgleich nimmt die Einstellungen unten, ohne Vorschau.")
 
         return (
             _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
-            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row, auto_row, rb_note,
+            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row, rb_note,
+                  self._start_link("Prüfung beim Programmstart"),
                   _heading("Übernehmen"), *rb_boxes, ms_row,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
                                      "rekordbox")),
@@ -392,7 +381,7 @@ class PreferencesWindow(Gtk.Window):
         note = (f"Leer lassen, um sie automatisch zu finden (gefunden: {found})." if found else
                 "Leer lassen, um sie an den üblichen Orten zu suchen (z. B. ~/.mixxx/mixxxdb.sqlite, "
                 "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
-        self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
+        self._mixxx_auto = Gtk.CheckButton(label="Mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
         self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
         # Basis-Pfad unter Mediathek geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
@@ -402,9 +391,10 @@ class PreferencesWindow(Gtk.Window):
         self._folder.connect("changed", base_now)
         holder = _box(self._mixxx_opts)
         holder.set_margin_start(24)
-        self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
-        holder.set_visible(self._mixxx_auto.get_active())
-        return [_heading("Abgleich"), self._mixxx_auto, holder, _heading("Datenbank"), row,
+        self._mixxx_auto.connect("toggled", lambda c: holder.set_sensitive(c.get_active()))
+        holder.set_sensitive(self._mixxx_auto.get_active())
+        return [_heading("Automatischer Abgleich"), self._start_link("Ein- und ausschalten"), holder,
+                _heading("Datenbank"), row,
                 _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
 
     def _on_browse_mixxx(self, _button):
@@ -549,23 +539,16 @@ class PreferencesWindow(Gtk.Window):
         self._nd_auto = Gtk.DropDown.new_from_strings([label for _k, label in na.AUTO_MODES])
         auto = settings.get(na.AUTO_SETTING, "off")
         self._nd_auto.set_selected(auto_keys.index(auto) if auto in auto_keys else 0)
-        auto_row = Gtk.Box(spacing=8)
-        auto_row.append(Gtk.Label(label="Automatisch abgleichen"))
-        auto_row.append(self._nd_auto)
-        for widget, signal in ((self._nd_ratings, "toggled"), (self._nd_import, "toggled"),
-                               (self._nd_auto, "notify::selected")):
+        for widget, signal in ((self._nd_ratings, "toggled"), (self._nd_import, "toggled")):
             x.watch(widget, signal)
         expert_box = _box(
-            _heading("Abgleich"), self._nd_ratings, self._nd_import, auto_row,
-            _note("Automatisch: mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne "
-                  "Fenster. „Nach Änderungen“ heißt: eine Minute nach der letzten Änderung an "
-                  "Playlists, Favoriten oder Bewertungen. Ist der Server nicht erreichbar, wird "
-                  "das still übergangen. Bei Favoriten und Bewertungen gilt: was nur in Navidrome "
-                  "geändert wurde, kommt hierher; sonst gilt der Wert von hier."),
+            _heading("Abgleich"), self._nd_ratings, self._nd_import,
+            _note("Bei Favoriten und Bewertungen gilt: was nur in Navidrome geändert wurde, kommt "
+                  "hierher; sonst gilt der Wert von hier."),
             _heading("Scan"), self._nd_scan)
         x.only(expert_box, "navidrome",
                lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
-                            or not self._nd_import.get_active() or self._nd_auto.get_selected()))
+                            or not self._nd_import.get_active()))
         return _page(
             x.note("navidrome"),
             _heading("Navidrome-Server"),
@@ -581,7 +564,7 @@ class PreferencesWindow(Gtk.Window):
                   "EnableReportRealPaths eingeschaltet sein. Verglichen wird dann das Pfadende (Ordner "
                   "und Dateiname), wo die Musik auf dem Server liegt, ist egal. Sonst wird über "
                   "Artist, Titel, Dauer und Album zugeordnet."),
-            expert_box)
+            self._start_link("Automatischer Abgleich"), expert_box)
 
     def _navidrome_auth(self):
         password = self._nd_password.get_text()
@@ -648,13 +631,13 @@ class PreferencesWindow(Gtk.Window):
             grid.attach(entry, 1, row, 1, 1)
             grid.attach(browse, 2, row, 1, 1)
             self._purchase_entries[key] = entry
-        self._purchase_auto = Gtk.CheckButton(label="Beim Start neue Käufe automatisch übernehmen",
+        self._purchase_auto = Gtk.CheckButton(label="Neue Käufe aus den Download-Ordnern übernehmen",
                                               active=bool(settings.get(purchases.AUTO_SETTING)))
         return _page(
             _heading("Download-Ordner"),
             _note("Neue Audiodateien in diesen Ordnern werden als gekaufte Datei übernommen. "
                   "ZIP-Archive werden entpackt."),
-            grid, self._purchase_auto,
+            grid, self._start_link("Automatisch übernehmen"),
             _note("Die Übernahme ignoriert bereits übernommene Dateien, auch wenn der Track im "
                   "Nachhinein aus der Mediathek gelöscht wurde."))
 
@@ -675,6 +658,163 @@ class PreferencesWindow(Gtk.Window):
                 entry.set_text(gfile.get_path())
 
         dialog.select_folder(self, None, done)
+
+    def _start_link(self, text):
+        """Verweis auf die Seite „Beim Start“, wo die automatischen Abgleiche gesammelt sind."""
+        link = Gtk.LinkButton(label=f"{text}: „Allgemein → Beim Start“", halign=Gtk.Align.START)
+        link.connect("activate-link", lambda _l: self.show_page("startup") or True)
+        return link
+
+    def _startup_page(self):
+        """Was beim Programmstart von selbst geschieht (die Schalter entstehen auf den Abgleich-Seiten)."""
+        def row(text, widget):
+            box = Gtk.Box(spacing=8)
+            box.append(Gtk.Label(label=text))
+            box.append(widget)
+            return box
+
+        nd_hint = _note("Navidrome ist noch nicht eingerichtet („Abgleich → Navidrome“).")
+        nd_hint.set_visible(not na.configured({na.URL_SETTING: self._nd_url.get_text(),
+                                               na.USER_SETTING: self._nd_user.get_text(),
+                                               na.AUTH_SETTING: self._nd_auth}))
+        return _page(
+            _heading("Beim Programmstart"),
+            _note("Das geschieht kurz nach dem Öffnen des Fensters, ohne Abgleichsfenster."),
+            self._mixxx_auto,
+            _note("Mit den Einstellungen unter „Abgleich → Mixxx“. Mixxx muss geschlossen sein."),
+            row("Neuere rekordbox.xml:", self._rb_auto),
+            _note("Gemeint ist eine rekordbox.xml, die neuer ist als beim letzten Abgleich."),
+            row("Mit Navidrome abgleichen:", self._nd_auto),
+            _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster. „Nach "
+                  "Änderungen“ heißt: eine Minute nach der letzten Änderung an Playlists, Favoriten "
+                  "oder Bewertungen. Ist der Server nicht erreichbar, wird das still übergangen."),
+            nd_hint,
+            self._purchase_auto,
+            _note("Aus den Ordnern unter „Abgleich → Download-Ordner“."))
+
+    def _backups_page(self, settings):
+        """Sicherungen der Datenbank: Anzahl, Ordner, jetzt sichern."""
+        self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
+        self._backup_keep.set_value(float(settings.get("backup_keep", DEFAULT_BACKUP_KEEP)))
+        keep_row = Gtk.Box(spacing=8)
+        keep_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
+        keep_row.append(self._backup_keep)
+        keep_note = _note("(die ältesten werden gelöscht)")
+        keep_note.set_wrap(False)
+        keep_row.append(keep_note)
+        open_backups = Gtk.Button(label="Sicherungsordner öffnen", sensitive=bool(self._backup_folder))
+        open_backups.connect("clicked", self._on_open_backups)
+        now = Gtk.Button(label="Jetzt sichern", sensitive=self._backup_now is not None)
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(now)
+        buttons.append(open_backups)
+        self._backup_status = _note(self._backup_summary())
+        self._backup_status.set_selectable(True)
+        now.connect("clicked", self._on_backup_now)
+        return _page(
+            _heading("Sicherungen"),
+            _note("Vor jedem Abgleich und jeder Übernahme aus dem Netzwerk wird die Datenbank in den "
+                  "Ordner backups/ kopiert. Zum Zurückholen Back2Back schließen und eine Sicherung als "
+                  "library.json in den Ordner darüber kopieren."),
+            keep_row, buttons, self._backup_status)
+
+    def _backup_files(self):
+        folder = self._backup_folder
+        if not folder or not os.path.isdir(folder):
+            return []
+        return sorted(f for f in os.listdir(folder) if f.startswith("library-") and f.endswith(".json"))
+
+    def _backup_summary(self):
+        files = self._backup_files()
+        if not files:
+            return "Noch keine Sicherung vorhanden."
+        newest = os.path.join(self._backup_folder, files[-1])
+        when = datetime.datetime.fromtimestamp(os.path.getmtime(newest)).strftime("%d.%m.%Y %H:%M")
+        return f"{len(files)} Sicherung(en), die neueste vom {when}."
+
+    def _on_backup_now(self, _button):
+        try:
+            path = self._backup_now()
+        except OSError as err:
+            self._backup_status.set_label(f"Die Sicherung ist fehlgeschlagen: {err}")
+            return
+        self._backup_status.set_label(f"Gesichert: {path}\n{self._backup_summary()}")
+
+    def _audio_page(self, settings):
+        """Ausgabegerät für die Wiedergabe (nur auf diesem Gerät gespeichert)."""
+        self._audio_saved = settings.get(player.DEVICE_SETTING, "") or ""
+        self._audio_device = Gtk.DropDown(hexpand=False)
+        self._fill_audio_devices(self._audio_saved)
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Geräteliste neu einlesen")
+        refresh.connect("clicked", lambda _b: self._fill_audio_devices(self._audio_choice()))
+        test = Gtk.Button(label="Testton", tooltip_text="Eine Sekunde 440 Hz auf dem gewählten Gerät")
+        test.connect("clicked", self._on_audio_test)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label="Ausgabegerät"))
+        row.append(self._audio_device)
+        row.append(refresh)
+        row.append(test)
+        for widget in (self._audio_device, refresh, test):
+            widget.set_sensitive(player.HAVE_GST)
+        self._audio_status = _note("" if player.HAVE_GST else player.GST_HINT)
+        return _page(
+            _heading("Wiedergabe"), row,
+            _note("Gilt für den Player und das Deck. Fehlt das Gerät beim Abspielen (z. B. ein "
+                  "USB-Interface ist nicht angesteckt), spielt der Systemstandard. Die Wahl wird nur "
+                  "auf diesem Gerät gespeichert."),
+            self._audio_status)
+
+    def _fill_audio_devices(self, selected):
+        self._audio_names = ["", *(name for name, _d in player.output_devices())]
+        labels = ["Systemstandard", *self._audio_names[1:]]
+        if selected and selected not in self._audio_names:      # gemerkt, aber nicht angeschlossen
+            self._audio_names.append(selected)
+            labels.append(f"{selected} (nicht gefunden)")
+        self._audio_device.set_model(Gtk.StringList.new(labels))
+        self._audio_device.set_selected(self._audio_names.index(selected) if selected in self._audio_names else 0)
+
+    def _audio_choice(self):
+        index = self._audio_device.get_selected()
+        return self._audio_names[index] if 0 <= index < len(self._audio_names) else ""
+
+    def _on_audio_test(self, _button):
+        """Kurzer Sinuston über das gewählte Gerät (ohne den Player anzufassen)."""
+        Gst = player.Gst
+        name = self._audio_choice()
+        sink = player.make_sink(name) or Gst.ElementFactory.make("autoaudiosink", None)
+        source = Gst.ElementFactory.make("audiotestsrc", None)
+        convert = Gst.ElementFactory.make("audioconvert", None)
+        resample = Gst.ElementFactory.make("audioresample", None)
+        if None in (sink, source, convert, resample):
+            self._audio_status.set_label("Testton nicht möglich: GStreamer-Elemente fehlen.\n" + player.GST_HINT)
+            return
+        source.set_property("freq", 440.0)
+        source.set_property("volume", 0.2)
+        source.set_property("num-buffers", 43)          # 43 × 1024 Samples ≈ 1 s bei 44,1 kHz
+        pipeline = Gst.Pipeline.new("testton")
+        for element in (source, convert, resample, sink):
+            pipeline.add(element)
+        source.link(convert)
+        convert.link(resample)
+        resample.link(sink)
+        bus = pipeline.get_bus()
+        bus.add_signal_watch()
+
+        def finished(_bus, message):
+            if message.type == Gst.MessageType.ERROR:
+                err, _debug = message.parse_error()
+                self._audio_status.set_label(f"Testton fehlgeschlagen: {err.message}")
+            else:
+                self._audio_status.set_label("")
+            bus.remove_signal_watch()
+            pipeline.set_state(Gst.State.NULL)
+            self._audio_test = None
+
+        bus.connect("message::eos", finished)
+        bus.connect("message::error", finished)
+        self._audio_test = pipeline                    # Verweis halten, bis der Ton fertig ist
+        self._audio_status.set_label(f"Testton auf „{name or 'Systemstandard'}“ …")
+        pipeline.set_state(Gst.State.PLAYING)
 
     def _deck_page(self, settings):
         self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
@@ -790,6 +930,7 @@ class PreferencesWindow(Gtk.Window):
             **({HIDDEN_SETTING: [k for k, c in self._source_checks.items() if not c.get_active()]}
                if self._source_checks else {}),
             "backup_keep": int(self._backup_keep.get_value()),
+            player.DEVICE_SETTING: self._audio_choice(),
             "sync_itunes_modes": {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
             "sync_itunes_added": self._it_added.get_active(),
             "sync_itunes_playlists": self._it_playlists.get_active(),

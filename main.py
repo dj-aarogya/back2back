@@ -42,7 +42,7 @@ import theme
 from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
-from player import PlayerBar
+from player import DEVICE_SETTING, PlayerBar
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
@@ -123,6 +123,7 @@ def on_activate(app):
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
+    player.set_output_device(settings.get(DEVICE_SETTING, ""))  # greift beim ersten Abspielen
 
     deck = Deck(player)                                         # Cues, Loops und Raster des geladenen Tracks
     apply_deck_settings(deck, settings)
@@ -1478,6 +1479,7 @@ def on_activate(app):
                 apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
                 deck.notify()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
+            player.set_output_device(settings.get(DEVICE_SETTING, ""))
             schedule_save()
             if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
                 GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
@@ -1490,7 +1492,7 @@ def on_activate(app):
                 after()
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree, sl.hideable_sources()).present()
+                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
