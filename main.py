@@ -86,6 +86,8 @@ def as_float(value, default):
 def on_activate(app):
     install_css()
     settings = storage.load_settings(DATA_FILE)     # Fenster, Spalten, Lautstärke, Importordner …
+    for key in na.OLD_SETTINGS:                     # nicht mehr genutzte Einstellungen
+        settings.pop(key, None)
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
@@ -1344,9 +1346,7 @@ def on_activate(app):
         tracks = [na.plain(t) for t in library.values() if t.path]
         options = {"scan": bool(settings.get(na.SCAN_SETTING, False)),
                    "ratings": bool(settings.get(na.RATINGS_SETTING, True)),
-                   "import": bool(settings.get(na.IMPORT_SETTING, True)),
-                   "mapper": na.path_mapper(settings.get(na.FROM_SETTING) or settings.get("library_folder") or "",
-                                            settings.get(na.TO_SETTING) or "")}
+                   "import": bool(settings.get(na.IMPORT_SETTING, True))}
         base = load_navidrome_state(key)
 
         def work():

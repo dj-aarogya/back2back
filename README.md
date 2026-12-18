@@ -112,10 +112,8 @@ Genauer geht es über den Dateipfad:
 2. In Navidrome unter „Players“ bei diesem Spieler „Report Real Path“
    einschalten (der Benutzer muss Admin sein oder der Server
    `EnableReportRealPaths` erlauben).
-3. Meist genügt das: Back2Back vergleicht das Ende der Pfade (Ordner und
-   Dateiname). Nur wenn diese auf dem Server anders heißen, in den
-   Experteneinstellungen „Pfad hier“ (Vorgabe: Basis-Pfad) und „auf dem Server“
-   angeben, z. B. `/Volumes/Musik` und `/music`.
+3. Das genügt: Back2Back vergleicht das Ende der Pfade (Ordner und Dateiname),
+   wo die Musik auf dem Server liegt, muss man nicht angeben.
 
 In den Experteneinstellungen des Reiters lassen sich außerdem der automatische
 Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die

@@ -497,17 +497,6 @@ class PreferencesWindow(Gtk.Window):
         self._nd_status = _note("")
         self._nd_status.set_selectable(True)
 
-        base = settings.get("library_folder", "") or ""
-        self._nd_from = Gtk.Entry(hexpand=True, text=settings.get(na.FROM_SETTING, "") or "",
-                                  placeholder_text=base or "z. B. /Volumes/Musik")
-        self._nd_to = Gtk.Entry(hexpand=True, text=settings.get(na.TO_SETTING, "") or "",
-                                placeholder_text="z. B. /music (leer = Pfadende vergleichen)")
-        paths = Gtk.Grid(row_spacing=8, column_spacing=12)
-        for row, (text, entry) in enumerate((("Pfad hier", self._nd_from),
-                                             ("auf dem Server", self._nd_to))):
-            paths.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
-            paths.attach(entry, 1, row, 1, 1)
-            x.watch(entry, "changed")
         self._nd_scan = Gtk.CheckButton(
             label="Vor dem Abgleich neue Dateien scannen lassen (wartet, bis Navidrome fertig ist)",
             active=bool(settings.get(na.SCAN_SETTING, False)))
@@ -535,14 +524,9 @@ class PreferencesWindow(Gtk.Window):
                   "Playlists, Favoriten oder Bewertungen. Ist der Server nicht erreichbar, wird "
                   "das still übergangen. Bei Favoriten und Bewertungen gilt: was nur in Navidrome "
                   "geändert wurde, kommt hierher; sonst gilt der Wert von hier."),
-            _heading("Pfade"),
-            _note("Nur nötig, wenn Ordner und Dateinamen auf dem Server anders heißen: Pfade, die "
-                  "hier mit dem ersten Anfang beginnen (leer = Basis-Pfad), liegen auf dem Server "
-                  "unter dem zweiten. Ohne Angabe zählt das gleiche Pfadende."),
-            paths, _heading("Scan"), self._nd_scan)
+            _heading("Scan"), self._nd_scan)
         x.only(expert_box, "navidrome",
-               lambda: bool(self._nd_from.get_text().strip() or self._nd_to.get_text().strip()
-                            or self._nd_scan.get_active() or not self._nd_ratings.get_active()
+               lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
                             or not self._nd_import.get_active() or self._nd_auto.get_selected()))
         return _page(
             x.note("navidrome"),
@@ -556,8 +540,9 @@ class PreferencesWindow(Gtk.Window):
             _note("Am sichersten über den Pfad: in Navidrome unter „Players“ bei „back2back "
                   "[Back2Back]“ „Report Real Path“ einschalten (erscheint nach dem ersten Abgleich "
                   "oder „Verbindung prüfen“). Ohne Admin-Rechte muss dafür auf dem Server "
-                  "EnableReportRealPaths eingeschaltet sein. Sonst wird über Artist, Titel, Dauer und "
-                  "Album zugeordnet."),
+                  "EnableReportRealPaths eingeschaltet sein. Verglichen wird dann das Pfadende (Ordner "
+                  "und Dateiname), wo die Musik auf dem Server liegt, ist egal. Sonst wird über "
+                  "Artist, Titel, Dauer und Album zugeordnet."),
             expert_box)
 
     def _navidrome_auth(self):
@@ -567,8 +552,6 @@ class PreferencesWindow(Gtk.Window):
     def _navidrome_values(self):
         values = {na.URL_SETTING: na.normalize_url(self._nd_url.get_text()),
                   na.USER_SETTING: self._nd_user.get_text().strip(),
-                  na.FROM_SETTING: os.path.expanduser(self._nd_from.get_text().strip()),
-                  na.TO_SETTING: self._nd_to.get_text().strip(),
                   na.SCAN_SETTING: self._nd_scan.get_active(),
                   na.RATINGS_SETTING: self._nd_ratings.get_active(),
                   na.IMPORT_SETTING: self._nd_import.get_active(),

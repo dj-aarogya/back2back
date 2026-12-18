@@ -9,8 +9,8 @@ md5(Passwort + Salt); das bleibt auf diesem Gerät (nicht im Netzwerk-Abgleich).
 
 Zuordnung (match_tracks):
 1. Pfad, wenn Navidrome echte Pfade meldet (in Navidrome unter „Players“ bei „back2back
-   [Back2Back]“ „Report Real Path“ einschalten). Auf Wunsch wird der Anfang des lokalen Pfads
-   ersetzt (path_mapper), sonst zählt das gleiche Pfadende.
+   [Back2Back]“ „Report Real Path“ einschalten): gleicher Pfad oder das längste gleiche
+   Pfadende (mindestens Ordner und Datei); wo die Musik auf dem Server liegt, ist egal.
 2. Sonst Artist + Titel (ohne Groß-/Kleinschreibung und Akzente), bei mehreren Treffern
    zusätzlich Dauer (±2 s) und Album. Bleiben mehrere: „Unklar zugeordnet“.
 
@@ -40,8 +40,7 @@ AUTH_SETTING = "navidrome_auth"          # {"salt": …, "token": …} (nur dies
 OWNED_SETTING = "navidrome_owned"        # {"url|user": {Playlist-Name: ID}}
 SCAN_SETTING = "navidrome_scan"          # vor dem Abgleich scannen lassen
 MARKS_SETTING = "navidrome_marks"        # Auswahl im Abgleichsfenster
-FROM_SETTING = "navidrome_path_from"     # Pfadanfang hier (leer = Basis-Pfad) ...
-TO_SETTING = "navidrome_path_to"         # ... und auf dem Server (leer = nicht ersetzen)
+OLD_SETTINGS = ("navidrome_path_from", "navidrome_path_to")     # früher: Pfad-Zuordnung
 RATINGS_SETTING = "navidrome_ratings"    # Favoriten und Bewertungen abgleichen (Vorgabe: ja)
 IMPORT_SETTING = "navidrome_import"      # eigene Playlists aus Navidrome übernehmen (Vorgabe: ja)
 AUTO_SETTING = "navidrome_auto"          # siehe AUTO_MODES
@@ -54,15 +53,6 @@ def configured(settings):
     """Server und Benutzer eingetragen und ein Token gespeichert?"""
     return bool(settings.get(URL_SETTING) and settings.get(USER_SETTING)
                 and (settings.get(AUTH_SETTING) or {}).get("token"))
-
-
-def path_mapper(path_from, path_to):
-    """Lokaler Pfad -> Pfad auf dem Server (Anfang path_from durch path_to ersetzt) oder None,
-    wenn nichts zu ersetzen ist (dann zählt der gleiche Pfad bzw. das Pfadende)."""
-    if not (path_from and path_to):
-        return None
-    import m3uexport
-    return m3uexport.make_path_mapper("", "replace", path_from, path_to)
 
 
 class NavidromeError(Exception):
@@ -225,11 +215,9 @@ def _same_recording(songs):
     return len(keys) == 1 and max(durations) - min(durations) <= DURATION_SLACK
 
 
-def match_tracks(tracks, songs, mapper=None, info=None):
+def match_tracks(tracks, songs, info=None):
     """Ordnet Tracks (mit Audiodatei) den Navidrome-Tracks zu.
-    mapper(lokaler Pfad) -> Pfad auf dem Server oder None (siehe path_mapper);
-    nur genutzt, wenn der Server echte Pfade meldet. Meldet er sie, zählt außerdem das Ende des
-    Pfads: der Kandidat, dessen Pfad mit den meisten Bestandteilen gleich endet (mindestens
+    Meldet der Server echte Pfade, zählt der gleiche Pfad, sonst das Ende des Pfads: der Kandidat, dessen Pfad mit den meisten Bestandteilen gleich endet (mindestens
     Ordner und Datei), gewinnt - so geht es auch ohne Angabe, wo die Musik auf dem Server liegt.
     Bleiben mehrere Kandidaten, die dieselbe Aufnahme sind (Kopien), wird der mit dem
     passendsten Pfad genommen (für Playlists ist es egal, welche Kopie spielt).
@@ -260,8 +248,7 @@ def match_tracks(tracks, songs, mapper=None, info=None):
         if not track.path:
             continue
         if real:
-            target = mapper(track.path) if mapper is not None else track.path
-            song = by_path.get(unicodedata.normalize("NFC", target)) if target else None
+            song = by_path.get(unicodedata.normalize("NFC", track.path))
             if song is not None:
                 matched[track.id] = song["id"]
                 continue
@@ -396,7 +383,7 @@ def run(client, entries, tracks, owned, base, options, progress=None):
     """Der Abgleich im Hintergrund (ohne Oberfläche).
     entries [(Name, [Tracks])]: Playlists nach Navidrome; tracks: alle Tracks mit Datei (mit
     id, path, artist, title, album, duration, favorite, rating); owned {Name: ID}; base: Stand
-    der Favoriten/Bewertungen. options: scan, ratings, import (bool), mapper.
+    der Favoriten/Bewertungen. options: scan, ratings, import (bool).
     progress(Text, Anteil oder None). Gibt ein dict für summary() und die Übernahme zurück."""
     say = progress or (lambda _text, _fraction=None: None)
     say("Verbinde …")
@@ -412,7 +399,7 @@ def run(client, entries, tracks, owned, base, options, progress=None):
             time.sleep(1)
     songs = client.songs(lambda n: say(f"Lese Tracks aus Navidrome … {n}"))
     info = {}
-    matched, missing, ambiguous, real = match_tracks(tracks, songs, options.get("mapper"), info)
+    matched, missing, ambiguous, real = match_tracks(tracks, songs, info)
     done = []
 
     def log(name):
