@@ -11,6 +11,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import artistnames
 import busy
+import disposedialog
 import autolists
 import importer
 import shortcuts
@@ -1453,6 +1454,14 @@ def on_activate(app):
             dialog.choose(win, None, done)
 
     browser.connect("artists-requested", on_artists_requested)
+
+    def on_dispose_requested(_w, tracks):
+        """„Exemplare abgeben …“: Vorgabe ist das Format der Source, in der man gerade ist."""
+        ctx = browser.context
+        fmt = ctx.key if ctx is not None and ctx.key in DATE_SOURCES else None
+        disposedialog.DisposeDialog(win, tracks, lambda _changed: library_changed(), fmt=fmt).present()
+
+    browser.connect("dispose-requested", on_dispose_requested)
 
     def on_analyze_requested(_w, tracks):
         track = tracks[0]

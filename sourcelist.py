@@ -42,7 +42,7 @@ ALWAYS_SHOWN = (LIBRARY,)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 
 # Gruppen unter "Abgegeben": (Status des Exemplars, Titel)
-GONE_GROUPS = (("sold", "Verkauft"), ("other", "Andere"))
+GONE_GROUPS = (("sold", "Verkauft"), ("gifted", "Verschenkt"), ("lost", "Verloren"), ("other", "Andere"))
 
 class Item(GObject.Object):
     """Ein Eintrag der Source-List.
