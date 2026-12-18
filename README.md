@@ -70,6 +70,8 @@ f체r Pioneer-DJ-Player. Die Mediathek enth채lt Audiodateien und physische Tontr�
   Wellenformen, Cues und Beatgrid schreiben.
 - **Playlists (M3U)**: ausgew채hlte Listen als M3U-Dateien in einen Ordner, z. B. f체r
   Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
+- **Labels drucken** auf einem normalen Drucker: zum Ausschneiden, mit w채hlbaren Spalten,
+  Vorlagen und Album-Etiketten je Exemplar.
 
 ## Installation
 

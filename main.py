@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import threading
 
 import gi
@@ -35,6 +36,8 @@ import navidromeapi as na
 import navidromedialog
 import externalsync
 import keys
+import labelprint
+import smoketest
 import theme
 from deck import Deck
 from deckcontrols import DeckControls
@@ -1830,6 +1833,17 @@ def on_activate(app):
 
     browser.connect("analyze-requested", on_analyze_requested)
 
+    def on_labels_requested(_w, tracks):
+        labelprint.LabelPrintWindow(win, tracks, settings, schedule_save).present()
+
+    browser.connect("labels-requested", on_labels_requested)
+
+    def open_labels(*_):
+        tracks = browser._selected_tracks() or [browser.selection.get_item(i)
+                                                for i in range(browser.selection.get_n_items())]
+        if tracks:
+            on_labels_requested(browser, tracks)
+
     # Bei offenem Deck sind die Filtertabellen eingeklappt (mehr Platz); beim Schließen kommen sie
     # wieder, wenn sie vorher offen waren. Gespeichert wird der Zustand ohne Deck.
     filters_before = {"value": None}
@@ -1943,7 +1957,8 @@ def on_activate(app):
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
                 [("USB-Stick (Pioneer) …", open_export),
-                 ("Playlists (M3U) …", open_playlist_export)])
+                 ("Playlists (M3U) …", open_playlist_export),
+                 ("Labels drucken …", open_labels)])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
@@ -2030,4 +2045,8 @@ def on_activate(app):
 
 app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
 app.connect("activate", on_activate)
+if smoketest.requested(sys.argv):                               # Selbsttest des gebauten Programms
+    smoke = smoketest.SmokeTest(sys.argv)
+    smoke.install(app)
+    sys.exit(smoke.finish(app.run([sys.argv[0]])))
 app.run()
