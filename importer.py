@@ -13,7 +13,7 @@ Aus jeder Datei entsteht ein Track mit Exemplaren. Zuordnung der Tags:
     Grouping      -> Label der Exemplare
     Comment       -> Kommentar; die erste Zeile auch als Katalognummer der Exemplare
                      (abschaltbar, siehe COMMENT_AS_CATALOG)
-    Date          -> Erscheinungsdatum der Exemplare
+    Date          -> Erscheinungsdatum der Exemplare und Jahr des Tracks
     Rating        -> Sternebewertung (0 bis 5), siehe rating_from_tag:
                      MP3: POPM-Frame (0–255, Skala wie Windows Media Player/MusicBee),
                      FLAC/Ogg/Opus: RATING (1–5 oder 0–100) bzw. FMPS_RATING (0.0–1.0)
@@ -64,7 +64,7 @@ ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers 
                           defaults=(False,))
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
-COPY_KEYS = ("label", "catalog_number")
+COPY_KEYS = ("label", "catalog_number", "date_released")
 COMMENT_AS_CATALOG = True      # erste Kommentarzeile als Katalognummer (Einstellung "comment_catalog")
 
 COMPILATIONS_FOLDER = "Compilations"
@@ -263,6 +263,7 @@ def read_tags(path):
     released = normalize_date(first("date")[:10])  # "1969", "1969-09" oder "1969-09-26"
     if released:
         props["year"] = released[:4]              # Erscheinungsjahr des Tracks (Original)
+        props["date_released"] = released         # und Erscheinungsdatum der Exemplare
 
     formats = []
     composer_format = format_from_tag(first("composer"))
