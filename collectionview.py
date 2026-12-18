@@ -1,8 +1,9 @@
 """Ansicht der Sammelliste (statt der Trackliste, wenn die Source „Sammelliste“ gewählt ist)
 und die Dialoge „Abgeben …“ und „Bearbeiten …“. Die Logik steht in collection.py.
 
-Eine Zeile je Track und Format: Artist – Titel, Format, Anzahl (höchstens so viele, wie im
-Besitz sind), Verkaufswert je Exemplar (optional), Entfernen.
+Eine Zeile je Album-Exemplar (siehe collection.py): Interpret – Album, Format, Label/Kat.-Nr.,
+Anzahl (höchstens so viele gleiche, wie im Besitz sind), Verkaufswert je Exemplar (optional),
+Entfernen.
 """
 import datetime
 import math
@@ -39,12 +40,13 @@ class CollectionView(Gtk.Box):
     def __init__(self, on_change, on_dispose, on_edit):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10,
                          margin_bottom=10, margin_start=12, margin_end=12)
-        self._on_change, self._items, self._by_uid = on_change, [], {}
+        self._on_change, self._items = on_change, []
         title = Gtk.Label(label="Sammelliste", xalign=0)
         title.add_css_class("title-4")
         hint = Gtk.Label(xalign=0, wrap=True, label=(
-            "Exemplare hinzufügen: in der Trackliste Rechtsklick → „Zur Sammelliste“. Abgegeben "
-            "bzw. bearbeitet werden die ersten Exemplare im Besitz im jeweiligen Format."))
+            "Rechtsklick auf Tracks → „Zur Sammelliste“ setzt je Album ein Exemplar auf die Liste. "
+            "Abgeben und Bearbeiten ändern das Exemplar an allen Tracks des Albums; ein "
+            "Verkaufswert steht dann an jedem Track und zählt einmal."))
         hint.add_css_class("dim-label")
         self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
         scroller = Gtk.ScrolledWindow(child=self._list, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -64,24 +66,38 @@ class CollectionView(Gtk.Box):
             self.append(widget)
 
     # ---------- Anzeige ----------
-    def show_items(self, items, by_uid):
-        self._items, self._by_uid = [dict(e) for e in items], by_uid
+    def show_items(self, items, library_tracks):
+        self._items = [dict(e) for e in items]
         self._list.remove_all()
+        groups = collection.album_groups(library_tracks)
         for entry in self._items:
-            track = by_uid.get(entry["uid"])
-            if track is not None:
-                self._list.append(self._row(entry, track))
+            group = groups.get((entry["artist"], entry["album"]))
+            if group:
+                self._list.append(self._row(entry, group))
         self._update_summary()
 
-    def _row(self, entry, track):
+    def _row(self, entry, group):
         row = Gtk.Box(spacing=10, margin_top=4, margin_bottom=4, margin_start=8, margin_end=8)
-        name = f"{track.artist} – {track.title}" if track.artist else track.title
-        label = Gtk.Label(label=name, xalign=0, hexpand=True, ellipsize=3, tooltip_text=name)
+        artist, album = collection.album_title(group)
+        name = f"{artist} – {album}" if artist else album
+        tracks = [t for t in group if collection._matching(t, entry)]
+        sample = collection._matching(tracks[0], entry)[0] if tracks else None
+        details = [x for x in (sample.label, sample.catalog_number, sample.date_released[:4])
+                   if x] if sample else []
+        details.append(f"{len(tracks)} Track{'' if len(tracks) == 1 else 's'}")
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        label = Gtk.Label(label=name, xalign=0, ellipsize=3, tooltip_text=name)
+        detail = Gtk.Label(label=" · ".join(details), xalign=0, ellipsize=3,
+                           tooltip_text="\n".join(f"{t.artist} – {t.title}" for t in tracks))
+        detail.add_css_class("dim-label")
+        texts.append(label)
+        texts.append(detail)
+        label = texts
         fmt = Gtk.Label(label=FORMAT_LABELS.get(entry["format"], entry["format"]), width_chars=8, xalign=0)
-        available = len(collection.owned(track, entry["format"]))
+        available = collection.available(group, entry)
         count = Gtk.SpinButton.new_with_range(1, max(available, 1), 1)
         count.set_value(entry["count"])
-        count.set_tooltip_text(f"Anzahl (im Besitz: {available})")
+        count.set_tooltip_text(f"Anzahl gleicher Exemplare (im Besitz: {available})")
         value = Gtk.Entry(width_chars=9, placeholder_text="Wert je Ex.",
                           text="" if entry["value"] is None else _money(entry["value"]),
                           tooltip_text="Verkaufswert je Exemplar (€), optional")
@@ -163,15 +179,17 @@ class DisposeDialog(Gtk.Window):
         return self._status_choices[self._status.get_selected()][0]
 
     def _update(self):
-        copies = sum(len(c) for _e, _t, c in self._resolved)
-        without = sum(len(c) for e, _t, c in self._resolved if e["value"] is None)
+        copies = sum(len(u) for _e, _g, u in self._resolved)
+        without = sum(len(u) for e, _g, u in self._resolved if e["value"] is None)
         sold = self._status_key() == "sold"
         for widget in self._rest_widgets:
             widget.set_visible(sold and without > 0)
         self._rest_widgets[0].set_label("Restbetrag (€)" if copies - without else "Gesamtbetrag (€)")
-        text = f"{copies} Exemplar{'' if copies == 1 else 'e'} in {len(self._resolved)} Zeile(n)."
+        tracks = sum(len(unit) for _e, _g, found in self._resolved for unit in found)
+        text = (f"{copies} Album-Exemplar{'' if copies == 1 else 'e'} "
+                f"({tracks} Exemplar-Einträge an den Tracks).")
         if sold:
-            fixed = sum(e["value"] * len(c) for e, _t, c in self._resolved if e["value"] is not None)
+            fixed = sum(e["value"] * len(u) for e, _g, u in self._resolved if e["value"] is not None)
             if copies - without:
                 text += f" {copies - without} mit eigenem Wert (zusammen {_money(fixed)} €)."
             rest, ok = parse_money(self._rest.get_text())
@@ -208,14 +226,17 @@ class DisposeDialog(Gtk.Window):
 class CopiesEditor(Gtk.Window):
     """Bearbeiten: ein Formular für alle Exemplare der Sammelliste; on_done(Änderungen)."""
 
-    def __init__(self, parent, copies, on_done):
-        super().__init__(title=f"{len(copies)} Exemplare bearbeiten", transient_for=parent, modal=True)
+    def __init__(self, parent, copies, on_done, albums=0):
+        super().__init__(title=f"{albums} Album-Exemplar{'' if albums == 1 else 'e'} bearbeiten",
+                         transient_for=parent, modal=True)
         self.set_default_size(640, -1)
         self._on_done = on_done
         self._form = FieldForm(COPY_FIELDS, copies, self)
         hint = Gtk.Label(xalign=0, wrap=True, label=(
-            "Geändert werden nur die Felder, die du anfasst. Wird ein Exemplar abgegeben und hat "
-            "kein Abgangsdatum, gilt heute; es fällt dann aus der Sammelliste."))
+            f"Gilt für alle {len(copies)} Exemplar-Einträge an den Tracks. Geändert werden nur die "
+            "Felder, die du anfasst. Ändern sich Label, Katalognummer oder Erscheinungsdatum, "
+            "bleibt die Zeile trotzdem auf der Liste; wird ein Exemplar abgegeben, fällt es heraus "
+            "(ohne Abgangsdatum gilt heute)."))
         hint.add_css_class("dim-label")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.append(hint)

@@ -1055,6 +1055,8 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Tags", tag_menu)
         collect = Gio.Menu()
         for key, label in FORMATS:
+            if key == "file":            # Files lassen sich nicht abgeben
+                continue
             item = Gio.MenuItem.new(label, None)
             item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(key))
             collect.append_item(item)

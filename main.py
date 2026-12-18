@@ -1469,12 +1469,12 @@ def on_activate(app):
     browser.connect("artists-requested", on_artists_requested)
 
     # ---- Sammelliste (collection.py, collectionview.py) ----
-    def by_uid():
-        return {t.uid: t for t in library.values()}
+    def all_tracks():
+        return list(library.values())
 
-    def set_collection(items, tracks=None):
+    def set_collection(items):
         """Liste bereinigen, speichern, Seitenleiste und Ansicht aktualisieren."""
-        tracks = tracks if tracks is not None else by_uid()
+        tracks = all_tracks()
         items = collection.prune(items, tracks)
         changed = items != collection.entries(settings)
         settings[collection.SETTING] = items
@@ -1488,33 +1488,33 @@ def on_activate(app):
         set_collection(collection.entries(settings))
 
     def on_collection_changed(items):
-        tracks = by_uid()
+        tracks = all_tracks()
         items = collection.prune(items, tracks)
         settings[collection.SETTING] = items
         sl.set_collection_count(collection.copy_count(items))
-        if [e["uid"] for e in items] != [e["uid"] for e in collection_view._items] or \
-                len(items) != len(collection_view._items):
+        if [collection.entry_key(e) for e in items] != \
+                [collection.entry_key(e) for e in collection_view._items]:
             collection_view.show_items(items, tracks)        # Zeile entfernt oder geleert
         schedule_save()
 
     def on_collect_requested(_w, tracks, fmt):
         items = collection.entries(settings)
-        changed = [t for t in tracks if collection.add(items, t, fmt)]
-        if changed:
+        if collection.add_tracks(items, tracks, fmt, all_tracks()):
             set_collection(items)
         else:
             show_info("Nichts hinzugefügt",
-                      f"Die markierten Tracks haben kein weiteres Exemplar im Besitz im Format "
-                      f"{models.FORMAT_LABELS.get(fmt, fmt)}.")
+                      f"Die Alben der markierten Tracks haben kein weiteres Exemplar im Besitz im "
+                      f"Format {models.FORMAT_LABELS.get(fmt, fmt)}.")
 
     browser.connect("collect-requested", on_collect_requested)
 
     def collection_resolved():
-        return collection.resolve(collection.entries(settings), by_uid())
+        return collection.resolve(collection.entries(settings), all_tracks())
 
     def touched(resolved):
-        for _entry, track, _copies in resolved:
-            track.update_summary()
+        for _entry, group, _units in resolved:
+            for track in group:
+                track.update_summary()
 
     def on_collection_dispose():
         resolved = collection_resolved()
@@ -1532,7 +1532,7 @@ def on_activate(app):
 
     def on_collection_edit():
         resolved = collection_resolved()
-        copies = [c for _e, _t, cs in resolved for c in cs]
+        copies = [c for _e, _g, found in resolved for unit in found for c in unit]
         if not copies:
             return
 
@@ -1540,9 +1540,17 @@ def on_activate(app):
             for copy in copies:
                 copy.apply(changes)
             touched(resolved)
+            # Zeilen folgen geänderten Angaben (Format, Label, Kat.-Nr., Erscheinungsdatum)
+            items = []
+            for entry, _group, found in resolved:
+                fmt, label, catalog, released = collection.copy_signature(found[0][0])
+                items.append(dict(entry, format=fmt, label=label, catalog_number=catalog,
+                                  released=released))
+            settings[collection.SETTING] = collection.entries({collection.SETTING: items})
             library_changed()                       # abgegebene Exemplare fallen aus der Liste
 
-        collectionview.CopiesEditor(win, copies, done).present()
+        collectionview.CopiesEditor(win, copies, done,
+                                    albums=sum(len(f) for _e, _g, f in resolved)).present()
 
     collection_view = collectionview.CollectionView(on_collection_changed, on_collection_dispose,
                                                     on_collection_edit)
