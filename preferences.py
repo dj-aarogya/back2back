@@ -25,12 +25,11 @@ from trackeditor import _wrap_dialog
 from sourcelist import HIDDEN_SETTING
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
-        "deck", "colors", "shortcuts")
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
-SIDEBAR = (("", (("general", "Allgemein"), ("purchases", "Käufe"))),
-           ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("itunes", "iTunes"),
-                         ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("network", "Netzwerk-Sync"))),
+SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"))),
+           ("Abgleich", (("purchases", "Download-Ordner"), ("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"),
+                         ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"),
+                         ("network", "Netzwerk"))),
            ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
 DEFAULT_BACKUP_KEEP = 10
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
@@ -69,7 +68,7 @@ def _heading(text):
 
 
 class PreferencesWindow(Gtk.Window):
-    """Einstellungen mit Seitenleiste (siehe SIDEBAR): Allgemein, Käufe, Abgleich, Bedienung.
+    """Einstellungen mit Seitenleiste (siehe SIDEBAR): Allgemein, Abgleich, Bedienung.
 
     Selten gebrauchte Optionen stecken zugeklappt in „Experteneinstellungen“ (siehe expert.py).
 
@@ -91,11 +90,11 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_tree = mixxx_tree
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
 
-        pages = [self._general_page(settings), self._network_page(settings),
+        pages = [*self._general_pages(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._navidrome_page(settings),
                  self._deck_page(settings), self._colors_page(settings)]
-        page_keys = ["general", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
+        page_keys = ["display", "library", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
                 "deck", "colors"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
@@ -122,7 +121,8 @@ class PreferencesWindow(Gtk.Window):
         content.append(side)
         content.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         content.append(self._stack)
-        self.show_page(tab if tab in self._rows else "general")
+        tab = {"general": "display"}.get(tab, tab)
+        self.show_page(tab if tab in self._rows else "display")
         self._expert.update()
         _wrap_dialog(self, content, self._on_ok, start=self._expert.widget())   # auf jeder Seite erreichbar
 
@@ -144,8 +144,9 @@ class PreferencesWindow(Gtk.Window):
         else:
             row.set_header(None)
 
-    # ---------- Reiter ----------
-    def _general_page(self, settings):
+    # ---------- Seiten ----------
+    def _general_pages(self, settings):
+        """Seiten „Anzeige“ (Darstellung, Seitenleiste) und „Mediathek“ (Ordner, Import, Sicherungen)."""
         x = self._expert
         # Mediathek-Ordner: „Dateien automatisch verwalten“ = beim Import kopieren und bei
         # Änderungen neu einsortieren; im Expertenmodus beides einzeln.
@@ -168,7 +169,7 @@ class PreferencesWindow(Gtk.Window):
                          "Track-Nr. ändern",
             active=bool(settings.get("reorganize", True)))
         managed = self._managed.get_active
-        x.only(self._reorganize, "general", lambda: managed() and not self._reorganize.get_active(),
+        x.only(self._reorganize, "library", lambda: managed() and not self._reorganize.get_active(),
                when=managed)
         x.watch(self._reorganize, "toggled")
 
@@ -178,7 +179,7 @@ class PreferencesWindow(Gtk.Window):
         delete_row = Gtk.Box(spacing=8, margin_start=24)
         delete_row.append(Gtk.Label(label="Beim Löschen von Tracks ihre Dateien im Basis-Pfad"))
         delete_row.append(self._delete_files)
-        x.only(delete_row, "general", lambda: managed() and self._delete_files.get_selected() != 0,
+        x.only(delete_row, "library", lambda: managed() and self._delete_files.get_selected() != 0,
                when=managed)
         x.watch(self._delete_files, "notify::selected")
 
@@ -228,7 +229,7 @@ class PreferencesWindow(Gtk.Window):
             active=bool(settings.get("comment_catalog", True)))
         self._comment_catalog.set_tooltip_text(
             "Beim Import von Dateien. Der ganze Kommentar landet immer im Feld „Kommentar“. "
-            "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ im jeweiligen Reiter.")
+            "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ auf der jeweiligen Seite.")
         import_grid.attach(self._comment_catalog, 1, 2, 2, 1)
 
         # Künstler-Ausnahmen (Import)
@@ -242,7 +243,7 @@ class PreferencesWindow(Gtk.Window):
                  _note("Namen mit „&“, „/“ oder „and“, die beim Ableiten der Künstlerliste nicht geteilt "
                        "werden, einer pro Zeile (zusätzlich zu bereits vorgegebenen, z. B. Simon & Garfunkel)."),
                  frame),
-            "general", lambda: bool(self._exceptions_text().strip()))
+            "library", lambda: bool(self._exceptions_text().strip()))
         x.watch(self._exceptions.get_buffer(), "changed")
 
         # Sicherungen
@@ -254,7 +255,7 @@ class PreferencesWindow(Gtk.Window):
         backup_row = Gtk.Box(spacing=8)
         backup_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
         backup_row.append(self._backup_keep)
-        x.only(backup_row, "general", lambda: self._backup_keep.get_value() != DEFAULT_BACKUP_KEEP)
+        x.only(backup_row, "library", lambda: self._backup_keep.get_value() != DEFAULT_BACKUP_KEEP)
         x.watch(self._backup_keep, "value-changed")
 
         # Darstellung
@@ -290,14 +291,15 @@ class PreferencesWindow(Gtk.Window):
             source_box.append(check)
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
 
-        return _page(x.note("general"), _heading("Darstellung"), look_grid, *sidebar,
-                     _heading("Mediathek-Ordner"), library_box,
-                     _heading("Import"), import_grid, import_expert, _heading("Sicherungen"),
-                     _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
-                     open_backups, backup_row)
+        display = _page(_heading("Darstellung"), look_grid, *sidebar)
+        library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
+                        _heading("Import"), import_grid, import_expert, _heading("Sicherungen"),
+                        _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
+                        open_backups, backup_row)
+        return display, library
 
     def _sync_pages(self, settings):
-        """Reiter Mixxx, Rekordbox und iTunes."""
+        """Seiten Mixxx, Rekordbox und iTunes."""
         modes = settings.get("sync_itunes_modes")
         modes = modes if isinstance(modes, dict) else {}
         self._mode_boxes = {}
@@ -393,7 +395,7 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
         self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
-        # Basis-Pfad im Reiter Allgemein geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
+        # Basis-Pfad unter Mediathek geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
         base_now = lambda *_a: self._mixxx_opts.set_base_folder(
             self._folder.get_text().strip() if self._managed.get_active() else "")
         self._managed.connect("toggled", base_now)
@@ -463,7 +465,7 @@ class PreferencesWindow(Gtk.Window):
 
         self._net_audio_sync = Gtk.CheckButton(label="Audiodateien mit Netzwerk-Ordner abgleichen",
                                                active=bool(settings.get("net_audio_sync", True)))
-        self._net_audio_hint = _note("Nur mit Basis-Pfad (Reiter „Allgemein“ → „Dateien automatisch "
+        self._net_audio_hint = _note("Nur mit Basis-Pfad („Allgemein → Mediathek“: „Dateien automatisch "
                                      "verwalten“): Audiodateien werden immer dort abgelegt.")
         self._update_net_audio()
         self._net_collection = Gtk.CheckButton(
@@ -769,7 +771,7 @@ class PreferencesWindow(Gtk.Window):
         self._folder.remove_css_class("error")
         if managed and not folder:
             self._folder.add_css_class("error")         # Pflichtfeld
-            self.show_page("general")
+            self.show_page("library")
             self._folder.grab_focus()
             return
         text = self._exceptions_text()

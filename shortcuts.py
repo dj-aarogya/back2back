@@ -4,7 +4,7 @@ Die Kürzel gelten nur, solange kein Textfeld den Fokus hat; in Eingabefeldern (
 in der Seitenleiste) tippt man ganz normal. SHORTCUTS enthält die Standardbelegung; was der Nutzer
 geändert hat, steht in den Einstellungen ("shortcuts": Aktion -> Tasten) und gewinnt. Tasten stehen
 in der GTK-Schreibweise, z. B. "<Shift>1", "odiaeresis" (ö). Die ShortcutManager-Klasse hängt die
-Kürzel an das Fenster und lässt sie sich zur Laufzeit ändern; ShortcutPanel ist der Reiter in den Einstellungen dazu.
+Kürzel an das Fenster und lässt sie sich zur Laufzeit ändern; ShortcutPanel ist die Seite in den Einstellungen dazu.
 """
 import gi
 gi.require_version("Gtk", "4.0")
@@ -356,7 +356,7 @@ def show_help_window(parent, manager, on_customize):
 
 
 class ShortcutPanel(Gtk.Box):
-    """Tastenkürzel ändern (Reiter der Einstellungen): je Aktion Ändern (Taste drücken),
+    """Tastenkürzel ändern (Seite der Einstellungen): je Aktion Ändern (Taste drücken),
     Hinzufügen, Entfernen, Zurücksetzen. Änderungen gelten sofort."""
 
     def __init__(self, manager):

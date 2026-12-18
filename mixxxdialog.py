@@ -307,7 +307,7 @@ class MixxxWindow(Gtk.Window):
             lines.append(f"{skipped} Track(s), die nur Mixxx kennt, bleiben außerhalb der Mediathek "
                          f"(auch in „Abgleich → {ms.IMPORT_FOLDER}“ fehlen sie).")
         if opts["import"] == "base" and not opts["base_folder"]:
-            lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Allgemein) – es wird nichts übernommen.")
+            lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Mediathek) – es wird nichts übernommen.")
         if plan.no_file:
             lines.append(f"{plan.no_file} Track(s) aus Back2Back werden nicht in Mixxx angelegt: "
                          "ihre Audiodatei fehlt auf diesem Gerät.")

@@ -628,7 +628,7 @@ def on_activate(app):
         title = "Automatischer Abgleich mit Mixxx übersprungen"
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
         if not path:
-            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich).")
+            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich → Mixxx).")
             return GLib.SOURCE_REMOVE
         if mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
@@ -828,7 +828,7 @@ def on_activate(app):
         if not folders:
             if ask:
                 show_info("Neue Käufe übernehmen",
-                          "Bitte zuerst in den Einstellungen (Reiter „Käufe“) mindestens einen "
+                          "Bitte zuerst in den Einstellungen („Abgleich → Download-Ordner“) mindestens einen "
                           "Download-Ordner wählen.")
                 open_preferences(tab="purchases")
             return GLib.SOURCE_REMOVE
@@ -979,7 +979,7 @@ def on_activate(app):
         client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
         if not client_id:
             show_info("Mit Tidal abgleichen",
-                      "Bitte zuerst in den Einstellungen (Reiter „Tidal“) die Client-ID aus dem "
+                      "Bitte zuerst in den Einstellungen („Abgleich → Tidal“) die Client-ID aus dem "
                       "Tidal-Entwicklerportal eintragen.")
             open_preferences(tab="tidal")
             return
@@ -1176,7 +1176,7 @@ def on_activate(app):
         folder, audio, base_path = net_paths()
         if not folder or not os.path.isdir(folder):
             show_info("Im Netzwerk abgleichen",
-                      "Bitte zuerst in den Einstellungen (Reiter „Netzwerk“) den Austauschordner wählen"
+                      "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
                       + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
             open_preferences(tab="network")
             return
@@ -1416,7 +1416,7 @@ def on_activate(app):
         if not navidrome_sync(navidrome_entries(), done=done) and not navi["busy"]:
             if announce:
                 show_info("Automatischer Abgleich mit Navidrome",
-                          "Bitte zuerst in den Einstellungen (Reiter „Navidrome“) den Server eintragen.")
+                          "Bitte zuerst in den Einstellungen („Abgleich → Navidrome“) den Server eintragen.")
         return GLib.SOURCE_REMOVE
 
     def navidrome_after_save():

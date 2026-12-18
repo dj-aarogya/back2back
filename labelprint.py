@@ -59,7 +59,7 @@ class LabelPrintWindow(Gtk.Window):
         self._mode = settings.get("label_mode") if settings.get("label_mode") in mode_keys else "tracks"
         self._mode_drop.set_selected(mode_keys.index(self._mode))
         self._mode_drop.set_tooltip_text("Tracks: je Zeile ein Track. Alben: je Zeile ein Exemplar "
-                                         "(Vinyl, CD, Kassette im Besitz) der Alben der gewählten Tracks.")
+                                         "(Vinyl, CD, Tape im Besitz) der Alben der gewählten Tracks.")
         self._mode_drop.connect("notify::selected", self._on_mode_changed)
         target_row.append(self._mode_drop)
         grid.attach(target_row, 1, 0, 4, 1)
@@ -403,7 +403,7 @@ class LabelPrintWindow(Gtk.Window):
             text += " Ohne Farbe wird der Farbpunkt zu einer Graustufe."
         if albums and without:
             text += (f"\n{without} " + ("Album" if without == 1 else "Alben") +
-                     " ohne Vinyl, CD oder Kassette im Besitz – dort fehlen Label, Kat.-Nr. und Zustand.")
+                     " ohne Vinyl, CD oder Tape im Besitz – dort fehlen Label, Kat.-Nr. und Zustand.")
         empty = not any(e["on"] for e in self._layout)
         if empty:
             text += "\nBitte unter „Spalten“ mindestens eine Spalte wählen."
