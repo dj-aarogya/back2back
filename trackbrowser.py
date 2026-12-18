@@ -244,8 +244,8 @@ class TrackBrowser(Gtk.Paned):
         "analyze-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will Exemplare der Tracks als verkauft/verschenkt … markieren
-        "dispose-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Nutzer will je ein Exemplar der Tracks im Format (str) auf die Sammelliste setzen
+        "collect-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, str)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Tracks wurden hier geändert (z. B. Favorit), zum Speichern
@@ -992,8 +992,6 @@ class TrackBrowser(Gtk.Paned):
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
             ("artists", lambda a, p: self._request_artists(self._selected_tracks())),
-            ("dispose", lambda a, p: self._selected_tracks() and self.emit("dispose-requested",
-                                                                         self._selected_tracks())),
             ("remove", lambda a, p: self._remove_from_playlist(self._selected_tracks())),
             ("delete", lambda a, p: self._request_delete(self._selected_tracks())),
             ("unsort", lambda a, p: self._reset_sort()),
@@ -1016,6 +1014,10 @@ class TrackBrowser(Gtk.Paned):
         tag.connect("activate", lambda a, p: self._toggle_tag(self._selected_tracks(),
                                                                p.get_string()))
         group.add_action(tag)
+        collect = Gio.SimpleAction.new("collect", GLib.VariantType.new("s"))
+        collect.connect("activate", lambda a, p: self._selected_tracks() and self.emit(
+            "collect-requested", self._selected_tracks(), p.get_string()))
+        group.add_action(collect)
         add_tag = Gio.SimpleAction.new("add-tag", None)
         add_tag.connect("activate", lambda a, p: self._prompt_tag(self._selected_tracks()))
         group.add_action(add_tag)
@@ -1051,7 +1053,12 @@ class TrackBrowser(Gtk.Paned):
             colors.append_item(item)
         edit.append_submenu("Farbe", colors)
         edit.append_submenu("Tags", tag_menu)
-        edit.append("Exemplare abgeben …", "tracks.dispose")
+        collect = Gio.Menu()
+        for key, label in FORMATS:
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(key))
+            collect.append_item(item)
+        edit.append_submenu("Zur Sammelliste", collect)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")

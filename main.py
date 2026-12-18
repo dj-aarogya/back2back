@@ -11,7 +11,8 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import artistnames
 import busy
-import disposedialog
+import collection
+import collectionview
 import autolists
 import importer
 import shortcuts
@@ -38,7 +39,7 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, COLLECTION, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
                         is_inside)
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor, _available_height
@@ -232,10 +233,13 @@ def on_activate(app):
         refresh_groups()
         schedule_file_check()
         item = sl.selected_item() or browser.context
-        if item is not None:
+        if item is not None and item.key == COLLECTION:
+            pass                                                # refresh_collection zeigt sie neu
+        elif item is not None:
             browser.show_item(item, keep_selection=True)
         else:
             browser.clear()
+        refresh_collection()
         schedule_save()
 
     def show_info(message, detail=""):
@@ -1233,6 +1237,7 @@ def on_activate(app):
                 sl.remove_track_refs(gone)                      # auch „Abgleich → …“
             if plan.settings_pull:
                 settings.update(plan.settings_pull)
+                refresh_collection()
                 apply_shared_settings()
             save_now()                                          # erst die Mediathek, dann die Stände
             netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
@@ -1375,7 +1380,15 @@ def on_activate(app):
         dialog.choose(win, None, done)
 
     # ---- Verbindungen ----
-    sl.connect("item-selected", lambda w, item: browser.show_item(item))
+    def on_item_selected(_w, item):
+        if item is not None and item.key == COLLECTION:
+            main_stack.set_visible_child(collection_view)
+            refresh_collection()
+            return
+        main_stack.set_visible_child(browser)
+        browser.show_item(item)
+
+    sl.connect("item-selected", on_item_selected)
 
     def on_playlist_changed(_w, playlist):
         # anzeigen, falls die Playlist (oder ein Ordner darüber) gerade offen ist
@@ -1455,13 +1468,84 @@ def on_activate(app):
 
     browser.connect("artists-requested", on_artists_requested)
 
-    def on_dispose_requested(_w, tracks):
-        """„Exemplare abgeben …“: Vorgabe ist das Format der Source, in der man gerade ist."""
-        ctx = browser.context
-        fmt = ctx.key if ctx is not None and ctx.key in DATE_SOURCES else None
-        disposedialog.DisposeDialog(win, tracks, lambda _changed: library_changed(), fmt=fmt).present()
+    # ---- Sammelliste (collection.py, collectionview.py) ----
+    def by_uid():
+        return {t.uid: t for t in library.values()}
 
-    browser.connect("dispose-requested", on_dispose_requested)
+    def set_collection(items, tracks=None):
+        """Liste bereinigen, speichern, Seitenleiste und Ansicht aktualisieren."""
+        tracks = tracks if tracks is not None else by_uid()
+        items = collection.prune(items, tracks)
+        changed = items != collection.entries(settings)
+        settings[collection.SETTING] = items
+        sl.set_collection_count(collection.copy_count(items))
+        if main_stack.get_visible_child() is collection_view:
+            collection_view.show_items(items, tracks)
+        if changed:
+            schedule_save()
+
+    def refresh_collection():
+        set_collection(collection.entries(settings))
+
+    def on_collection_changed(items):
+        tracks = by_uid()
+        items = collection.prune(items, tracks)
+        settings[collection.SETTING] = items
+        sl.set_collection_count(collection.copy_count(items))
+        if [e["uid"] for e in items] != [e["uid"] for e in collection_view._items] or \
+                len(items) != len(collection_view._items):
+            collection_view.show_items(items, tracks)        # Zeile entfernt oder geleert
+        schedule_save()
+
+    def on_collect_requested(_w, tracks, fmt):
+        items = collection.entries(settings)
+        changed = [t for t in tracks if collection.add(items, t, fmt)]
+        if changed:
+            set_collection(items)
+        else:
+            show_info("Nichts hinzugefügt",
+                      f"Die markierten Tracks haben kein weiteres Exemplar im Besitz im Format "
+                      f"{models.FORMAT_LABELS.get(fmt, fmt)}.")
+
+    browser.connect("collect-requested", on_collect_requested)
+
+    def collection_resolved():
+        return collection.resolve(collection.entries(settings), by_uid())
+
+    def touched(resolved):
+        for _entry, track, _copies in resolved:
+            track.update_summary()
+
+    def on_collection_dispose():
+        resolved = collection_resolved()
+        if not resolved:
+            return
+
+        def done(plan):
+            for copy, change in plan:
+                copy.apply(change)
+            touched(resolved)
+            settings[collection.SETTING] = []
+            library_changed()
+
+        collectionview.DisposeDialog(win, resolved, done).present()
+
+    def on_collection_edit():
+        resolved = collection_resolved()
+        copies = [c for _e, _t, cs in resolved for c in cs]
+        if not copies:
+            return
+
+        def done(changes):
+            for copy in copies:
+                copy.apply(changes)
+            touched(resolved)
+            library_changed()                       # abgegebene Exemplare fallen aus der Liste
+
+        collectionview.CopiesEditor(win, copies, done).present()
+
+    collection_view = collectionview.CollectionView(on_collection_changed, on_collection_dispose,
+                                                    on_collection_edit)
 
     def on_analyze_requested(_w, tracks):
         track = tracks[0]
@@ -1596,7 +1680,11 @@ def on_activate(app):
     # Das Deck sitzt unter der Tabelle (so breit wie sie), die Seitenleiste behält ihre volle Höhe
     browser.set_vexpand(True)
     right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    right.append(browser)
+    main_stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.NONE)
+    main_stack.add_child(browser)
+    main_stack.add_child(collection_view)
+    right.append(main_stack)
+    refresh_collection()                                        # Seitenleiste: „Sammelliste (n)“
     right.append(deck_revealer)
     paned = Gtk.Paned(start_child=sidebar, end_child=right)
     paned.set_position(as_int(settings.get("sidebar_width"), 240))

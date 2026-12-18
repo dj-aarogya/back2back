@@ -13,8 +13,13 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Tracks importieren: Dateien oder Ordner, auch per Drag & Drop aufs Fenster.
 - Tracks ohne Datei anlegen, etwa für Platten, die noch nicht digitalisiert sind.
 - Exemplare je Track: Format (Vinyl, File, CD, Cassette) und Status (Im Besitz,
-  Gesucht, Verkauft, Andere). Pro Exemplar lassen sich Kauf- und Abgangsdatum
-  speichern.
+  Gesucht, Verkauft, Verschenkt, Verloren, Andere). Pro Exemplar lassen sich Kauf- und
+  Abgangsdatum, Preis und Verkaufswert speichern. Im Mehrfach-Editor ändert der Reiter
+  „Exemplare“ die Exemplare eines Formats und Status in allen markierten Tracks.
+- Sammelliste (wie ein Warenkorb): per Rechtsklick → „Zur Sammelliste“ Exemplare sammeln,
+  Anzahl und Verkaufswert je Zeile anpassen, dann alle zusammen bearbeiten oder abgeben
+  (verkauft, verschenkt …; ein Restbetrag wird auf die Exemplare ohne eigenen Wert
+  aufgeteilt). Auf Wunsch teilt der Netzwerk-Abgleich die Liste mit anderen Geräten.
 - Sidebar mit automatischen Listen, unter anderem:
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,
