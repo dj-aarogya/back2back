@@ -8,6 +8,7 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
 """
 import re
 import dataclasses
+import datetime
 import os
 import uuid
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ import beatgrid
 
 # (Schlüssel, Beschriftung)
 FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Cassette")]
-STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("other", "Andere")]
+STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("gifted", "Verschenkt"),
+            ("lost", "Verloren"), ("other", "Andere")]
+GONE_STATUSES = ("sold", "gifted", "lost", "other")       # abgegeben (Source „Abgegeben“)
 FORMAT_LABELS = dict(FORMATS)
 STATUS_LABELS = dict(STATUSES)
 
@@ -191,6 +194,29 @@ class Copy:
     def to_dict(self):
         return dataclasses.asdict(self)
 
+    def matches(self, fmt=None, status=None):
+        """Passt das Exemplar zur Auswahl (None = egal)?"""
+        return (fmt is None or self.format == fmt) and (status is None or self.status == status)
+
+    def apply(self, values):
+        """Übernimmt Feldwerte. Wird es dabei abgegeben (verkauft, verschenkt …) und ist kein
+        Abgangsdatum bekannt, gilt heute."""
+        gone_before = self.status in GONE_STATUSES
+        for name, value in values.items():
+            setattr(self, name, value)
+        if self.status in GONE_STATUSES and not gone_before and not self.date_gone \
+                and "date_gone" not in values:
+            self.date_gone = datetime.date.today().isoformat()
+
+
+def split_amount(total, count):
+    """Teilt einen Betrag auf count Exemplare auf (auf den Cent; Rest auf die ersten)."""
+    if count <= 0:
+        return []
+    cents = round(total * 100)
+    share, rest = divmod(cents, count)
+    return [(share + (1 if i < rest else 0)) / 100 for i in range(count)]
+
 
 class Track(GObject.Object):
     # gespeicherte Eigenschaften
@@ -290,6 +316,9 @@ class Track(GObject.Object):
     def has_gone_copy(self):
         return any(c.status not in ("owned", "wanted") for c in self.copies)
 
+    def copies_matching(self, fmt=None, status=None):
+        return [c for c in self.copies if c.matches(fmt, status)]
+
     def has_wanted_copy(self):
         return any(c.status == "wanted" for c in self.copies)
 
@@ -320,11 +349,13 @@ class Track(GObject.Object):
         Gewöhnliche Schlüssel sind Eigenschaften des Tracks. "grid" und "cues" kommen aus dem
         Analysefenster (Raster bzw. Cue-Liste ersetzen). "copies" ersetzt die Liste der
         Exemplare. "primary_copy" (dict) ändert das erste Exemplar (und legt eines an, falls
-        der Track noch keines hat).
+        der Track noch keines hat). "matching_copies" ((Format, Status, dict)) ändert alle
+        Exemplare dieses Formats und Status (None = alle).
         """
         changes = dict(changes)
         copies = changes.pop("copies", None)
         copy_changes = changes.pop("primary_copy", None)
+        matching = changes.pop("matching_copies", None)
         grid_given = "grid" in changes
         if grid_given:                                 # aus dem Analysefenster
             self.grid = changes.pop("grid")
@@ -344,8 +375,11 @@ class Track(GObject.Object):
             if copy is None:
                 copy = Copy()
                 self.copies.append(copy)
-            for name, value in copy_changes.items():
-                setattr(copy, name, value)
+            copy.apply(copy_changes)
+        if matching:
+            fmt, status, values = matching
+            for copy in self.copies_matching(fmt, status):
+                copy.apply(values)
         self.update_summary()
 
 

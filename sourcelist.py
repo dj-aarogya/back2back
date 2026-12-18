@@ -13,6 +13,7 @@ GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exempl
 SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordbox, iTunes, Mixxx
 FAVORITES = "favorites"  # Source „Favoriten“: automatisch nach Datum und Genre
 TAGS = "tags"            # Source „Tags“: je Tag eine Liste
+COLLECTION = "collection"  # Source „Sammelliste“: Exemplare zum Abgeben/Bearbeiten (collection.py)
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
 
 # Feste Sources: (key, Titel, Icon-Name)
@@ -25,6 +26,7 @@ SOURCES = [
     ("cd",        "CD",        "media-optical-cd-audio-symbolic"),
     ("cassette",  "Cassette",  "media-tape-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
+    (COLLECTION,  "Sammelliste", "view-list-bullet-symbolic"),   # nur sichtbar, wenn nicht leer
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
     (SYNC,        "Abgleich",  "emblem-synchronizing-symbolic"),   # nur sichtbar, wenn nicht leer
 ]
@@ -37,12 +39,12 @@ SYNC_FOLDERS = {"files": "Dateien", **IMPORT_FOLDERS}
 
 SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
 # Sources, die nur erscheinen, wenn sie etwas enthalten; die Mediathek lässt sich nicht ausblenden
-AUTO_SOURCES = (FAVORITES, TAGS, SYNC)
+AUTO_SOURCES = (FAVORITES, TAGS, COLLECTION, SYNC)
 ALWAYS_SHOWN = (LIBRARY,)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 
 # Gruppen unter "Abgegeben": (Status des Exemplars, Titel)
-GONE_GROUPS = (("sold", "Verkauft"), ("other", "Andere"))
+GONE_GROUPS = (("sold", "Verkauft"), ("gifted", "Verschenkt"), ("lost", "Verloren"), ("other", "Andere"))
 
 class Item(GObject.Object):
     """Ein Eintrag der Source-List.
@@ -143,6 +145,7 @@ class SourceList(Gtk.ListView):
         self._order = [key for key, _t, _i in sources]
         self._hidden = set()                 # von Hand ausgeblendet (set_hidden_sources)
         self._batch = False                  # während rebuild_groups: Sichtbarkeit erst am Ende
+        self._collection_count = 0
         for key, title, icon in sources:
             src = Item(title, icon, key=key, kind="source")
             if key not in AUTO_SOURCES:      # erscheinen erst, wenn sie etwas enthalten
@@ -278,15 +281,14 @@ class SourceList(Gtk.ListView):
         editable.set_can_target(editable.get_editing())
 
         if use_label:
-            label.set_label(item.title)
+            bindings.append(item.bind_property("title", label, "label",
+                                               GObject.BindingFlags.SYNC_CREATE))
             if item.is_source:
                 label.add_css_class("heading")
                 self._update_toggle(toggle, row)
                 handler_id = row.connect("notify::expanded", self._on_source_expanded, list_item)
             else:
                 label.remove_css_class("heading")
-                bindings.append(item.bind_property("title", label, "label",
-                                                   GObject.BindingFlags.SYNC_CREATE))
         else:
             bindings.append(item.bind_property(
                 "title", editable, "text",
@@ -367,11 +369,21 @@ class SourceList(Gtk.ListView):
         return [self.sources[k] for k in self._order if self._has_content(k)]
 
     def _has_content(self, key):
+        if key == COLLECTION:
+            return self._collection_count > 0
         return key not in AUTO_SOURCES or bool(self.sources[key].children.get_n_items())
+
+    def set_collection_count(self, count):
+        """Anzahl der Exemplare in der Sammelliste: Titel „Sammelliste (n)“, leer = unsichtbar."""
+        self._collection_count = count
+        item = self.sources.get(COLLECTION)
+        if item is not None:
+            item.title = f"{SOURCE_LABELS[COLLECTION]} ({count})" if count else SOURCE_LABELS[COLLECTION]
+        self._update_visible()
 
     def hideable_sources(self):
         """[(Schlüssel, Titel)] aller Sources, die man ausblenden kann (für die Einstellungen)."""
-        return [(k, self.sources[k].title) for k in self._order if k not in ALWAYS_SHOWN]
+        return [(k, SOURCE_LABELS.get(k, self.sources[k].title)) for k in self._order if k not in ALWAYS_SHOWN]
 
     def hidden_sources(self):
         return [k for k in self._order if k in self._hidden]

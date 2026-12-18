@@ -496,9 +496,9 @@ class TrackEditor(Gtk.Window):
     """Bearbeitet einen oder mehrere Tracks.
 
     Ein Track: Reiter "Track" (mit Cover) und "Exemplare" (Liste mit Hinzufügen/Bearbeiten/
-    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Erstes Exemplar"; Änderungen
-    dort gelten für das erste Exemplar jedes Tracks. Beim Sichern wird on_apply(changes) aufgerufen
-    (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "primary_copy"; bei neuen
+    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Exemplare"; Änderungen
+    dort gelten für alle Exemplare des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
+    (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "matching_copies"; bei neuen
     Tracks auch leer). Ein neu gewähltes Cover wird beim Sichern als cover.png in den Ordner der
     Audiodatei geschrieben.
     """
@@ -526,14 +526,7 @@ class TrackEditor(Gtk.Window):
             notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
 
         if multi:
-            primaries = [t.primary_copy() or Copy() for t in tracks]
-            self._copy_form = FieldForm(COPY_FIELDS, primaries, self)
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            page.append(Gtk.Label(
-                label="Änderungen gelten für das erste Exemplar jedes Tracks.",
-                xalign=0, wrap=True))
-            page.append(_scrolled(self._copy_form, parent, reserve + 40))
-            notebook.append_page(page, Gtk.Label(label="Erstes Exemplar"))
+            notebook.append_page(self._build_multi_copies_page(parent, reserve), Gtk.Label(label="Exemplare"))
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
             notebook.append_page(self._build_copies_page(), Gtk.Label(label="Exemplare"))
@@ -590,6 +583,49 @@ class TrackEditor(Gtk.Window):
 
         dialog.open(self, None, done)
 
+    # ---------- Exemplare mehrerer Tracks ----------
+    def _build_multi_copies_page(self, parent, reserve):
+        """Auswahl nach Format und Status; das Formular gilt für alle passenden Exemplare."""
+        self._fmt_choices = [(None, "alle")] + list(FORMATS)
+        self._status_choices = [(None, "alle")] + list(STATUSES)
+        self._fmt_pick = Gtk.DropDown.new_from_strings([lbl for _k, lbl in self._fmt_choices])
+        self._status_pick = Gtk.DropDown.new_from_strings([lbl for _k, lbl in self._status_choices])
+        row = Gtk.Box(spacing=8)
+        for text, widget in (("Ändern für: Format", self._fmt_pick), ("Status", self._status_pick)):
+            row.append(Gtk.Label(label=text))
+            row.append(widget)
+        self._match_label = Gtk.Label(xalign=0, wrap=True)
+        self._match_label.add_css_class("dim-label")
+        self._copy_scroller = _scrolled(Gtk.Box(), parent, reserve + 70)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=8, margin_start=8)
+        for widget in (row, self._match_label, self._copy_scroller):
+            page.append(widget)
+        for widget in (self._fmt_pick, self._status_pick):
+            widget.connect("notify::selected", lambda *_a: self._update_copy_form())
+        self._update_copy_form()
+        return page
+
+    def _copy_filter(self):
+        return (self._fmt_choices[self._fmt_pick.get_selected()][0],
+                self._status_choices[self._status_pick.get_selected()][0])
+
+    def _update_copy_form(self):
+        fmt, status = self._copy_filter()
+        copies = [c for t in self._tracks for c in t.copies_matching(fmt, status)]
+        tracks = sum(1 for t in self._tracks if t.copies_matching(fmt, status))
+        if copies:
+            self._match_label.set_label(
+                f"Betrifft {len(copies)} Exemplar{'' if len(copies) == 1 else 'e'} in "
+                f"{tracks} Track{'' if tracks == 1 else 's'}. Geändert werden nur die Felder, "
+                "die du anfasst. Wird ein Exemplar abgegeben (verkauft, verschenkt …) und hat "
+                "kein Abgangsdatum, gilt heute.")
+        else:
+            self._match_label.set_label("Keine passenden Exemplare in den markierten Tracks.")
+        self._copy_form = FieldForm(COPY_FIELDS, copies or [Copy()], self)
+        self._copy_form.set_sensitive(bool(copies))
+        self._copy_count = len(copies)
+        self._copy_scroller.set_child(self._copy_form)
+
     # ---------- Exemplarliste (ein Track) ----------
     def _build_copies_page(self):
         # Einfacher Klick markiert, Doppelklick (oder Eingabetaste) bearbeitet
@@ -644,8 +680,7 @@ class TrackEditor(Gtk.Window):
         copy = Copy()
 
         def apply(changes):
-            for name, value in changes.items():
-                setattr(copy, name, value)
+            copy.apply(changes)
             self._copies.append(copy)
             self._refresh_copies(select=len(self._copies) - 1)
 
@@ -658,8 +693,7 @@ class TrackEditor(Gtk.Window):
         copy = self._copies[index]
 
         def apply(changes):
-            for name, value in changes.items():
-                setattr(copy, name, value)
+            copy.apply(changes)
             self._refresh_copies(select=index)
 
         CopyEditor(self, copy, apply).present()
@@ -673,8 +707,7 @@ class TrackEditor(Gtk.Window):
         copy = dataclasses.replace(self._copies[index])
 
         def apply(changes):
-            for name, value in changes.items():
-                setattr(copy, name, value)
+            copy.apply(changes)
             self._copies.insert(index + 1, copy)
             self._refresh_copies(select=index + 1)
 
@@ -705,8 +738,9 @@ class TrackEditor(Gtk.Window):
             return
 
         if self._multi:
-            if copy_changes:
-                changes["primary_copy"] = copy_changes
+            if copy_changes and self._copy_count:
+                fmt, status = self._copy_filter()
+                changes["matching_copies"] = (fmt, status, copy_changes)
         else:
             if self._copies != self._tracks[0].copies:
                 changes["copies"] = self._copies

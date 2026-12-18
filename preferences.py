@@ -9,6 +9,7 @@ import externalsync as ex
 import keys
 import mixxxdb
 import mixxxdialog
+import collection
 import netsync
 import purchases
 import tidal
@@ -425,6 +426,12 @@ class PreferencesWindow(Gtk.Window):
         self._net_audio_hint = _note("Nur mit Basis-Pfad (Reiter „Allgemein“ → „Dateien automatisch "
                                      "verwalten“): Audiodateien werden immer dort abgelegt.")
         self._update_net_audio()
+        self._net_collection = Gtk.CheckButton(
+            label="Sammelliste beim Netzwerk-Abgleich teilen",
+            active=bool(settings.get(collection.SHARED_SETTING, False)),
+            tooltip_text="Alle Geräte, bei denen das eingeschaltet ist, arbeiten an derselben Sammelliste")
+        x.only(self._net_collection, "network", lambda: self._net_collection.get_active())
+        x.watch(self._net_collection, "toggled")
         return _page(
             x.note("network"),
             _heading("Mehrere Geräte abgleichen"),
@@ -432,7 +439,7 @@ class PreferencesWindow(Gtk.Window):
                   "tauscht über den Austauschordner Tracks, Cues, Raster, Playlists und gemeinsame "
                   "Einstellungen. Auf Wunsch werden fehlende oder neue Audiodateien zwischen dem "
                   "Basis-Pfad und dem Musik-Ordner im Netzwerk kopiert."),
-            grid, self._net_audio_sync, self._net_audio_hint,
+            grid, self._net_audio_sync, self._net_audio_hint, self._net_collection,
             _note("Der Austauschordner kann eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
                   "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
                   "Es gleicht immer nur ein Gerät zur selben Zeit ab."))
@@ -651,6 +658,7 @@ class PreferencesWindow(Gtk.Window):
         }
         if managed:
             values["net_audio_sync"] = self._net_audio_sync.get_active()
+        values[collection.SHARED_SETTING] = self._net_collection.get_active()
         mixxx = {}
         self._mixxx_opts.store(mixxx)
         values.update(mixxx)
