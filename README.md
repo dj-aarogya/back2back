@@ -57,6 +57,10 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   - Lieblingstracks und eigene Playlists importieren.
   - Unbekannte Tracks auf die Wunschliste setzen.
   - Playlists nach Tidal schreiben.
+- **Navidrome**: ausgewählte Listen über die Server-API als Playlists anlegen,
+  aktualisieren und wieder löschen; eigene Playlists von dort übernehmen;
+  Favoriten und Bewertungen in beide Richtungen abgleichen; zeigt, welche Tracks
+  in Navidrome fehlen. Auf Wunsch automatisch beim Start und nach Änderungen.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern abgleichen.
 - **Fehlende Dateien suchen**: verschobene Audiodateien wiederfinden.
@@ -64,6 +68,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Export** (Menü „Export“)
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
   Wellenformen, Cues und Beatgrid schreiben.
+- **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
+  Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
 - **Labels drucken** auf einem Brother P-touch Cube (PT-P300BT) per Bluetooth.
 
 ## Installation
@@ -92,8 +98,28 @@ Mediathek und Einstellungen liegen in `library.json`:
 - Linux: `~/.local/share/back2back/`
 - Windows: `%LOCALAPPDATA%\back2back\`
 
-Im selben Ordner liegen auch die Tidal-Anmeldung und die Liste der schon
+Im selben Ordner liegen auch die Tidal- und Navidrome-Anmeldung (bei Navidrome
+nur ein Token, nicht das Passwort) und die Liste der schon
 übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
+
+## Navidrome einrichten
+In den Einstellungen, Reiter „Navidrome“ (auch über „Einstellungen …“ im
+Abgleichsfenster), Server-Adresse (z. B. `http://192.168.1.20:4533`), Benutzer
+und Passwort eintragen und „Verbindung prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
+Genauer geht es über den Dateipfad:
+
+1. Einmal abgleichen oder die Verbindung prüfen, damit Navidrome den Spieler „back2back [Back2Back]“ kennt.
+2. In Navidrome unter „Players“ bei diesem Spieler „Report Real Path“
+   einschalten (der Benutzer muss Admin sein oder der Server
+   `EnableReportRealPaths` erlauben).
+3. Das genügt: Back2Back vergleicht das Ende der Pfade (Ordner und Dateiname),
+   wo die Musik auf dem Server liegt, muss man nicht angeben.
+
+In den Experteneinstellungen des Reiters lassen sich außerdem der automatische
+Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die
+Übernahme der Navidrome-Playlists abschalten. Bei Favoriten und Bewertungen
+gilt: was nur in Navidrome geändert wurde, kommt hierher, sonst gilt der Wert
+von hier. Der letzte Stand liegt in `navidrome-abgleich.json` im Datenordner.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf

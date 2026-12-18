@@ -1,4 +1,6 @@
 import datetime
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -28,6 +30,9 @@ import purchases
 import tidal
 import tidaldialog
 import exportdialog
+import m3udialog
+import navidromeapi as na
+import navidromedialog
 import externalsync
 import keys
 import theme
@@ -45,6 +50,7 @@ from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor, _available_height
 
 DATA_FILE = storage.default_path()
+NAVIDROME_DELAY = 60                    # Sekunden Ruhe nach einer Änderung bis zum Auto-Abgleich
 DECK_MIN_HEIGHT = 380                   # Deck-Panel: Höhe, ab der es nicht mehr scrollt
 DECK_SMALLEST = 200                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
 
@@ -179,9 +185,12 @@ def on_activate(app):
 
     # ---- Speichern: 1 s nach der letzten Änderung und beim Schließen ----
     pending = {"id": 0}
+    saved_hooks = []                                            # nach jedem Speichern gerufen
 
     def do_save():
         pending["id"] = 0
+        for hook in saved_hooks:
+            hook()
         try:
             storage.save(DATA_FILE, library, sl, settings)
         except OSError as err:
@@ -1276,9 +1285,177 @@ def on_activate(app):
             win, library, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
-    def open_preferences(_button=None, tab="general"):
+    def skip_navidrome_lists(item):
+        return (item.parent_item is sl.sources[SYNC]
+                and item.title == externalsync.IMPORT_FOLDERS["navidrome"])
+
+    # ---- Navidrome: Abgleich von Hand (Fenster) und automatisch ----
+    navi_state_file = os.path.join(os.path.dirname(DATA_FILE), "navidrome-abgleich.json")
+    navi = {"busy": False, "timer": 0, "fingerprint": None}
+
+    def navidrome_entries():
+        tree = navidromedialog.selection(sl.visible_sources(include_hidden=True), settings,
+                                         sl.sources.get(PLAYLISTS), skip_navidrome_lists)
+        return navidromedialog.entries(tree, sl.sources.get(PLAYLISTS), browser._tracks_for)
+
+    def navidrome_fingerprint():
+        """Prüfsumme über alles, was der Abgleich nach Navidrome bringt (Auswahl, Playlists,
+        Favoriten, Bewertungen): nach Änderungen nur abgleichen, wenn sie sich geändert hat."""
+        digest = hashlib.sha1()
+        for name, tracks in navidrome_entries():
+            digest.update(f"{name}\0{[t.id for t in tracks]}\n".encode())
+        for track in library.values():
+            if track.path and (track.favorite or track.rating):
+                digest.update(f"{track.id}:{int(track.favorite)}{track.rating};".encode())
+        return digest.hexdigest()
+
+    def load_navidrome_state(key):
+        try:
+            with open(navi_state_file, encoding="utf-8") as fh:
+                data = json.load(fh).get(key) or {}
+            return {int(tid): (bool(v[0]), int(v[1])) for tid, v in data.items()}
+        except (OSError, ValueError, AttributeError, TypeError, IndexError):
+            return {}
+
+    def save_navidrome_state(key, base):
+        try:
+            with open(navi_state_file, encoding="utf-8") as fh:
+                data = json.load(fh)
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data[key] = {str(tid): [fav, stars] for tid, (fav, stars) in base.items()}
+        tmp = navi_state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, navi_state_file)
+
+    def navidrome_sync(entries, progress=None, done=None):
+        """Abgleich im Hintergrund; done(Ergebnis, Fehler) danach im Hauptthread (Fehler: die
+        NavidromeError). False, wenn schon einer läuft oder kein Server eingerichtet ist."""
+        if navi["busy"] or not na.configured(settings):
+            return False
+        navi["busy"] = True
+        url, user = settings.get(na.URL_SETTING, ""), settings.get(na.USER_SETTING, "")
+        client = na.Client(url, user, settings.get(na.AUTH_SETTING))
+        key = na.owner_key(url, user)
+        owned_all = dict(settings.get(na.OWNED_SETTING) or {})
+        plain_entries = [(name, [na.plain(t) for t in tracks]) for name, tracks in entries]
+        tracks = [na.plain(t) for t in library.values() if t.path]
+        options = {"scan": bool(settings.get(na.SCAN_SETTING, False)),
+                   "ratings": bool(settings.get(na.RATINGS_SETTING, True)),
+                   "import": bool(settings.get(na.IMPORT_SETTING, True))}
+        base = load_navidrome_state(key)
+
+        def work():
+            try:
+                result, error = na.run(client, plain_entries, tracks, dict(owned_all.get(key) or {}),
+                                       base, options, progress), None
+            except na.NavidromeError as err:
+                result, error = None, err
+            except Exception as err:                            # unerwartet: Meldung statt Absturz
+                result, error = None, na.NavidromeError(f"{type(err).__name__}: {err}")
+            GLib.idle_add(finish, result, error)
+
+        def finish(result, error):
+            navi["busy"] = False
+            if result is not None:
+                owned_all[key] = result["owned"]
+                settings[na.OWNED_SETTING] = owned_all
+                apply_navidrome(result, key)
+                navi["fingerprint"] = navidrome_fingerprint()
+            if done is not None:
+                done(result, error)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def apply_navidrome(result, key):
+        """Ergebnis übernehmen: Listen, Playlists aus Navidrome, Favoriten und Bewertungen."""
+        sl.set_sync_lists("navidrome", {"missing": result["missing"], "ambiguous": result["ambiguous"]})
+        imported = result.get("imported")
+        nodes = [{"type": "playlist", "title": name, "track_ids": ids}
+                 for name, ids in (imported or {}).get("lists", [])]
+        folder = sl.import_folder("navidrome", create=bool(nodes))
+        if folder is not None:
+            sl.sync_tree(folder, nodes)
+            if folder.children.get_n_items() == 0:
+                sl.remove_item(folder)
+        ratings = result.get("ratings")
+        if ratings:
+            for tid, (fav, stars) in ratings["here"].items():
+                track = library.get(tid)
+                if track is not None:
+                    track.favorite, track.rating = fav, stars
+        library_changed()
+        if ratings:
+            try:
+                save_now()                                      # erst die Mediathek, dann der Stand
+                save_navidrome_state(key, ratings["base"])
+            except OSError as err:
+                print("Mediathek oder Stand des Navidrome-Abgleichs nicht gespeichert:", err)
+
+    def auto_navidrome(announce=False):
+        """Automatischer Abgleich mit der gemerkten Auswahl, ohne Fenster. Ist der Server nicht
+        erreichbar (z. B. unterwegs), bleibt es still; andere Fehler werden gemeldet."""
+        navi["timer"] = 0
+
+        def done(result, error):
+            if error is not None:
+                if announce or not error.offline:
+                    show_info("Automatischer Abgleich mit Navidrome fehlgeschlagen", str(error))
+                else:
+                    print("Navidrome nicht erreichbar:", error)
+            elif announce:
+                show_info("Mit Navidrome abgeglichen", na.summary(result))
+
+        if not navidrome_sync(navidrome_entries(), done=done) and not navi["busy"]:
+            if announce:
+                show_info("Automatischer Abgleich mit Navidrome",
+                          "Bitte zuerst in den Einstellungen (Reiter „Navidrome“) den Server eintragen.")
+        return GLib.SOURCE_REMOVE
+
+    def navidrome_after_save():
+        """Nach Änderungen (beim Speichern): in einer Minute abgleichen, wenn sich etwas für
+        Navidrome geändert hat."""
+        if settings.get(na.AUTO_SETTING) != "changes" or not na.configured(settings):
+            return
+        if navi["timer"]:
+            GLib.source_remove(navi["timer"])
+
+        def check():
+            navi["timer"] = 0
+            if navi["busy"]:                                    # später noch einmal
+                navi["timer"] = GLib.timeout_add_seconds(NAVIDROME_DELAY, check)
+            elif navidrome_fingerprint() != navi["fingerprint"]:
+                auto_navidrome()
+            return GLib.SOURCE_REMOVE
+        navi["timer"] = GLib.timeout_add_seconds(NAVIDROME_DELAY, check)
+
+    saved_hooks.append(navidrome_after_save)
+
+    def open_navidrome(_button=None):
+        """Playlists mit einem Navidrome-Server abgleichen (Server usw. in den Einstellungen)."""
+        window = navidromedialog.NavidromeWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save, navidrome_sync,
+            skip=skip_navidrome_lists,
+            open_settings=lambda: open_preferences(tab="navidrome", parent=window,
+                                                   after=window.settings_changed))
+        window.present()
+
+    def open_playlist_export(_button=None):
+        m3udialog.PlaylistExportWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save,
+            skip=skip_navidrome_lists).present()
+
+    def open_preferences(_button=None, tab="general", parent=None, after=None):
+        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach dem Sichern."""
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
+            navi_auto_before = settings.get(na.AUTO_SETTING, "off")
             shops_before = {shop for shop, _f in purchases.folders_from(settings)}
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
@@ -1303,8 +1480,13 @@ def on_activate(app):
                 GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
             if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
+            if settings.get(na.AUTO_SETTING, "off") != "off" and navi_auto_before == "off" \
+                    and na.configured(settings):
+                GLib.idle_add(lambda: auto_navidrome(announce=True))   # gleich zum ersten Mal
+            if after is not None:
+                after()
 
-        PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
+        PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree, sl.hideable_sources()).present()
 
     def import_files(_button=None):
@@ -1750,16 +1932,18 @@ def on_activate(app):
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
                  ("Neue Käufe übernehmen …", take_purchases),
                  None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal oder anderen Geräten abgleichen, "
+    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
                  ("Mit Mixxx abgleichen …", start_mixxx),
-                 ("Mit Tidal abgleichen …", start_tidal), None,
+                 ("Mit Tidal abgleichen …", start_tidal),
+                 ("Mit Navidrome abgleichen …", open_navidrome), None,
                  ("Im Netzwerk abgleichen …", start_net), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", open_export)])
+                [("USB-Stick (Pioneer) …", open_export),
+                 ("Playlists (M3U) …", open_playlist_export)])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
@@ -1837,6 +2021,8 @@ def on_activate(app):
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
+    if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
+        GLib.timeout_add(1000, auto_navidrome)
     GLib.timeout_add(700, check_rekordbox_xml)                  # neuere rekordbox.xml?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):
