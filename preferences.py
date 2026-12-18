@@ -27,6 +27,11 @@ from sourcelist import HIDDEN_SETTING
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 TABS = ("general", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
         "deck", "colors", "shortcuts")
+# Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
+SIDEBAR = (("", (("general", "Allgemein"), ("purchases", "Käufe"))),
+           ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("itunes", "iTunes"),
+                         ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("network", "Netzwerk-Sync"))),
+           ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
 DEFAULT_BACKUP_KEEP = 10
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
 
@@ -64,7 +69,7 @@ def _heading(text):
 
 
 class PreferencesWindow(Gtk.Window):
-    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Farben, Tastenkürzel.
+    """Einstellungen mit Seitenleiste (siehe SIDEBAR): Allgemein, Käufe, Abgleich, Bedienung.
 
     Selten gebrauchte Optionen stecken zugeklappt in „Experteneinstellungen“ (siehe expert.py).
 
@@ -90,23 +95,54 @@ class PreferencesWindow(Gtk.Window):
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._navidrome_page(settings),
                  self._deck_page(settings), self._colors_page(settings)]
-        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Tidal", "Navidrome", "Deck", "Farben"]
+        page_keys = ["general", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
+                "deck", "colors"]
         if manager is not None:
             pages.append(shortcuts.ShortcutPanel(manager))
-            labels.append("Tastenkürzel")
-
-        notebook = self._notebook = Gtk.Notebook(scrollable=True)
-        for page, text in zip(pages, labels):
-            notebook.append_page(page, Gtk.Label(label=text))
-        wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "purchases": "Käufe",
-                  "mixxx": "Mixxx",
-                  "rekordbox": "Rekordbox", "itunes": "iTunes", "tidal": "Tidal", "navidrome": "Navidrome", "deck": "Deck",
-                  "colors": "Farben",
-                  "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
-        if wanted in labels:
-            notebook.set_current_page(labels.index(wanted))
+            page_keys.append("shortcuts")
+        content = Gtk.Box()
+        self._stack = Gtk.Stack(hexpand=True, transition_type=Gtk.StackTransitionType.NONE)
+        for key, page in zip(page_keys, pages):
+            self._stack.add_named(page, key)
+        self._sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, css_classes=["navigation-sidebar"])
+        self._sidebar.set_header_func(self._sidebar_header)
+        self._rows = {}
+        for group, entries in SIDEBAR:
+            for key, title in entries:
+                if key not in page_keys:
+                    continue
+                row = Gtk.ListBoxRow()
+                row.set_child(Gtk.Label(label=title, xalign=0, margin_start=6, margin_end=12))
+                row.key, row.group = key, group
+                self._sidebar.append(row)
+                self._rows[key] = row
+        self._sidebar.connect("row-selected", lambda _l, row: row and self._stack.set_visible_child_name(row.key))
+        side = Gtk.ScrolledWindow(child=self._sidebar, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                  propagate_natural_width=True)
+        content.append(side)
+        content.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        content.append(self._stack)
+        self.show_page(tab if tab in self._rows else "general")
         self._expert.update()
-        _wrap_dialog(self, notebook, self._on_ok, start=self._expert.widget())   # in jedem Reiter erreichbar
+        _wrap_dialog(self, content, self._on_ok, start=self._expert.widget())   # auf jeder Seite erreichbar
+
+    def show_page(self, key):
+        """Seite key zeigen (und in der Seitenleiste markieren)."""
+        row = self._rows.get(key)
+        if row is not None:
+            self._sidebar.select_row(row)
+            self._stack.set_visible_child_name(key)
+
+    @staticmethod
+    def _sidebar_header(row, before):
+        """Überschrift über dem ersten Eintrag einer Gruppe."""
+        if row.group and (before is None or before.group != row.group):
+            label = Gtk.Label(label=row.group, xalign=0, margin_start=6, margin_top=10, margin_bottom=2)
+            label.add_css_class("heading")
+            label.add_css_class("dim-label")
+            row.set_header(label)
+        else:
+            row.set_header(None)
 
     # ---------- Reiter ----------
     def _general_page(self, settings):
@@ -733,7 +769,7 @@ class PreferencesWindow(Gtk.Window):
         self._folder.remove_css_class("error")
         if managed and not folder:
             self._folder.add_css_class("error")         # Pflichtfeld
-            self._notebook.set_current_page(0)
+            self.show_page("general")
             self._folder.grab_focus()
             return
         text = self._exceptions_text()
