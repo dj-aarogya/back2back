@@ -33,8 +33,9 @@ def crossfade_gains(x):
 
 
 class DeckStrip(Gtk.Box):
-    """Eine Spur: Buchstabe, Abspielen/Pause, Cue, Titel, Zeit und Wellenform des Decks. Bei
-    Deck B steht die Kopfzeile unter der Wellenform, damit beide Wellenformen aneinanderliegen."""
+    """Eine Spur: Abspielen/Pause, Cue, Titel, Zeit und Wellenform des Decks. Bei Deck B steht die
+    Kopfzeile unter der Wellenform, damit beide Wellenformen aneinanderliegen. Die Taste zur Wahl
+    des Decks (select) setzt MixView an den Crossfader."""
 
     def __init__(self, index, deck, player, on_activate):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -60,7 +61,7 @@ class DeckStrip(Gtk.Box):
         self._title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self._time = Gtk.Label(xalign=1, width_chars=16)
         self._time.add_css_class("numeric")
-        for widget in (self.select, self._play, self._cue, self._title, self._time):
+        for widget in (self._play, self._cue, self._title, self._time):    # select: am Crossfader
             head.append(widget)
 
         self.view = WaveformView(detail=True, window=WINDOW, height=72)
@@ -198,10 +199,10 @@ class MixView(Gtk.Box):
         center = Gtk.GestureClick()
         center.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.fader.set_value(0.5))
         self.fader.add_controller(center)
-        fader_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        fader_box.append(Gtk.Label(label="A"))
+        fader_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        fader_box.append(self.strips[0].select)          # Deck wählen: A oben, B unten
         fader_box.append(self.fader)
-        fader_box.append(Gtk.Label(label="B"))
+        fader_box.append(self.strips[1].select)
         tracks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         tracks.append(self.strips[0])
         tracks.append(self.strips[1])
