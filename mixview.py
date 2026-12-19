@@ -1,10 +1,12 @@
-"""Zwei Decks zum Vorbereiten von Übergängen: je Deck eine Spur (Titel, Abspielen, Zeit, Wellenform
-mit Raster und Cues) und dazwischen ein Crossfader. Darunter der Editor (deckpanel.DeckPanel) des
-aktiven Decks; Tastenkürzel wirken ebenfalls auf das aktive Deck.
+"""Die Decks unten im Fenster (statt einer Player-Leiste): je Deck eine Spur mit Abspielen/Pause,
+Cue, Titel, Zeit, Loop- und Memory-Cue-Tasten, einer Übersicht des ganzen Tracks und einem
+Ausschnitt um die Abspielposition. Mit zwei Decks liegen die Ausschnitte von A und B direkt
+untereinander, links daneben der Crossfader mit den Tasten zur Wahl des aktiven Decks. Der Editor
+(deckpanel.DeckPanel) zeigt das aktive Deck; Tastenkürzel wirken ebenfalls darauf.
 
-Die Wellenformen der Spuren kommen aus dem Zwischenspeicher der Analyse oder werden im Hintergrund
-berechnet. Beide Ausschnitte zeigen dieselbe Zeitspanne um die Abspielposition, sodass man sieht,
-ob die Beats übereinanderliegen.
+Die Wellenformen kommen aus dem Zwischenspeicher der Analyse oder werden beim ersten Laden eines
+Tracks im Hintergrund berechnet. Beide Ausschnitte zeigen dieselbe Zeitspanne, sodass man sieht, ob
+die Beats übereinanderliegen.
 """
 import math
 import threading
@@ -14,6 +16,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, GObject, Pango
 
 import analysis
+import covers
+from deckcontrols import DeckControls
 from waveform import WaveformView
 
 NAMES = ("A", "B")
@@ -33,9 +37,10 @@ def crossfade_gains(x):
 
 
 class DeckStrip(Gtk.Box):
-    """Eine Spur: Abspielen/Pause, Cue, Titel, Zeit und Wellenform des Decks. Bei Deck B steht die
-    Kopfzeile unter der Wellenform, damit beide Wellenformen aneinanderliegen. Die Taste zur Wahl
-    des Decks (select) setzt MixView an den Crossfader."""
+    """Eine Spur: Kopfzeile (Abspielen/Pause, Cue, Cover, Titel, Zeit, Loop- und Memory-Cue-Tasten),
+    Übersicht und Ausschnitt der Wellenform. Bei Deck B steht alles in umgekehrter Reihenfolge,
+    damit die Ausschnitte von A und B aneinanderliegen. Die Taste zur Wahl des Decks (select) setzt
+    MixView an den Crossfader."""
 
     def __init__(self, index, deck, player, on_activate):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -58,22 +63,27 @@ class DeckStrip(Gtk.Box):
         cue_click.connect("released", lambda *_a: self.deck.cue_release())
         cue_click.connect("cancel", lambda *_a: self.deck.cue_release())
         self._cue.add_controller(cue_click)
-        self._title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-        self._time = Gtk.Label(xalign=1, width_chars=16)
+        self._cover = Gtk.Image(pixel_size=28, icon_name="audio-x-generic-symbolic")
+        self._title = Gtk.Label(xalign=0, hexpand=True, width_chars=14, ellipsize=Pango.EllipsizeMode.END)
+        self._time = Gtk.Label(xalign=1, width_chars=15)
         self._time.add_css_class("numeric")
-        for widget in (self._play, self._cue, self._title, self._time):    # select: am Crossfader
+        for widget in (self._play, self._cue, self._cover, self._title, self._time,
+                       DeckControls(deck, player)):                      # select: am Crossfader
             head.append(widget)
 
-        self.view = WaveformView(detail=True, window=WINDOW, height=72)
-        self.view.connect("seek-requested", lambda _v, t: self._seek(t))
+        self.overview = WaveformView(detail=False, height=20)
+        self.view = WaveformView(detail=True, window=WINDOW, height=60)
+        for view in (self.overview, self.view):
+            view.connect("seek-requested", lambda _v, t: self._seek(t))
+            view.connect("scrub-changed", self._on_scrub)
         self.view.connect("step-requested", lambda _v, direction, bar: deck.jump_beats(direction * (4 if bar else 1)))
-        self.view.connect("scrub-changed", self._on_scrub)
-        for widget in ((self.view, head) if index else (head, self.view)):
+        parts = (head, self.overview, self.view)
+        for widget in (reversed(parts) if index else parts):
             self.append(widget)
         self._scrub_resume = False
 
         player.connect("track-changed", lambda _p: self._on_track_changed())
-        player.connect("loop-changed", lambda _p: self.view.set_active_loop(player.loop))
+        player.connect("loop-changed", lambda _p: self._refresh_marks())
         deck.connect(on_change=self._refresh_marks)
         self._on_track_changed()
 
@@ -118,14 +128,20 @@ class DeckStrip(Gtk.Box):
         self._title.set_label("– leer –" if track is None
                               else (f"{track.artist} – {track.title}" if track.artist else track.title))
         self._title.set_tooltip_text(self._title.get_label())
-        self.view.set_data(None, 0.0)
-        self.view.message = "Keine Wellenform" if track is None else "Wellenform wird berechnet …"
+        texture = covers.load_texture(track.cover_path()) if track is not None else None
+        if texture is not None:
+            self._cover.set_from_paintable(texture)
+        else:
+            self._cover.set_from_icon_name("audio-x-generic-symbolic")
+        for view in (self.overview, self.view):
+            view.set_data(None, 0.0)
+            view.message = "" if track is None else "Wellenform wird berechnet …"
         self._refresh_marks()
         if track is None or not track.path:
             return
         cached = analysis.load_cached_waveform(track.path)
         if cached is not None:
-            self.view.set_data(*cached)
+            self._set_waveform(cached)
         else:
             self._compute(track)
 
@@ -149,23 +165,31 @@ class DeckStrip(Gtk.Box):
             self._jobs.discard(path)
             if self._loaded is track:
                 if data is not None:
-                    self.view.set_data(*data)
+                    self._set_waveform(data)
                 else:
-                    self.view.message = "Wellenform nicht verfügbar"
-                    self.view.queue_draw()
+                    for view in (self.overview, self.view):
+                        view.message = "Wellenform nicht verfügbar"
+                        view.queue_draw()
             return GLib.SOURCE_REMOVE
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _set_waveform(self, data):
+        for view in (self.overview, self.view):
+            view.set_data(*data)
+
     def _refresh_marks(self):
         track = self.deck.track
-        self.view.set_grid(track.grid if track else None)
-        self.view.set_cues(track.cues if track else [])
-        self.view.set_active_loop(self.player.loop)
+        for view in (self.overview, self.view):
+            view.set_grid(track.grid if track else None)
+            view.set_cues(track.cues if track else [])
+            view.set_active_loop(self.player.loop)
 
     def tick(self):
         t = self.player.position() if self.player.track is not None else 0.0
         self.view.set_position(t)
+        self.overview.set_position(t)
+        self.overview.view_range = (t - WINDOW / 2, t + WINDOW / 2)
         duration = self.view.duration or self.player.duration
         self._time.set_label(f"{fmt_time(t)} / {fmt_time(duration)}" if self.player.track else "")
         self._play.set_icon_name("media-playback-pause-symbolic" if self.player.mode == "playing"
@@ -175,58 +199,88 @@ class DeckStrip(Gtk.Box):
 
 
 class MixView(Gtk.Box):
-    """Spuren A und B mit Crossfader, darunter der Editor des aktiven Decks.
+    """Die Decks unten im Fenster: Spuren A (und B) mit Crossfader, rechts Lautstärke und die
+    Umschalter. Der Editor des aktiven Decks (self.editors) gehört in den aufklappbaren Bereich
+    darüber.
 
-    decks: [(Deck, PlayerBar)] für A und B; panels: die Editoren dazu (oder None, wenn numpy/Cairo
-    fehlen). Signal "active-changed" (int) meldet den Wechsel des aktiven Decks."""
-    __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,))}
+    decks: [(Deck, PlayerBar)] für A und B; panels: die Editoren dazu; extra: Widgets für die rechte
+    Spalte (z. B. die „Deck“-Taste); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
+    Änderungen am Regler. Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
+    __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
+                    "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
-    def __init__(self, decks, panels, fader=0.0):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                         margin_top=8, margin_start=12, margin_end=12)
+    def __init__(self, decks, panels, two=True, extra=(), volume=80, muted=False, on_volume=None):
+        super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
+        self.two = bool(two)
+        self._on_volume = on_volume or (lambda v, m: None)
         self.strips = [DeckStrip(i, deck, player, self.set_active) for i, (deck, player) in enumerate(decks)]
 
-        # Senkrechter Crossfader neben den Spuren: oben nur A, unten nur B
+        # Senkrechter Crossfader links: oben nur A, unten nur B; darüber und darunter die Deck-Wahl
         self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 1.0, 0.01)
         self.fader.set_draw_value(False)
         self.fader.set_vexpand(True)
         self.fader.add_mark(0.5, Gtk.PositionType.RIGHT, None)
-        self.fader.set_value(fader)
+        self.fader.set_value(0.0)
         self.fader.set_tooltip_text("Crossfader: oben nur A, unten nur B. Doppelklick: Mitte")
         self.fader.connect("value-changed", lambda _s: self.apply_fader())
         center = Gtk.GestureClick()
         center.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.fader.set_value(0.5))
         self.fader.add_controller(center)
-        fader_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        fader_box.append(self.strips[0].select)          # Deck wählen: A oben, B unten
-        fader_box.append(self.fader)
-        fader_box.append(self.strips[1].select)
-        tracks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        self._fader_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self._fader_box.append(self.strips[0].select)
+        self._fader_box.append(self.fader)
+        self._fader_box.append(self.strips[1].select)
+
+        tracks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
+                         valign=Gtk.Align.CENTER)
         tracks.append(self.strips[0])
         tracks.append(self.strips[1])
-        mix = Gtk.Box(spacing=8)
-        mix.append(fader_box)
-        mix.append(tracks)
-        self.append(mix)
+
+        # Rechts: Umschalter und Lautstärke (gilt für beide Decks)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+        self.mode_button = Gtk.ToggleButton(label="2 Decks", active=self.two,
+                                            tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
+        self.mode_button.connect("toggled", lambda b: self.set_two(b.get_active()))
+        for widget in (*extra, self.mode_button):
+            side.append(widget)
+        self._mute = Gtk.ToggleButton(icon_name="audio-volume-high-symbolic", tooltip_text="Stumm",
+                                      active=bool(muted))
+        self._mute.connect("toggled", lambda _b: self._volume_changed())
+        self._volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self._volume.set_draw_value(False)
+        self._volume.set_size_request(90, -1)
+        self._volume.set_tooltip_text("Lautstärke")
+        self._volume.set_value(volume)
+        self._volume.connect("value-changed", lambda _s: self._volume_changed())
+        volume_row = Gtk.Box(spacing=4)
+        volume_row.append(self._mute)
+        volume_row.append(self._volume)
+        side.append(volume_row)
+        self._update_mute_icon()
+
+        self.append(self._fader_box)
+        self.append(tracks)
+        self.append(side)
 
         self.editors = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)
         for i, panel in enumerate(panels):
             if panel is not None:
                 self.editors.add_named(panel, NAMES[i])
-        self.append(Gtk.Separator(margin_top=4))
-        self.append(self.editors)
 
         for _deck, player in decks:
             player.connect("track-changed", lambda _p: self.apply_fader())
         self.strips[0].select.set_active(True)
         for strip in self.strips[1:]:
             strip.select.set_group(self.strips[0].select)
-        self.apply_fader()
+        self._show_mode()
         GLib.timeout_add(40, self._tick)
 
+    # ---------- Decks ----------
     def set_active(self, index):
+        if not self.two:
+            index = 0
         if index == self.active and self.strips[index].select.get_active():
             return
         self.active = index
@@ -236,16 +290,58 @@ class MixView(Gtk.Box):
             self.editors.set_visible_child_name(NAMES[index])
         self.emit("active-changed", index)
 
+    def set_two(self, two):
+        """Zwei Decks oder eins. Mit einem Deck hält B an, und A spielt voll."""
+        two = bool(two)
+        if two != self.mode_button.get_active():
+            self.mode_button.set_active(two)         # ruft set_two erneut auf
+            return
+        if two == self.two:
+            return
+        self.two = two
+        if not two:
+            player_b = self.decks[1][1]
+            if player_b.mode == "playing":
+                player_b.toggle()
+            self.set_active(0)
+        self._show_mode()
+        self.emit("mode-changed", two)
+
+    def _show_mode(self):
+        self.strips[1].set_visible(self.two)
+        self._fader_box.set_visible(self.two)
+        self.apply_fader()
+
     def apply_fader(self):
-        """Crossfader auf die Player anwenden. Ist Deck B leer, spielt A immer voll."""
+        """Crossfader auf die Player anwenden. Mit einem Deck oder leerem Deck B spielt A voll."""
         a, b = crossfade_gains(self.fader.get_value())
-        if self.decks[1][1].track is None:
+        if not self.two:
+            a, b = 1.0, 0.0
+        elif self.decks[1][1].track is None:
             a = 1.0
         self.decks[0][1].set_gain(a)
         self.decks[1][1].set_gain(b)
 
+    # ---------- Lautstärke ----------
+    def _volume_changed(self):
+        self._update_mute_icon()
+        self._on_volume(int(self._volume.get_value()), self._mute.get_active())
+
+    def _update_mute_icon(self):
+        value = self._volume.get_value()
+        if self._mute.get_active() or value == 0:
+            icon = "audio-volume-muted-symbolic"
+        elif value < 34:
+            icon = "audio-volume-low-symbolic"
+        elif value < 67:
+            icon = "audio-volume-medium-symbolic"
+        else:
+            icon = "audio-volume-high-symbolic"
+        self._mute.set_icon_name(icon)
+
     def _tick(self):
         if self.get_mapped():
             for strip in self.strips:
-                strip.tick()
+                if strip.get_visible():
+                    strip.tick()
         return GLib.SOURCE_CONTINUE

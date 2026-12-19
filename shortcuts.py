@@ -34,7 +34,7 @@ SHORTCUTS = [
     ("Takt zurück", ["<Alt><Shift>Left"], "bar_back"),
     ("Takt vor", ["<Alt><Shift>Right"], "bar_forward"),
     ("Tap-Tempo", ["t"], "tap"),
-    ("Deck-Panel ein-/ausblenden", ["d"], "toggle_deck"),
+    ("Deck-Editor ein-/ausblenden", ["d"], "toggle_deck"),
     ("Markierten Track in Deck A laden", ["<Shift>a"], "load_a"),
     ("Markierten Track in Deck B laden", ["<Shift>b"], "load_b"),
     ("Aktives Deck wechseln (A/B)", ["x"], "switch_deck"),
