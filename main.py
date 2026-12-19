@@ -148,7 +148,7 @@ def on_activate(app):
     for d in decks:
         apply_deck_settings(d, settings)
     GLib.timeout_add(15, lambda: [d.poll() for d in decks] and True)    # Auto-Loops beim Überschreiten ihres Anfangs
-    deck_toggle = Gtk.ToggleButton(label="Deck", tooltip_text="Editor des aktiven Decks ein-/ausblenden (D)")
+    deck_toggle = Gtk.ToggleButton(label="Editor", tooltip_text="Editor des aktiven Decks (Cues, Loops, Beatgrid, Analyse) ein-/ausblenden (D)")
     # vexpand=False: sonst gibt das Panel (dessen Inhalt Platz beansprucht) dem Revealer einen
     # Anteil am freien Platz, und die Tabelle schließt nicht mehr bündig mit der Player-Leiste ab
     deck_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,

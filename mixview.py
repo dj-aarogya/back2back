@@ -204,7 +204,7 @@ class MixView(Gtk.Box):
     darüber.
 
     decks: [(Deck, PlayerBar)] für A und B; panels: die Editoren dazu; extra: Widgets für die rechte
-    Spalte (z. B. die „Deck“-Taste); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
+    Spalte (z. B. die „Editor“-Taste); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
     Änderungen am Regler. Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
                     "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
@@ -239,27 +239,34 @@ class MixView(Gtk.Box):
         tracks.append(self.strips[1])
 
         # Rechts: Umschalter und Lautstärke (gilt für beide Decks)
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+        side = Gtk.Box(spacing=6)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
         self.mode_button = Gtk.ToggleButton(label="2 Decks", active=self.two,
                                             tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
         self.mode_button.connect("toggled", lambda b: self.set_two(b.get_active()))
         for widget in (*extra, self.mode_button):
-            side.append(widget)
+            buttons.append(widget)
+        side.append(buttons)
         self._mute = Gtk.ToggleButton(icon_name="audio-volume-high-symbolic", tooltip_text="Stumm",
                                       active=bool(muted))
         self._mute.connect("toggled", lambda _b: self._volume_changed())
-        self._volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self._volume = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0, 100, 1)
+        self._volume.set_inverted(True)                                   # oben laut
         self._volume.set_draw_value(False)
-        self._volume.set_size_request(90, -1)
+        self._volume.set_vexpand(True)
+        self._volume.set_size_request(-1, 60)
         self._volume.set_tooltip_text("Lautstärke")
         self._volume.set_value(volume)
         self._volume.connect("value-changed", lambda _s: self._volume_changed())
-        volume_row = Gtk.Box(spacing=4)
-        volume_row.append(self._mute)
-        volume_row.append(self._volume)
-        side.append(volume_row)
+        volume_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Regler, darunter Stumm
+        volume_col.append(self._volume)
+        volume_col.append(self._mute)
+        side.append(volume_col)
         self._update_mute_icon()
 
+        # Fader und Lautstärke wachsen nur auf die Höhe der Spuren; die Leiste selbst wächst nicht mit
+        # (vexpand der Regler würde sonst bis zum Fenster durchschlagen)
+        self.set_vexpand(False)
         self.append(self._fader_box)
         self.append(tracks)
         self.append(side)
