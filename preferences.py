@@ -4,7 +4,7 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gio, GLib
+from gi.repository import Gtk, Gio, GLib, GObject
 
 import expert
 import externalsync as ex
@@ -30,8 +30,8 @@ MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
 SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
                           ("startup", "Beim Start"), ("backups", "Sicherungen"))),
-           ("Abgleich", (("purchases", "Download-Ordner"), ("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"),
-                         ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"),
+           ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("itunes", "iTunes"),
+                         ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
                          ("network", "Netzwerk"))),
            ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
 DEFAULT_BACKUP_KEEP = 10
@@ -62,6 +62,26 @@ def _box(*children):
     for child in children:
         box.append(child)
     return box
+
+
+def _row(text, widget):
+    box = Gtk.Box(spacing=8)
+    box.append(Gtk.Label(label=text))
+    box.append(widget)
+    return box
+
+
+def _mirror(widget, label=None):
+    """Zweites Bedienelement für dieselbe Einstellung (auf „Beim Start“): Häkchen bzw. Auswahl
+    bleiben in beiden Richtungen gleich, gelesen wird das Original."""
+    flags = GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE
+    if isinstance(widget, Gtk.CheckButton):
+        copy = Gtk.CheckButton(label=label or widget.get_label())
+        widget.bind_property("active", copy, "active", flags)
+    else:
+        copy = Gtk.DropDown(model=widget.get_model())
+        widget.bind_property("selected", copy, "selected", flags)
+    return copy
 
 
 def _heading(text):
@@ -356,12 +376,12 @@ class PreferencesWindow(Gtk.Window):
         current = settings.get(syncdialog.AUTO_SETTING, "ask")
         self._rb_auto.set_selected(auto_keys.index(current) if current in auto_keys else 1)
         rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe "
-                        "Stelle. Der automatische Abgleich nimmt die Einstellungen unten, ohne Vorschau.")
+                        "Stelle. „Automatisch“ gleicht mit den Einstellungen unten ab, ohne Vorschau.")
 
         return (
             _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
-            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row, rb_note,
-                  self._start_link("Prüfung beim Programmstart"),
+            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row,
+                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._rb_auto), rb_note,
                   _heading("Übernehmen"), *rb_boxes, ms_row,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
                                      "rekordbox")),
@@ -381,7 +401,7 @@ class PreferencesWindow(Gtk.Window):
         note = (f"Leer lassen, um sie automatisch zu finden (gefunden: {found})." if found else
                 "Leer lassen, um sie an den üblichen Orten zu suchen (z. B. ~/.mixxx/mixxxdb.sqlite, "
                 "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
-        self._mixxx_auto = Gtk.CheckButton(label="Mit Mixxx abgleichen",
+        self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
         self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
         # Basis-Pfad unter Mediathek geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
@@ -391,9 +411,9 @@ class PreferencesWindow(Gtk.Window):
         self._folder.connect("changed", base_now)
         holder = _box(self._mixxx_opts)
         holder.set_margin_start(24)
-        self._mixxx_auto.connect("toggled", lambda c: holder.set_sensitive(c.get_active()))
-        holder.set_sensitive(self._mixxx_auto.get_active())
-        return [_heading("Automatischer Abgleich"), self._start_link("Ein- und ausschalten"), holder,
+        self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
+        holder.set_visible(self._mixxx_auto.get_active())
+        return [_heading("Abgleich"), self._mixxx_auto, holder,
                 _heading("Datenbank"), row,
                 _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
 
@@ -564,7 +584,11 @@ class PreferencesWindow(Gtk.Window):
                   "EnableReportRealPaths eingeschaltet sein. Verglichen wird dann das Pfadende (Ordner "
                   "und Dateiname), wo die Musik auf dem Server liegt, ist egal. Sonst wird über "
                   "Artist, Titel, Dauer und Album zugeordnet."),
-            self._start_link("Automatischer Abgleich"), expert_box)
+            _heading("Automatisch"), _row("Abgleichen", self._nd_auto),
+            _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster. „Nach "
+                  "Änderungen“ heißt: eine Minute nach der letzten Änderung an Playlists, Favoriten "
+                  "oder Bewertungen. Ist der Server nicht erreichbar, wird das still übergangen."),
+            expert_box)
 
     def _navidrome_auth(self):
         password = self._nd_password.get_text()
@@ -631,13 +655,13 @@ class PreferencesWindow(Gtk.Window):
             grid.attach(entry, 1, row, 1, 1)
             grid.attach(browse, 2, row, 1, 1)
             self._purchase_entries[key] = entry
-        self._purchase_auto = Gtk.CheckButton(label="Neue Käufe aus den Download-Ordnern übernehmen",
+        self._purchase_auto = Gtk.CheckButton(label="Beim Start neue Käufe automatisch übernehmen",
                                               active=bool(settings.get(purchases.AUTO_SETTING)))
         return _page(
             _heading("Download-Ordner"),
             _note("Neue Audiodateien in diesen Ordnern werden als gekaufte Datei übernommen. "
                   "ZIP-Archive werden entpackt."),
-            grid, self._start_link("Automatisch übernehmen"),
+            grid, self._purchase_auto,
             _note("Die Übernahme ignoriert bereits übernommene Dateien, auch wenn der Track im "
                   "Nachhinein aus der Mediathek gelöscht wurde."))
 
@@ -659,20 +683,9 @@ class PreferencesWindow(Gtk.Window):
 
         dialog.select_folder(self, None, done)
 
-    def _start_link(self, text):
-        """Verweis auf die Seite „Beim Start“, wo die automatischen Abgleiche gesammelt sind."""
-        link = Gtk.LinkButton(label=f"{text}: „Allgemein → Beim Start“", halign=Gtk.Align.START)
-        link.connect("activate-link", lambda _l: self.show_page("startup") or True)
-        return link
-
     def _startup_page(self):
-        """Was beim Programmstart von selbst geschieht (die Schalter entstehen auf den Abgleich-Seiten)."""
-        def row(text, widget):
-            box = Gtk.Box(spacing=8)
-            box.append(Gtk.Label(label=text))
-            box.append(widget)
-            return box
-
+        """Was beim Programmstart von selbst geschieht: dieselben Schalter wie auf den Abgleich-Seiten
+        (gespiegelt, siehe _mirror)."""
         nd_hint = _note("Navidrome ist noch nicht eingerichtet („Abgleich → Navidrome“).")
         nd_hint.set_visible(not na.configured({na.URL_SETTING: self._nd_url.get_text(),
                                                na.USER_SETTING: self._nd_user.get_text(),
@@ -680,16 +693,14 @@ class PreferencesWindow(Gtk.Window):
         return _page(
             _heading("Beim Programmstart"),
             _note("Das geschieht kurz nach dem Öffnen des Fensters, ohne Abgleichsfenster."),
-            self._mixxx_auto,
+            _mirror(self._mixxx_auto, "Mit Mixxx abgleichen"),
             _note("Mit den Einstellungen unter „Abgleich → Mixxx“. Mixxx muss geschlossen sein."),
-            row("Neuere rekordbox.xml:", self._rb_auto),
+            _row("Neuere rekordbox.xml:", _mirror(self._rb_auto)),
             _note("Gemeint ist eine rekordbox.xml, die neuer ist als beim letzten Abgleich."),
-            row("Mit Navidrome abgleichen:", self._nd_auto),
-            _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster. „Nach "
-                  "Änderungen“ heißt: eine Minute nach der letzten Änderung an Playlists, Favoriten "
-                  "oder Bewertungen. Ist der Server nicht erreichbar, wird das still übergangen."),
+            _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
+            _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster."),
             nd_hint,
-            self._purchase_auto,
+            _mirror(self._purchase_auto, "Neue Käufe aus den Download-Ordnern übernehmen"),
             _note("Aus den Ordnern unter „Abgleich → Download-Ordner“."))
 
     def _backups_page(self, settings):
