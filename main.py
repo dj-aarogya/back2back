@@ -148,7 +148,7 @@ def on_activate(app):
     for d in decks:
         apply_deck_settings(d, settings)
     GLib.timeout_add(15, lambda: [d.poll() for d in decks] and True)    # Auto-Loops beim Überschreiten ihres Anfangs
-    deck_toggle = Gtk.ToggleButton(label="Editor", tooltip_text="Editor des aktiven Decks (Cues, Loops, Beatgrid, Analyse) ein-/ausblenden (D)")
+    deck_toggle = Gtk.ToggleButton(label="Details", tooltip_text="Details des aktiven Decks: Cues, Loops, Beatgrid, Analyse (D)")
     # vexpand=False: sonst gibt das Panel (dessen Inhalt Platz beansprucht) dem Revealer einen
     # Anteil am freien Platz, und die Tabelle schließt nicht mehr bündig mit der Player-Leiste ab
     deck_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
@@ -171,7 +171,7 @@ def on_activate(app):
         from deckpanel import DeckPanel                         # braucht numpy und Cairo
         from mixview import MixView
         mix_view = MixView(list(zip(decks, players)), [DeckPanel(d, p) for d, p in zip(decks, players)],
-                           two=settings.get("two_decks", True), extra=(deck_toggle,),
+                           two=settings.get("two_decks", True), details=deck_toggle,
                            volume=player.volume, muted=player.muted, on_volume=on_mix_volume)
         mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
         mix_view.connect("mode-changed", on_mix_mode)

@@ -203,13 +203,14 @@ class MixView(Gtk.Box):
     Umschalter. Der Editor des aktiven Decks (self.editors) gehört in den aufklappbaren Bereich
     darüber.
 
-    decks: [(Deck, PlayerBar)] für A und B; panels: die Editoren dazu; extra: Widgets für die rechte
-    Spalte (z. B. die „Editor“-Taste); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
+    decks: [(Deck, PlayerBar)] für A und B; panels: die Editoren dazu; details: ToggleButton, der den
+    aufklappbaren Bereich steuert (wird nicht angezeigt; MixView setzt je Deck eine eigene
+    „Details“-Taste davor, die das Deck aktiviert und den Bereich öffnet); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
     Änderungen am Regler. Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
                     "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
-    def __init__(self, decks, panels, two=True, extra=(), volume=80, muted=False, on_volume=None):
+    def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
@@ -238,14 +239,28 @@ class MixView(Gtk.Box):
         tracks.append(self.strips[0])
         tracks.append(self.strips[1])
 
-        # Rechts: Umschalter und Lautstärke (gilt für beide Decks)
+        # Rechts: „Details“ je Deck auf Höhe seiner Kopfzeile (wie die Deck-Wahl links), dazwischen
+        # der Umschalter 1/2 Decks; ganz rechts die Lautstärke (gilt für beide Decks)
         side = Gtk.Box(spacing=6)
-        buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._details = details or Gtk.ToggleButton()
+        self._syncing = False
+        self.detail_buttons = []
+        for i in range(2):
+            button = Gtk.ToggleButton(label="Details", tooltip_text=f"Details von Deck {NAMES[i]}: Cues, "
+                                      "Loops, Beatgrid, Analyse (D)", valign=Gtk.Align.START)
+            button.connect("toggled", self._on_detail_toggled, i)
+            self.detail_buttons.append(button)
+        self.detail_buttons[1].set_valign(Gtk.Align.END)
+        self._details.connect("toggled", lambda _b: self._sync_details())
         self.mode_button = Gtk.ToggleButton(label="2 Decks", active=self.two,
                                             tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
         self.mode_button.connect("toggled", lambda b: self.set_two(b.get_active()))
-        for widget in (*extra, self.mode_button):
-            buttons.append(widget)
+        middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, valign=Gtk.Align.CENTER)
+        middle.append(self.mode_button)
+        buttons.append(self.detail_buttons[0])
+        buttons.append(middle)
+        buttons.append(self.detail_buttons[1])
         side.append(buttons)
         self._mute = Gtk.ToggleButton(icon_name="audio-volume-high-symbolic", tooltip_text="Stumm",
                                       active=bool(muted))
@@ -295,7 +310,30 @@ class MixView(Gtk.Box):
             self.strips[index].select.set_active(True)
         if self.editors.get_child_by_name(NAMES[index]) is not None:
             self.editors.set_visible_child_name(NAMES[index])
+        self._sync_details()
         self.emit("active-changed", index)
+
+    def _on_detail_toggled(self, button, index):
+        """Details eines Decks: aktiviert das Deck und öffnet den Bereich; nochmal klicken schließt."""
+        if self._syncing:
+            return
+        if button.get_active():
+            self.set_active(index)
+            if self._details.get_active():
+                self._sync_details()                 # nur das Deck gewechselt
+            else:
+                self._details.set_active(True)
+        else:
+            self._details.set_active(False)
+
+    def _sync_details(self):
+        """Gedrückt ist die Details-Taste des aktiven Decks, solange der Bereich offen ist."""
+        self._syncing = True
+        try:
+            for i, button in enumerate(self.detail_buttons):
+                button.set_active(self._details.get_active() and i == self.active)
+        finally:
+            self._syncing = False
 
     def set_two(self, two):
         """Zwei Decks oder eins. Mit einem Deck hält B an, und A spielt voll."""
@@ -317,6 +355,8 @@ class MixView(Gtk.Box):
     def _show_mode(self):
         self.strips[1].set_visible(self.two)
         self._fader_box.set_visible(self.two)
+        self.detail_buttons[1].set_visible(self.two)
+        self.detail_buttons[0].set_valign(Gtk.Align.START if self.two else Gtk.Align.CENTER)
         self.apply_fader()
 
     def apply_fader(self):
