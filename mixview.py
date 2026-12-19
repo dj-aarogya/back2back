@@ -33,7 +33,8 @@ def crossfade_gains(x):
 
 
 class DeckStrip(Gtk.Box):
-    """Eine Spur: Buchstabe, Titel, Abspielen/Pause, Zeit und Wellenform des Decks."""
+    """Eine Spur: Buchstabe, Abspielen/Pause, Cue, Titel, Zeit und Wellenform des Decks. Bei
+    Deck B steht die Kopfzeile unter der Wellenform, damit beide Wellenformen aneinanderliegen."""
 
     def __init__(self, index, deck, player, on_activate):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -49,18 +50,25 @@ class DeckStrip(Gtk.Box):
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
                                 tooltip_text=f"Deck {NAMES[index]} abspielen / Pause")
         self._play.connect("clicked", lambda _b: self._toggle())
+        self._cue = Gtk.Button(label="Cue", tooltip_text="Cue-Taste wie am CDJ: halten spielt ab dem Cue, "
+                                                        "loslassen springt zurück")
+        cue_click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        cue_click.connect("pressed", lambda *_a: self.deck.cue_press())
+        cue_click.connect("released", lambda *_a: self.deck.cue_release())
+        cue_click.connect("cancel", lambda *_a: self.deck.cue_release())
+        self._cue.add_controller(cue_click)
         self._title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self._time = Gtk.Label(xalign=1, width_chars=16)
         self._time.add_css_class("numeric")
-        for widget in (self.select, self._play, self._title, self._time):
+        for widget in (self.select, self._play, self._cue, self._title, self._time):
             head.append(widget)
-        self.append(head)
 
         self.view = WaveformView(detail=True, window=WINDOW, height=72)
         self.view.connect("seek-requested", lambda _v, t: self._seek(t))
         self.view.connect("step-requested", lambda _v, direction, bar: deck.jump_beats(direction * (4 if bar else 1)))
         self.view.connect("scrub-changed", self._on_scrub)
-        self.append(self.view)
+        for widget in ((self.view, head) if index else (head, self.view)):
+            self.append(widget)
         self._scrub_resume = False
 
         player.connect("track-changed", lambda _p: self._on_track_changed())
@@ -79,7 +87,7 @@ class DeckStrip(Gtk.Box):
     def _toggle(self):
         if self.player.track is None:
             return
-        self.player.toggle()
+        self.deck.play_pause()                   # wie die Leertaste (übernimmt auch ein Cue-Vorhören)
 
     def _seek(self, seconds):
         track = self.player.track
@@ -162,6 +170,7 @@ class DeckStrip(Gtk.Box):
         self._play.set_icon_name("media-playback-pause-symbolic" if self.player.mode == "playing"
                                  else "media-playback-start-symbolic")
         self._play.set_sensitive(self.player.track is not None)
+        self._cue.set_sensitive(self.player.track is not None)
 
 
 class MixView(Gtk.Box):
@@ -178,24 +187,28 @@ class MixView(Gtk.Box):
         self.active = 0
         self.strips = [DeckStrip(i, deck, player, self.set_active) for i, (deck, player) in enumerate(decks)]
 
-        self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.01)
+        # Senkrechter Crossfader neben den Spuren: oben nur A, unten nur B
+        self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 1.0, 0.01)
         self.fader.set_draw_value(False)
-        self.fader.set_hexpand(True)
-        self.fader.add_mark(0.5, Gtk.PositionType.BOTTOM, None)
+        self.fader.set_vexpand(True)
+        self.fader.add_mark(0.5, Gtk.PositionType.RIGHT, None)
         self.fader.set_value(fader)
-        self.fader.set_tooltip_text("Crossfader: links nur A, rechts nur B. Doppelklick: Mitte")
+        self.fader.set_tooltip_text("Crossfader: oben nur A, unten nur B. Doppelklick: Mitte")
         self.fader.connect("value-changed", lambda _s: self.apply_fader())
         center = Gtk.GestureClick()
         center.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.fader.set_value(0.5))
         self.fader.add_controller(center)
-        fader_row = Gtk.Box(spacing=8, margin_start=40, margin_end=40)
-        fader_row.append(Gtk.Label(label="A"))
-        fader_row.append(self.fader)
-        fader_row.append(Gtk.Label(label="B"))
-
-        self.append(self.strips[0])
-        self.append(fader_row)
-        self.append(self.strips[1])
+        fader_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        fader_box.append(Gtk.Label(label="A"))
+        fader_box.append(self.fader)
+        fader_box.append(Gtk.Label(label="B"))
+        tracks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        tracks.append(self.strips[0])
+        tracks.append(self.strips[1])
+        mix = Gtk.Box(spacing=8)
+        mix.append(fader_box)
+        mix.append(tracks)
+        self.append(mix)
 
         self.editors = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)
         for i, panel in enumerate(panels):
