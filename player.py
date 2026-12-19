@@ -52,6 +52,12 @@ def make_sink(name):
     return None
 
 
+def _smooth_slaving(_bin, _sub, element):
+    """Audioausgaben, die einer fremden Uhr folgen müssen, per Resampling statt per Sprung nachführen."""
+    if element.find_property("slave-method") is not None:
+        Gst.util_set_object_arg(element, "slave-method", "resample")    # ohne GstAudio-Typelib
+
+
 def fmt_time(seconds):
     s = int(seconds)
     return f"{s // 60}:{s % 60:02d}"
@@ -211,9 +217,11 @@ class PlayerBar(Gtk.Box):
         if playbin is None:
             self.emit("error", "Das GStreamer-Element „playbin“ fehlt.\n" + GST_HINT)
             return False
-        # Alle Player laufen auf der Systemuhr: zwei gleichzeitig spielende Decks bleiben so
-        # zueinander synchron (die Ausgabe gleicht kleine Abweichungen der Soundkarte aus)
-        playbin.use_clock(Gst.SystemClock.obtain())
+        # Jede Pipeline läuft auf der Uhr ihrer Ausgabe: Spielen beide Decks über dasselbe Gerät,
+        # takten sie mit derselben Soundkarte und bleiben ohne Korrektur synchron. Eine
+        # aufgezwungene Systemuhr ließe die Ausgabe nachführen, standardmäßig per Sprung („skew“,
+        # hörbar). Muss doch nachgeführt werden (z. B. fremde Uhr), dann sanft per Resampling.
+        playbin.connect("deep-element-added", _smooth_slaving)
         # Albumcover in Tags sind für playbin ein Videostream: ins Leere leiten,
         # damit kein Videofenster aufgeht
         fake = Gst.ElementFactory.make("fakesink", "novideo")
