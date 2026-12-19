@@ -81,6 +81,7 @@ class DeckStrip(Gtk.Box):
         # Pitch-Fader wie am CDJ: oben langsamer, unten schneller; Mitte = Originaltempo
         self.pitch = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -self._range, self._range, 0.01)
         self.pitch.set_draw_value(False)
+        self.pitch.set_focus_on_click(False)     # Pfeiltasten bleiben bei der Tabelle
         self.pitch.set_vexpand(True)
         self.pitch.set_increments(0.05, 1.0)
         self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
@@ -143,7 +144,15 @@ class DeckStrip(Gtk.Box):
         spin = Gtk.SpinButton(adjustment=self.pitch.get_adjustment(), digits=2, climb_rate=0.05)
         grid.attach(Gtk.Label(label="Tempo (%)", xalign=0), 0, 0, 1, 1)
         grid.attach(spin, 1, 0, 2, 1)
-        grid.attach(Gtk.Label(label="Bereich", xalign=0), 0, 1, 1, 1)
+        # Alternativ Ziel-BPM eingeben (nur mit Beatgrid); daraus wird der Prozentwert
+        self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.1)
+        self._bpm_spin.set_digits(1)
+        self._bpm_syncing = False
+        self._bpm_spin.connect("value-changed", self._on_bpm_entered)
+        self.pitch.connect("value-changed", lambda _s: self._sync_bpm_spin())
+        grid.attach(Gtk.Label(label="BPM", xalign=0), 0, 1, 1, 1)
+        grid.attach(self._bpm_spin, 1, 1, 2, 1)
+        grid.attach(Gtk.Label(label="Bereich", xalign=0), 0, 2, 1, 1)
         first = None
         self._range_buttons = {}
         for column, value in enumerate(PITCH_RANGES, start=1):
@@ -154,11 +163,36 @@ class DeckStrip(Gtk.Box):
                 button.set_group(first)
             button.connect("toggled", lambda b, v=value: b.get_active() and self.set_range(v))
             self._range_buttons[value] = button
-            grid.attach(button, column, 1, 1, 1)
+            grid.attach(button, column, 2, 1, 1)
         original = Gtk.Button(label="Originaltempo")
         original.connect("clicked", lambda _b: self.reset_pitch())
-        grid.attach(original, 0, 2, 3, 1)
-        return Gtk.Popover(child=grid)
+        grid.attach(original, 0, 3, 3, 1)
+        popover = Gtk.Popover(child=grid)
+        popover.connect("show", lambda _p: self._sync_bpm_spin())
+        return popover
+
+    def _track_bpm(self):
+        grid = self.deck.grid if self.player.track is not None else None
+        return grid["bpm"] if grid else None
+
+    def _sync_bpm_spin(self):
+        bpm = self._track_bpm()
+        self._bpm_spin.set_sensitive(bpm is not None)
+        self._bpm_spin.set_tooltip_text(None if bpm else "Ohne Beatgrid keine BPM (erst analysieren)")
+        if bpm:
+            self._bpm_syncing = True
+            self._bpm_spin.set_value(bpm * (1.0 + self.pitch.get_value() / 100.0))
+            self._bpm_syncing = False
+
+    def _on_bpm_entered(self, spin):
+        bpm = self._track_bpm()
+        if self._bpm_syncing or not bpm:
+            return
+        percent = (spin.get_value() / bpm - 1.0) * 100.0
+        if abs(percent) > self._range:            # passt nicht in ±8 %: größeren Bereich nehmen
+            self.set_range(max(PITCH_RANGES))
+        self.pitch.set_value(percent)             # außerhalb des Bereichs begrenzt
+        self._sync_bpm_spin()
 
     def set_range(self, value):
         """Bereich des Pitch-Faders (±8 oder ±16 %); ein Wert außerhalb wird begrenzt."""
@@ -337,6 +371,7 @@ class MixView(Gtk.Box):
         # Senkrechter Crossfader links: oben nur A, unten nur B; darüber und darunter die Deck-Wahl
         self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 1.0, 0.01)
         self.fader.set_draw_value(False)
+        self.fader.set_focus_on_click(False)
         self.fader.set_vexpand(True)
         self.fader.add_mark(0.5, Gtk.PositionType.RIGHT, None)
         self.fader.set_value(0.0)
@@ -384,6 +419,7 @@ class MixView(Gtk.Box):
         self._volume = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0, 100, 1)
         self._volume.set_inverted(True)                                   # oben laut
         self._volume.set_draw_value(False)
+        self._volume.set_focus_on_click(False)
         self._volume.set_vexpand(True)
         self._volume.set_size_request(-1, 60)
         self._volume.set_tooltip_text("Lautstärke")
