@@ -25,6 +25,21 @@ WINDOW = 8.0                    # Sekunden im Ausschnitt der Spuren (Standard)
 ZOOM_RANGE = (2.0, 30.0)        # so weit lässt sich der Ausschnitt zoomen (Sekunden)
 ZOOM_STEP = 1.25                # Faktor je Raste / Tastendruck
 PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
+NUDGE = 0.04                    # Anschieben/Abbremsen: so viel schneller/langsamer, solange gedrückt
+CSS = b"""
+.deck-nudge { min-height: 20px; min-width: 0; padding: 0 4px; }
+"""
+_css_done = False
+
+
+def _install_css():
+    global _css_done
+    if not _css_done and Gdk.Display.get_default() is not None:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS, -1)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        _css_done = True
 RATE_DELAY = 60                 # ms: Fader-Bewegungen gesammelt an den Player geben
 
 
@@ -55,6 +70,8 @@ class DeckStrip(Gtk.Box):
         self._on_tempo = on_tempo or (lambda i, t: None)
         self._range = tempo.get("range") if tempo.get("range") in PITCH_RANGES else PITCH_RANGES[0]
         self._rate_pending = False
+        self._nudge = 0.0                        # Anschieben (+) / Abbremsen (−), solange gedrückt
+        _install_css()
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         self.index, self.deck, self.player = index, deck, player
         self._loaded = None                      # Track, dessen Wellenform gezeigt wird
@@ -111,7 +128,7 @@ class DeckStrip(Gtk.Box):
         player.set_keylock(self.keylock.get_active())
         self.keylock.connect("toggled", self._on_keylock)
 
-        for widget in (self._play, self._cue, self._cover, self._title, self._time, self._tempo,
+        for widget in (self._play, self._cue, self._cover, self._title, self._time,
                        DeckControls(deck, player), self.keylock):        # select: am Crossfader
             head.append(widget)
 
@@ -131,17 +148,32 @@ class DeckStrip(Gtk.Box):
         for widget in (reversed(parts) if index else parts):
             content.append(widget)
         self.append(content)
-        # Rechts: Details-Taste (setzt MixView) und darunter der Pitch-Fader, bei B umgekehrt
-        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.side.append(self.pitch)
-        self.append(self.side)
+        self.append(self.pitch)
+
+        # Für die rechte Spalte (setzt MixView): Details-Taste, Tempo, Anschieben/Abbremsen;
+        # bei B in umgekehrter Reihenfolge
+        nudge = Gtk.Box(spacing=4, homogeneous=True)
+        for label, factor, tip in (("−", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
+                                   ("+", NUDGE, "Anschieben: schneller, solange gedrückt")):
+            button = Gtk.Button(label=label, tooltip_text=tip)
+            button.add_css_class("deck-nudge")
+            hold = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            hold.connect("pressed", lambda *_a, f=factor: self.set_nudge(f))
+            hold.connect("released", lambda *_a: self.set_nudge(0.0))
+            hold.connect("cancel", lambda *_a: self.set_nudge(0.0))
+            button.add_controller(hold)
+            nudge.append(button)
+        self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for widget in ((nudge, self._tempo) if index else (self._tempo, nudge)):
+            self.controls.append(widget)
         self._scrub_resume = False
 
         # Wer etwas an diesem Deck bedient (Tasten, Wellenform, Pitch-Fader, Details), macht es zum
         # aktiven Deck: Tastenkürzel und Details folgen. Nur beobachten, nicht übernehmen
-        touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        touch.connect("pressed", lambda *_a: on_activate(self.index))
-        self.add_controller(touch)
+        for area in (self, self.controls):       # controls steht in der rechten Spalte von MixView
+            touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            touch.connect("pressed", lambda *_a: on_activate(self.index))
+            area.add_controller(touch)
         wheel = Gtk.EventControllerScroll(propagation_phase=Gtk.PropagationPhase.CAPTURE,
                                           flags=Gtk.EventControllerScrollFlags.VERTICAL)
         wheel.connect("scroll", lambda *_a: on_activate(self.index) or False)   # Rad nicht schlucken
@@ -226,11 +258,11 @@ class DeckStrip(Gtk.Box):
         self.view.set_window(seconds)
 
     def set_details_button(self, button):
-        """Details-Taste über (bei B unter) den Pitch-Fader setzen."""
+        """Details-Taste über (bei B unter) Tempo und Anschieben setzen."""
         if self.index:
-            self.side.append(button)
+            self.controls.append(button)
         else:
-            self.side.prepend(button)
+            self.controls.prepend(button)
 
     def set_range(self, value):
         """Bereich des Pitch-Faders (±8 oder ±16 %); ein Wert außerhalb wird begrenzt."""
@@ -258,8 +290,15 @@ class DeckStrip(Gtk.Box):
 
     def _apply_rate(self):
         self._rate_pending = False
-        self.player.set_rate(1.0 + self.pitch.get_value() / 100.0)
+        self.player.set_rate((1.0 + self.pitch.get_value() / 100.0) * (1.0 + self._nudge))
         return GLib.SOURCE_REMOVE
+
+    def set_nudge(self, factor):
+        """Wiedergabe kurz anschieben (factor > 0) oder abbremsen (< 0); 0 = wieder Fader-Tempo."""
+        if factor == self._nudge:
+            return
+        self._nudge = factor
+        self._apply_rate()
 
     def _on_keylock(self, button):
         self.player.set_keylock(button.get_active())
@@ -443,9 +482,9 @@ class MixView(Gtk.Box):
         tracks.append(self.strips[0])
         tracks.append(self.strips[1])
 
-        # „Details“ je Deck rechts neben seiner Spur auf Höhe der Kopfzeile (wie die Deck-Wahl links),
-        # mit dem Pitch-Fader darunter (bei B darüber); ganz rechts der Umschalter 1/2 Decks und die
-        # Lautstärke (gilt für beide Decks)
+        # Rechte Spalte: „Details“ je Deck auf Höhe seiner Kopfzeile (wie die Deck-Wahl links), darunter
+        # (bei B darüber) Tempo und Anschieben/Abbremsen, dazwischen der Umschalter 1/2 Decks; ganz
+        # rechts die Lautstärke (gilt für beide Decks)
         self._details = details or Gtk.ToggleButton()
         self._syncing = False
         self.detail_buttons = []
@@ -471,11 +510,20 @@ class MixView(Gtk.Box):
         self._volume.set_tooltip_text("Lautstärke")
         self._volume.set_value(volume)
         self._volume.connect("value-changed", lambda _s: self._volume_changed())
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Umschalter, Regler, Stumm
-        side.append(self.mode_button)
-        self._mute.set_halign(Gtk.Align.CENTER)
-        side.append(self._volume)
-        side.append(self._mute)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.strips[0].controls.set_valign(Gtk.Align.START)
+        self.strips[1].controls.set_valign(Gtk.Align.END)
+        middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, valign=Gtk.Align.CENTER)
+        middle.append(self.mode_button)
+        buttons.append(self.strips[0].controls)
+        buttons.append(middle)
+        buttons.append(self.strips[1].controls)
+        volume_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Regler, darunter Stumm
+        volume_col.append(self._volume)
+        volume_col.append(self._mute)
+        side = Gtk.Box(spacing=6)
+        side.append(buttons)
+        side.append(volume_col)
         self._update_mute_icon()
 
         # Fader und Lautstärke wachsen nur auf die Höhe der Spuren; die Leiste selbst wächst nicht mit
@@ -573,6 +621,7 @@ class MixView(Gtk.Box):
 
     def _show_mode(self):
         self.strips[1].set_visible(self.two)
+        self.strips[1].controls.set_visible(self.two)
         self._fader_box.set_visible(self.two)
         self.apply_fader()
 
