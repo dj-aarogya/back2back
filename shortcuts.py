@@ -35,6 +35,9 @@ SHORTCUTS = [
     ("Takt vor", ["<Alt><Shift>Right"], "bar_forward"),
     ("Tap-Tempo", ["t"], "tap"),
     ("Deck-Panel ein-/ausblenden", ["d"], "toggle_deck"),
+    ("Markierten Track in Deck A laden", ["<Shift>a"], "load_a"),
+    ("Markierten Track in Deck B laden", ["<Shift>b"], "load_b"),
+    ("Aktives Deck wechseln (A/B)", ["x"], "switch_deck"),
     ("Rückgängig", ["<Control>z"], "undo"),
     ("Wiederholen", ["<Control><Shift>z"], "redo"),
     ("Tastenkürzel anzeigen", ["F1"], "help"),
@@ -54,8 +57,21 @@ RAW = ("cue_button", "hot_cue", "hot_cue_delete")
 EVERYWHERE = ("preferences",)
 
 
-def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None):
-    """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste."""
+class Active:
+    """Stellvertreter für das gerade aktive Deck bzw. seinen Player: leitet jeden Zugriff an
+    current() weiter, damit die Kürzel immer auf das aktive Deck wirken."""
+
+    def __init__(self, current):
+        self._current = current
+
+    def __getattr__(self, name):
+        return getattr(self._current(), name)
+
+
+def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None,
+                 load_deck=None, switch_deck=None):
+    """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste.
+    deck und player dürfen Active-Stellvertreter sein."""
     def hot(key):
         deck.hot_press(int(key) - 1)
 
@@ -85,6 +101,9 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
         "bar_forward": lambda key: deck.jump_beats(4),
         "tap": lambda key: deck.tap(),
         "toggle_deck": lambda key: toggle_deck(),
+        "load_a": lambda key: load_deck and load_deck(0),
+        "load_b": lambda key: load_deck and load_deck(1),
+        "switch_deck": lambda key: switch_deck and switch_deck(),
         "undo": lambda key: deck.undo(),
         "redo": lambda key: deck.redo(),
         "help": lambda key: show_help(),

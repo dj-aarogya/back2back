@@ -42,6 +42,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Wellenform, BPM, Beatgrid und Tonart.
 - Bis zu 8 Hot Cues und 8 Memory Cues.
 - Deck unter der Track-Tabelle zum Vorhören und Setzen von Cues.
+- Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
+  „In Deck B öffnen“ oder Umschalt+B, X wechselt das bearbeitete Deck.
 
 **Käufe**
 - Download-Ordner für Beatport, Bandcamp und Tidal festlegen.

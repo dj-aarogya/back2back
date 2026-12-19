@@ -29,8 +29,8 @@ class DeckControls(Gtk.Box):
         self.append(self._loop_button)
         self.append(self._size)
         for label, tip, callback in (
-                ("½", "Loop halbieren (J oder Ö)", lambda: deck.resize_loop(0.5)),
-                ("2×", "Loop verdoppeln (K oder Ä)", lambda: deck.resize_loop(2.0)),
+                ("½", "Loop halbieren (J)", lambda: deck.resize_loop(0.5)),
+                ("2×", "Loop verdoppeln (K)", lambda: deck.resize_loop(2.0)),
                 ("◀ M", "Voriger Memory-Cue (,)", lambda: deck.jump_memory(-1)),
                 ("M", "Memory-Cue setzen (M)", deck.add_memory_cue),
                 ("M ▶", "Nächster Memory-Cue (.)", lambda: deck.jump_memory(1))):

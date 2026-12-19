@@ -80,6 +80,7 @@ class PlayerBar(Gtk.Box):
         self.track = None
         self._playbin = None
         self._device = ""                       # Ausgabegerät (leer = Systemstandard)
+        self._gain = 1.0                        # zusätzlicher Faktor, z. B. vom Crossfader
         self._mode = "stopped"                  # "playing", "paused" oder "stopped"
         self._tick_id = 0
         self._duration = 0.0                    # Sekunden
@@ -158,8 +159,15 @@ class PlayerBar(Gtk.Box):
     def _apply_volume(self):
         if self._playbin is not None:
             # Regler 0-100 -> Faktor 0-1; kubisch, weil Lautstärke logarithmisch wahrgenommen wird
-            self._playbin.set_property("volume", (self._volume / 100) ** 3)
+            self._playbin.set_property("volume", (self._volume / 100) ** 3 * self._gain)
             self._playbin.set_property("mute", self._muted)
+
+    def set_gain(self, gain):
+        """Zusätzlicher Lautstärkefaktor 0–1 (Crossfader), unabhängig vom Regler."""
+        gain = max(0.0, min(1.0, float(gain)))
+        if abs(gain - self._gain) > 1e-4:
+            self._gain = gain
+            self._apply_volume()
 
     def _update_volume_icon(self):
         if self._muted or self._volume == 0:
@@ -197,10 +205,13 @@ class PlayerBar(Gtk.Box):
         if not HAVE_GST:
             self.emit("error", GST_HINT)
             return False
-        playbin = Gst.ElementFactory.make("playbin", "player")
+        playbin = Gst.ElementFactory.make("playbin", None)
         if playbin is None:
             self.emit("error", "Das GStreamer-Element „playbin“ fehlt.\n" + GST_HINT)
             return False
+        # Alle Player laufen auf der Systemuhr: zwei gleichzeitig spielende Decks bleiben so
+        # zueinander synchron (die Ausgabe gleicht kleine Abweichungen der Soundkarte aus)
+        playbin.use_clock(Gst.SystemClock.obtain())
         # Albumcover in Tags sind für playbin ein Videostream: ins Leere leiten,
         # damit kein Videofenster aufgeht
         fake = Gst.ElementFactory.make("fakesink", "novideo")

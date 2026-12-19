@@ -240,8 +240,8 @@ class TrackBrowser(Gtk.Paned):
         "delete-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Tracks bearbeiten (Liste von Track-Objekten)
         "edit-requested":   (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will einen Track analysieren und seine Cues bearbeiten
-        "analyze-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Nutzer will einen Track in Deck A (0) oder B (1) öffnen (Cues bearbeiten, Übergänge probieren)
+        "deck-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, int)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will je ein Exemplar der Tracks im Format (str) auf die Sammelliste setzen
@@ -925,9 +925,9 @@ class TrackBrowser(Gtk.Paned):
         if tracks:
             self.emit("delete-requested", tracks)
 
-    def _request_analyze(self, tracks):
+    def _request_deck(self, tracks, index):
         if tracks:
-            self.emit("analyze-requested", tracks)
+            self.emit("deck-requested", tracks, index)
 
     def set_organize_enabled(self, enabled):
         """„Dateien im Basis-Pfad ordnen“ gibt es nur, wenn ein Basis-Pfad gesetzt ist."""
@@ -994,7 +994,8 @@ class TrackBrowser(Gtk.Paned):
         actions = (
             ("edit", lambda a, p: self._request_edit(self._selected_tracks())),
             ("favorite", lambda a, p: self._toggle_favorite(self._selected_tracks())),
-            ("analyze", lambda a, p: self._request_analyze(self._selected_tracks())),
+            ("analyze", lambda a, p: self._request_deck(self._selected_tracks(), 0)),
+            ("deck_b", lambda a, p: self._request_deck(self._selected_tracks(), 1)),
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
             ("artists", lambda a, p: self._request_artists(self._selected_tracks())),
@@ -1045,7 +1046,8 @@ class TrackBrowser(Gtk.Paned):
         menu = Gio.Menu()
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
-        edit.append("Im Deck öffnen", "tracks.analyze")
+        edit.append("In Deck A öffnen", "tracks.analyze")
+        edit.append("In Deck B öffnen", "tracks.deck_b")
         edit.append("Favorit ein/aus", "tracks.favorite")
         stars = Gio.Menu()
         for n in range(RATING_MAX, -1, -1):

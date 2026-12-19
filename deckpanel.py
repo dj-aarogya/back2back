@@ -138,8 +138,8 @@ class DeckPanel(Gtk.Box):
                            margin_bottom=8, margin_start=8, margin_end=8)
         loop_box.append(self._row(
             Gtk.Label(label="Beats"), self._loop_size,
-            self._button("Loop-In (O)", lambda: self.deck.set_loop_in()),
-            self._button("Loop-Out (P)", lambda: self.deck.set_loop_out()),
+            self._button("Loop-In (I)", lambda: self.deck.set_loop_in()),
+            self._button("Loop-Out (O)", lambda: self.deck.set_loop_out()),
             self._button("Loop an/aus (L)", lambda: self.deck.toggle_loop()),
             self._button("½", lambda: self.deck.resize_loop(0.5)),
             self._button("2×", lambda: self.deck.resize_loop(2.0)),
@@ -229,7 +229,7 @@ class DeckPanel(Gtk.Box):
         track = self._loaded_track
         if track is None or not track.path:
             self._status.set_label("Kein Track mit Audiodatei geladen. Doppelklick oder "
-                                   "Rechtsklick „Im Deck öffnen“ auf einen Track.")
+                                   "Rechtsklick „In Deck A/B öffnen“ auf einen Track.")
             return
         if self._overview.waveform is not None:
             return
@@ -388,7 +388,7 @@ class DeckPanel(Gtk.Box):
             self._loop_info.set_label(f"Schleife {fmt_time(loop[0])} – {fmt_time(loop[1])}{beats}")
         elif self.deck.loop_in is not None:
             self._loop_info.set_label(f"Loop-In bei {fmt_time(self.deck.loop_in)} gesetzt – "
-                                      "Loop-Out (P) startet die Schleife")
+                                      "Loop-Out (O) startet die Schleife")
         else:
             self._loop_info.set_label("")
 
