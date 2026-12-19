@@ -365,7 +365,7 @@ class ShortcutPanel(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._manager = manager
         hint = Gtk.Label(label="Änderungen gelten sofort; „Abbrechen“ der Einstellungen macht sie "
-                               "rückgängig. Die Zahlentasten der Hot Cues sind fest.",
+                               "rückgängig.",
                          xalign=0, wrap=True)
         hint.add_css_class("dim-label")
         self.append(hint)

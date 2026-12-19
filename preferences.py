@@ -9,6 +9,7 @@ from gi.repository import Gtk, Gio, GLib, GObject
 import expert
 import externalsync as ex
 import keys
+import labelrender as lr
 import mixxxdb
 import mixxxdialog
 import collection
@@ -33,6 +34,7 @@ SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("au
            ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("itunes", "iTunes"),
                          ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
                          ("network", "Netzwerk"))),
+           ("Ausgabe", (("labels", "Etiketten"), ("usb", "USB-Export"))),
            ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
 DEFAULT_BACKUP_KEEP = 10
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
@@ -90,6 +92,15 @@ def _heading(text):
     return label
 
 
+class _IdSet:
+    """„widget in menge“ über id() (GTK-Widgets sind nicht zuverlässig hashbar)."""
+    def __init__(self, ids):
+        self._ids = ids
+
+    def __contains__(self, widget):
+        return id(widget) in self._ids
+
+
 class PreferencesWindow(Gtk.Window):
     """Einstellungen mit Seitenleiste (siehe SIDEBAR): Allgemein, Abgleich, Bedienung.
 
@@ -118,11 +129,15 @@ class PreferencesWindow(Gtk.Window):
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._navidrome_page(settings),
                  self._deck_page(settings), self._colors_page(settings),
-                 self._startup_page(), self._backups_page(settings)]     # nach den Abgleich-Seiten (Schalter)
+                 self._startup_page(), self._backups_page(settings),     # nach den Abgleich-Seiten (Schalter)
+                 self._labels_page(settings), self._usb_page(settings)]
         page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "itunes",
-                     "tidal", "navidrome", "deck", "colors", "startup", "backups"]
+                     "tidal", "navidrome", "deck", "colors", "startup", "backups", "labels", "usb"]
         if manager is not None:
-            pages.append(shortcuts.ShortcutPanel(manager))
+            panel = shortcuts.ShortcutPanel(manager)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(panel, f"set_margin_{side}")(14)
+            pages.append(panel)
             page_keys.append("shortcuts")
         content = Gtk.Box()
         self._stack = Gtk.Stack(hexpand=True, transition_type=Gtk.StackTransitionType.NONE)
@@ -137,13 +152,32 @@ class PreferencesWindow(Gtk.Window):
                     continue
                 row = Gtk.ListBoxRow()
                 row.set_child(Gtk.Label(label=title, xalign=0, margin_start=6, margin_end=12))
-                row.key, row.group = key, group
+                row.key, row.group, row.title = key, group, title
                 self._sidebar.append(row)
                 self._rows[key] = row
         self._sidebar.connect("row-selected", lambda _l, row: row and self._stack.set_visible_child_name(row.key))
-        side = Gtk.ScrolledWindow(child=self._sidebar, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                  propagate_natural_width=True)
-        content.append(side)
+        # Suche: Seiten, deren Titel oder Texte (Beschriftungen, Tooltips, Auswahllisten) passen
+        self._query = ""
+        self._page_texts = None                      # erst bei der ersten Suche einsammeln
+        self._sidebar.set_filter_func(self._sidebar_filter)
+        self._expert.on_toggle(lambda _on: self._query and self._sidebar.invalidate_filter())
+        self._search = Gtk.SearchEntry(placeholder_text="Suchen", margin_top=6, margin_bottom=6,
+                                       margin_start=6, margin_end=6)
+        self._search.connect("search-changed", self._on_search)
+        self._search.connect("activate", lambda _e: self._first_match() and self.show_page(self._first_match()))
+        find = Gtk.ShortcutController()
+        find.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>f"),
+                                           Gtk.CallbackAction.new(lambda *_a: self._search.grab_focus() or True)))
+        self.add_controller(find)
+        side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        side_box.append(self._search)
+        side_box.append(Gtk.ScrolledWindow(child=self._sidebar, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                           propagate_natural_width=True, vexpand=True))
+        self._no_match = _note("Nichts gefunden")
+        self._no_match.set_margin_start(12)
+        self._no_match.set_visible(False)
+        side_box.append(self._no_match)
+        content.append(side_box)
         content.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         content.append(self._stack)
         tab = {"general": "display"}.get(tab, tab)
@@ -157,6 +191,69 @@ class PreferencesWindow(Gtk.Window):
         if row is not None:
             self._sidebar.select_row(row)
             self._stack.set_visible_child_name(key)
+
+    # ---------- Suche ----------
+    @staticmethod
+    def _texts(widget, out, expert_out=None, expert_widgets=(), in_expert=False):
+        """Alle Texte unter widget: Beschriftungen, Tooltips, Einträge von Auswahllisten. Texte
+        unter Experten-Elementen (expert_widgets) landen in expert_out."""
+        in_expert = in_expert or widget in expert_widgets
+        target = expert_out if in_expert and expert_out is not None else out
+        for getter in ("get_label", "get_tooltip_text", "get_placeholder_text"):
+            try:
+                text = getattr(widget, getter)() if hasattr(widget, getter) else None
+            except TypeError:
+                text = None
+            if isinstance(text, str) and text:
+                target.append(text)
+        if isinstance(widget, Gtk.DropDown) and isinstance(widget.get_model(), Gtk.StringList):
+            model = widget.get_model()
+            target.extend(model.get_string(i) for i in range(model.get_n_items()))
+        child = widget.get_first_child()
+        while child is not None:
+            PreferencesWindow._texts(child, out, expert_out, expert_widgets, in_expert)
+            child = child.get_next_sibling()
+        return out
+
+    def _match(self, row):
+        """None (passt nicht), "page" oder "expert" (nur in ausgeblendeten Experteneinstellungen)."""
+        if self._page_texts is None:
+            experts = {id(w) for w, _when in self._expert._items}
+            expert_widgets = _IdSet(experts)
+            self._page_texts = {}
+            for key in self._rows:
+                normal, hidden = [], []
+                self._texts(self._stack.get_child_by_name(key), normal, hidden, expert_widgets)
+                self._page_texts[key] = (" ".join(normal).lower(), " ".join(hidden).lower())
+        title = row.title.lower()
+        normal, hidden = self._page_texts.get(row.key, ("", ""))
+        words = self._query.split()
+        if all(w in title or w in normal for w in words):
+            return "page"
+        if all(w in title or w in normal or w in hidden for w in words):
+            return "page" if self._expert.active else "expert"
+        return None
+
+    def _sidebar_filter(self, row):
+        if not self._query:
+            row.get_child().set_label(row.title)
+            return True
+        match = self._match(row)
+        row.get_child().set_label(row.title + (" (Experte)" if match == "expert" else ""))
+        return match is not None
+
+    def _first_match(self):
+        return next((key for key, row in self._rows.items() if self._sidebar_filter(row)), None)
+
+    def _on_search(self, entry):
+        self._query = entry.get_text().strip().lower()
+        self._sidebar.invalidate_filter()
+        self._sidebar.invalidate_headers()
+        first = self._first_match()
+        self._no_match.set_visible(first is None)
+        current = self._sidebar.get_selected_row()
+        if first is not None and (current is None or not self._sidebar_filter(current)):
+            self.show_page(first)
 
     @staticmethod
     def _sidebar_header(row, before):
@@ -266,10 +363,10 @@ class PreferencesWindow(Gtk.Window):
         self._exceptions.get_buffer().set_text("\n".join(
             str(x) for x in settings.get("artist_exceptions", []) if str(x).strip()))
         frame = Gtk.Frame(child=Gtk.ScrolledWindow(child=self._exceptions, min_content_height=120))
-        import_expert = x.only(
-            _box(Gtk.Label(label="Künstler-Ausnahmen", xalign=0),
-                 _note("Namen mit „&“, „/“ oder „and“, die beim Ableiten der Künstlerliste nicht geteilt "
-                       "werden, einer pro Zeile (zusätzlich zu bereits vorgegebenen, z. B. Simon & Garfunkel)."),
+        artists_expert = x.only(
+            _box(_heading("Artists"),
+                 _note("Namen mit „&“, „/“ oder „and“, die in der Artist-Liste nicht geteilt werden, "
+                       "einer pro Zeile (zusätzlich zu den vorgegebenen, z. B. Simon & Garfunkel)."),
                  frame),
             "library", lambda: bool(self._exceptions_text().strip()))
         x.watch(self._exceptions.get_buffer(), "changed")
@@ -309,7 +406,7 @@ class PreferencesWindow(Gtk.Window):
 
         display = _page(_heading("Darstellung"), look_grid, *sidebar)
         library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
-                        _heading("Import"), import_grid, import_expert)
+                        _heading("Import"), import_grid, artists_expert)
         return display, library
 
     def _sync_pages(self, settings):
@@ -447,7 +544,11 @@ class PreferencesWindow(Gtk.Window):
         """Abgleich mehrerer Geräte über einen Ordner im Netzwerk (siehe netsync.py)."""
         x = self._expert
         self._net_folder = Gtk.Entry(hexpand=True, text=settings.get("net_folder", "") or "",
-                                     placeholder_text="z. B. /mnt/nas/Back2Back oder \\\\nas\\Back2Back")
+                                     placeholder_text="z. B. /mnt/nas/Back2Back oder \\\\nas\\Back2Back",
+                                     tooltip_text="Eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
+                                                  "Laufwerksbuchstabe oder \\\\Server\\Freigabe, oder ein "
+                                                  "Syncthing-/Nextcloud-Ordner. Es gleicht immer nur ein Gerät "
+                                                  "zur selben Zeit ab.")
         self._net_audio = Gtk.Entry(hexpand=True, text=settings.get("net_audio", "") or "",
                                     placeholder_text="leer = Unterordner „Musik“ im Austauschordner")
         self._net_device = Gtk.Entry(hexpand=True, text=settings.get("net_device", "") or "",
@@ -487,10 +588,7 @@ class PreferencesWindow(Gtk.Window):
             _heading("Mehrere Geräte abgleichen"),
             _note("Der Netzwerk-Abgleich tauscht über den Austauschordner Tracks, Cues, Raster, Playlists "
                   "und gemeinsame Einstellungen. Jedes Gerät behält seine eigene Mediathek."),
-            grid, self._net_audio_sync, self._net_audio_hint, self._net_collection,
-            _note("Der Austauschordner kann eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
-                  "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
-                  "Es gleicht immer nur ein Gerät zur selben Zeit ab."))
+            grid, self._net_audio_sync, self._net_audio_hint, self._net_collection)
 
     def _tidal_page(self, settings):
         """Client-ID und Rücksprungadresse für den Tidal-Abgleich (siehe tidal.py)."""
@@ -508,17 +606,19 @@ class PreferencesWindow(Gtk.Window):
                             sensitive=os.path.exists(token_file),
                             tooltip_text="Gespeicherte Anmeldung auf diesem Gerät löschen")
         logout.connect("clicked", lambda b: (tidal.forget_tokens(token_file), b.set_sensitive(False)))
+        setup = Gtk.Expander(label="Einrichtung", expanded=not self._tidal_client.get_text().strip(),
+                             child=_note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → "
+                                         "Dashboard) eine App anlegen, dort die Rücksprungadresse eintragen "
+                                         "und die Berechtigungen collection.read, playlists.read, "
+                                         "playlists.write und user.read erlauben. Die Client-ID hier "
+                                         "eintragen. Beim ersten Abgleich öffnet sich der Browser zur "
+                                         "Anmeldung."))
+        setup.get_child().set_margin_top(6)
         return _page(
             _heading("Tidal"),
-            _note("Der Abgleich importiert deine Lieblingstracks und eigenen Playlists. Unbekannte Tracks "
-                  "können als „Gesucht“ auf die Wunschliste gesetzt werden. Playlist-Export ist ebenfalls "
-                  "möglich."),
-            _note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → Dashboard) eine App anlegen, "
-                  "dort die Rücksprungadresse unten eintragen und die Berechtigungen collection.read, "
-                  "playlists.read, playlists.write und user.read erlauben. Die Client-ID hier eintragen. Beim ersten "
-                  "Abgleich öffnet sich der Browser zur Anmeldung."),
-            grid, logout,
-            _note("Die Anmeldung wird nur auf diesem Gerät gespeichert (nicht im Netzwerk-Abgleich)."))
+            _note("Übernimmt Lieblingstracks und eigene Playlists; unbekannte Tracks auf Wunsch als "
+                  "„Gesucht“. Die Anmeldung bleibt auf diesem Gerät."),
+            grid, logout, setup)
 
     def _navidrome_page(self, settings):
         """Server und Anmeldung für „Mit Navidrome abgleichen“; Pfade und Scan für Experten."""
@@ -681,6 +781,38 @@ class PreferencesWindow(Gtk.Window):
                 entry.set_text(gfile.get_path())
 
         dialog.select_folder(self, None, done)
+
+    def _labels_page(self, settings):
+        """Vorgaben für den Etikettendruck (dieselben Werte wie im Etikettenfenster)."""
+        self._label_rows = Gtk.SpinButton.new_with_range(1, lr.MAX_PAPER_ROWS, 1)
+        self._label_rows.set_value(int(min(max(settings.get("label_paper_rows", lr.ROWS), 1), lr.MAX_PAPER_ROWS)))
+        self._label_scale = Gtk.SpinButton.new_with_range(50, 300, 10)
+        self._label_scale.set_value(settings.get("label_paper_scale", 100))
+        self._label_scale.set_tooltip_text("100 % = je Zeile 6 mm hoch")
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (text, widget, unit) in enumerate((("Zeilen je Label", self._label_rows, ""),
+                                                    ("Größe", self._label_scale, "%"))):
+            grid.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
+            grid.attach(widget, 1, row, 1, 1)
+            grid.attach(Gtk.Label(label=unit, xalign=0), 2, row, 1, 1)
+        self._label_uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Labels",
+                                              active=settings.get("label_uniform", True))
+        self._label_color = Gtk.CheckButton(label="Farbpunkt farbig drucken",
+                                            active=settings.get("label_paper_color", True))
+        return _page(_heading("Etiketten"), grid, self._label_uniform, self._label_color,
+                     _note("Inhalt, Spalten und Vorlagen wählst du im Etikettendruck (Strg+P), Papier "
+                           "und Drucker im Druckdialog."))
+
+    def _usb_page(self, settings):
+        """Vorgaben für den Export auf den USB-Stick."""
+        self._export_copy = Gtk.CheckButton(
+            label="Audiodateien kopieren (vorhandene Dateien gleicher Größe bleiben)",
+            active=bool(settings.get("export_copy", True)))
+        self._export_sync = Gtk.CheckButton(
+            label="Nicht ausgewählte Einträge vom Stick entfernen (mit Rückfrage)",
+            active=bool(settings.get("export_sync", False)))
+        return _page(_heading("USB-Export"), self._export_copy, self._export_sync,
+                     _note("Die MP3-Zeitkorrektur steht unter „Abgleich → Rekordbox“ (Experteneinstellung)."))
 
     def _startup_page(self):
         """Was beim Programmstart von selbst geschieht: dieselben Schalter wie auf den Abgleich-Seiten
@@ -945,6 +1077,12 @@ class PreferencesWindow(Gtk.Window):
                if self._source_checks else {}),
             "backup_keep": int(self._backup_keep.get_value()),
             player.DEVICE_SETTING: self._audio_choice(),
+            "label_paper_rows": int(self._label_rows.get_value()),
+            "label_paper_scale": self._label_scale.get_value(),
+            "label_uniform": self._label_uniform.get_active(),
+            "label_paper_color": self._label_color.get_active(),
+            "export_copy": self._export_copy.get_active(),
+            "export_sync": self._export_sync.get_active(),
             "sync_itunes_modes": {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
             "sync_itunes_added": self._it_added.get_active(),
             "sync_itunes_playlists": self._it_playlists.get_active(),
