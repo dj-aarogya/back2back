@@ -129,6 +129,16 @@ class DeckStrip(Gtk.Box):
         self.append(self.side)
         self._scrub_resume = False
 
+        # Wer etwas an diesem Deck bedient (Tasten, Wellenform, Pitch-Fader, Details), macht es zum
+        # aktiven Deck: Tastenkürzel und Details folgen. Nur beobachten, nicht übernehmen
+        touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        touch.connect("pressed", lambda *_a: on_activate(self.index))
+        self.add_controller(touch)
+        wheel = Gtk.EventControllerScroll(propagation_phase=Gtk.PropagationPhase.CAPTURE,
+                                          flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        wheel.connect("scroll", lambda *_a: on_activate(self.index) or False)   # Rad nicht schlucken
+        self.add_controller(wheel)
+
         player.connect("track-changed", lambda _p: self._on_track_changed())
         player.connect("loop-changed", lambda _p: self._refresh_marks())
         deck.connect(on_change=self._refresh_marks)

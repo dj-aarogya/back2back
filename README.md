@@ -43,7 +43,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Bis zu 8 Hot Cues und 8 Memory Cues.
 - Deck unter der Track-Tabelle zum Vorhören und Setzen von Cues.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
-  „In Deck B öffnen“ oder Umschalt+B, X wechselt das bearbeitete Deck.
+  „In Deck B öffnen“ oder Umschalt+B. Aktiv (für Tastenkürzel und Details) ist das zuletzt
+  bediente Deck, X wechselt es.
 - Pitch-Fader je Deck (±8 oder ±16 %) mit Keylock: Das Tempo ändert sich, die Tonhöhe
   bleibt. Ohne Keylock klingt ein schnelleres Tempo höher, wie bei Vinyl.
 
