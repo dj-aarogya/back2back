@@ -6,6 +6,7 @@ Debian/Mint: sudo apt install gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good \
 gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
 """
 import os
+import time
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -53,7 +54,7 @@ def make_sink(name):
 
 
 def _smooth_slaving(_bin, _sub, element):
-    """Audioausgaben, die einer fremden Uhr folgen müssen, per Resampling statt per Sprung nachführen."""
+    """Audioausgaben folgen der gemeinsamen Uhr per Resampling statt per Sprung."""
     if element.find_property("slave-method") is not None:
         Gst.util_set_object_arg(element, "slave-method", "resample")    # ohne GstAudio-Typelib
 
@@ -89,6 +90,7 @@ class PlayerBar(Gtk.Box):
         self._gain = 1.0                        # zusätzlicher Faktor, z. B. vom Crossfader
         self._rate = 1.0                        # Tempo (1.0 = Originaltempo, 1.08 = +8 %)
         self._keylock = True                    # Tonhöhe beim Ändern des Tempos halten
+        self._shown = None                      # (Position, Zeitpunkt) der geglätteten Anzeige
         self._mode = "stopped"                  # "playing", "paused" oder "stopped"
         self._tick_id = 0
         self._duration = 0.0                    # Sekunden
@@ -217,10 +219,10 @@ class PlayerBar(Gtk.Box):
         if playbin is None:
             self.emit("error", "Das GStreamer-Element „playbin“ fehlt.\n" + GST_HINT)
             return False
-        # Jede Pipeline läuft auf der Uhr ihrer Ausgabe: Spielen beide Decks über dasselbe Gerät,
-        # takten sie mit derselben Soundkarte und bleiben ohne Korrektur synchron. Eine
-        # aufgezwungene Systemuhr ließe die Ausgabe nachführen, standardmäßig per Sprung („skew“,
-        # hörbar). Muss doch nachgeführt werden (z. B. fremde Uhr), dann sanft per Resampling.
+        # Alle Decks laufen auf derselben Uhr (der Systemuhr), sonst laufen zwei Tracks mit der
+        # Zeit auseinander (jede Ausgabe hat ihren eigenen Takt). Die Ausgabe folgt dieser Uhr per
+        # Resampling; GStreamers Standard („skew“) springt dabei hörbar.
+        playbin.use_clock(Gst.SystemClock.obtain())
         playbin.connect("deep-element-added", _smooth_slaving)
         # Albumcover in Tags sind für playbin ein Videostream: ins Leere leiten,
         # damit kein Videofenster aufgeht
@@ -355,6 +357,21 @@ class PlayerBar(Gtk.Box):
             return 0.0
         ok, position = self._playbin.query_position(Gst.Format.TIME)
         return position / Gst.SECOND if ok else 0.0
+
+    def display_position(self):
+        """Position für die Anzeige: gleichmäßig weiterlaufend. Die Ausgabe meldet ihre Position in
+        Schüben; dazwischen wird mit dem Tempo hochgerechnet und sanft an die Meldung angeglichen.
+        Sprünge (Seek, Loop) werden sofort übernommen."""
+        raw = self.position()
+        now = time.monotonic()
+        if self._mode != "playing" or self._shown is None:
+            self._shown = (raw, now)
+            return raw
+        last, then = self._shown
+        predicted = last + (now - then) * self._rate
+        shown = raw if abs(raw - predicted) > 0.25 else predicted + (raw - predicted) * 0.08
+        self._shown = (shown, now)
+        return shown
 
     @property
     def duration(self):

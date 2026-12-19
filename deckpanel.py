@@ -50,7 +50,7 @@ class DeckPanel(Gtk.Box):
         player.connect("loop-changed", lambda p: self._refresh_loop())
         deck.connect(on_change=self._rebuild)
         self.connect("map", lambda w: self._on_track_changed(force=True))
-        GLib.timeout_add(40, self._tick)
+        self.add_tick_callback(lambda _w, _clock: self._tick())     # mit der Bildwiederholung
         self._on_track_changed()
 
     # ---------- Aufbau ----------
@@ -505,7 +505,7 @@ class DeckPanel(Gtk.Box):
     def _tick(self):
         if not self.get_mapped():
             return GLib.SOURCE_CONTINUE
-        t = self.player.position()
+        t = self.player.display_position()
         self._overview.set_position(t)
         self._detail.set_position(t)
         half = self._detail.window / 2

@@ -86,7 +86,7 @@ class DeckStrip(Gtk.Box):
         self.pitch.set_increments(0.05, 1.0)
         self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
         self.pitch.set_value(0.0)
-        self.pitch.set_tooltip_text("Tempo: oben langsamer, unten schneller. Doppelklick: Originaltempo")
+        self.pitch.set_tooltip_text("Tempo: oben langsamer, unten schneller. Doppelklick: zurücksetzen")
         self.pitch.connect("value-changed", self._on_pitch)
         reset = Gtk.GestureClick()
         reset.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.reset_pitch())
@@ -109,7 +109,7 @@ class DeckStrip(Gtk.Box):
         self.keylock.connect("toggled", self._on_keylock)
 
         for widget in (self._play, self._cue, self._cover, self._title, self._time, self._tempo,
-                       self.keylock, DeckControls(deck, player)):        # select: am Crossfader
+                       DeckControls(deck, player), self.keylock):        # select: am Crossfader
             head.append(widget)
 
         self.overview = WaveformView(detail=False, height=20)
@@ -122,7 +122,10 @@ class DeckStrip(Gtk.Box):
         for widget in (reversed(parts) if index else parts):
             content.append(widget)
         self.append(content)
-        self.append(self.pitch)
+        # Rechts: Details-Taste (setzt MixView) und darunter der Pitch-Fader, bei B umgekehrt
+        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.side.append(self.pitch)
+        self.append(self.side)
         self._scrub_resume = False
 
         player.connect("track-changed", lambda _p: self._on_track_changed())
@@ -164,7 +167,7 @@ class DeckStrip(Gtk.Box):
             button.connect("toggled", lambda b, v=value: b.get_active() and self.set_range(v))
             self._range_buttons[value] = button
             grid.attach(button, column, 2, 1, 1)
-        original = Gtk.Button(label="Originaltempo")
+        original = Gtk.Button(label="Zurücksetzen")
         original.connect("clicked", lambda _b: self.reset_pitch())
         grid.attach(original, 0, 3, 3, 1)
         popover = Gtk.Popover(child=grid)
@@ -193,6 +196,13 @@ class DeckStrip(Gtk.Box):
             self.set_range(max(PITCH_RANGES))
         self.pitch.set_value(percent)             # außerhalb des Bereichs begrenzt
         self._sync_bpm_spin()
+
+    def set_details_button(self, button):
+        """Details-Taste über (bei B unter) den Pitch-Fader setzen."""
+        if self.index:
+            self.side.append(button)
+        else:
+            self.side.prepend(button)
 
     def set_range(self, value):
         """Bereich des Pitch-Faders (±8 oder ±16 %); ein Wert außerhalb wird begrenzt."""
@@ -331,7 +341,7 @@ class DeckStrip(Gtk.Box):
             view.set_active_loop(self.player.loop)
 
     def tick(self):
-        t = self.player.position() if self.player.track is not None else 0.0
+        t = self.player.display_position() if self.player.track is not None else 0.0
         self.view.set_position(t)
         self.overview.set_position(t)
         self.overview.view_range = (t - WINDOW / 2, t + WINDOW / 2)
@@ -374,7 +384,7 @@ class MixView(Gtk.Box):
         self.fader.set_focus_on_click(False)
         self.fader.set_vexpand(True)
         self.fader.add_mark(0.5, Gtk.PositionType.RIGHT, None)
-        self.fader.set_value(0.0)
+        self.fader.set_value(0.5)                 # Mitte: beide Decks hörbar
         self.fader.set_tooltip_text("Crossfader: oben nur A, unten nur B. Doppelklick: Mitte")
         self.fader.connect("value-changed", lambda _s: self.apply_fader())
         center = Gtk.GestureClick()
@@ -390,29 +400,22 @@ class MixView(Gtk.Box):
         tracks.append(self.strips[0])
         tracks.append(self.strips[1])
 
-        # Rechts: „Details“ je Deck auf Höhe seiner Kopfzeile (wie die Deck-Wahl links), dazwischen
-        # der Umschalter 1/2 Decks; ganz rechts die Lautstärke (gilt für beide Decks)
-        side = Gtk.Box(spacing=6)
-        buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        # „Details“ je Deck rechts neben seiner Spur auf Höhe der Kopfzeile (wie die Deck-Wahl links),
+        # mit dem Pitch-Fader darunter (bei B darüber); ganz rechts der Umschalter 1/2 Decks und die
+        # Lautstärke (gilt für beide Decks)
         self._details = details or Gtk.ToggleButton()
         self._syncing = False
         self.detail_buttons = []
         for i in range(2):
             button = Gtk.ToggleButton(label="Details", tooltip_text=f"Details von Deck {NAMES[i]}: Cues, "
-                                      "Loops, Beatgrid, Analyse (D)", valign=Gtk.Align.START)
+                                      "Loops, Beatgrid, Analyse (D)")
             button.connect("toggled", self._on_detail_toggled, i)
             self.detail_buttons.append(button)
-        self.detail_buttons[1].set_valign(Gtk.Align.END)
+            self.strips[i].set_details_button(button)
         self._details.connect("toggled", lambda _b: self._sync_details())
         self.mode_button = Gtk.ToggleButton(label="2 Decks", active=self.two,
                                             tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
         self.mode_button.connect("toggled", lambda b: self.set_two(b.get_active()))
-        middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True, valign=Gtk.Align.CENTER)
-        middle.append(self.mode_button)
-        buttons.append(self.detail_buttons[0])
-        buttons.append(middle)
-        buttons.append(self.detail_buttons[1])
-        side.append(buttons)
         self._mute = Gtk.ToggleButton(icon_name="audio-volume-high-symbolic", tooltip_text="Stumm",
                                       active=bool(muted))
         self._mute.connect("toggled", lambda _b: self._volume_changed())
@@ -425,10 +428,11 @@ class MixView(Gtk.Box):
         self._volume.set_tooltip_text("Lautstärke")
         self._volume.set_value(volume)
         self._volume.connect("value-changed", lambda _s: self._volume_changed())
-        volume_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Regler, darunter Stumm
-        volume_col.append(self._volume)
-        volume_col.append(self._mute)
-        side.append(volume_col)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Umschalter, Regler, Stumm
+        side.append(self.mode_button)
+        self._mute.set_halign(Gtk.Align.CENTER)
+        side.append(self._volume)
+        side.append(self._mute)
         self._update_mute_icon()
 
         # Fader und Lautstärke wachsen nur auf die Höhe der Spuren; die Leiste selbst wächst nicht mit
@@ -449,7 +453,7 @@ class MixView(Gtk.Box):
         for strip in self.strips[1:]:
             strip.select.set_group(self.strips[0].select)
         self._show_mode()
-        GLib.timeout_add(40, self._tick)
+        self.add_tick_callback(lambda _w, _clock: self._tick())     # mit der Bildwiederholung
 
     # ---------- Decks ----------
     def set_active(self, index):
@@ -507,8 +511,6 @@ class MixView(Gtk.Box):
     def _show_mode(self):
         self.strips[1].set_visible(self.two)
         self._fader_box.set_visible(self.two)
-        self.detail_buttons[1].set_visible(self.two)
-        self.detail_buttons[0].set_valign(Gtk.Align.START if self.two else Gtk.Align.CENTER)
         self.apply_fader()
 
     def apply_fader(self):
