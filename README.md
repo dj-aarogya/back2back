@@ -44,6 +44,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Deck unter der Track-Tabelle zum Vorhören und Setzen von Cues.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
   „In Deck B öffnen“ oder Umschalt+B, X wechselt das bearbeitete Deck.
+- Pitch-Fader je Deck (±8 oder ±16 %) mit Keylock: Das Tempo ändert sich, die Tonhöhe
+  bleibt. Ohne Keylock klingt ein schnelleres Tempo höher, wie bei Vinyl.
 
 **Käufe**
 - Download-Ordner für Beatport, Bandcamp und Tidal festlegen.

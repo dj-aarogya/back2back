@@ -22,6 +22,8 @@ from waveform import WaveformView
 
 NAMES = ("A", "B")
 WINDOW = 8.0                    # Sekunden im Ausschnitt der Spuren
+PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
+RATE_DELAY = 60                 # ms: Fader-Bewegungen gesammelt an den Player geben
 
 
 def fmt_time(seconds):
@@ -37,13 +39,21 @@ def crossfade_gains(x):
 
 
 class DeckStrip(Gtk.Box):
-    """Eine Spur: Kopfzeile (Abspielen/Pause, Cue, Cover, Titel, Zeit, Loop- und Memory-Cue-Tasten),
-    Übersicht und Ausschnitt der Wellenform. Bei Deck B steht alles in umgekehrter Reihenfolge,
-    damit die Ausschnitte von A und B aneinanderliegen. Die Taste zur Wahl des Decks (select) setzt
-    MixView an den Crossfader."""
+    """Eine Spur: Kopfzeile (Abspielen/Pause, Cue, Cover, Titel, Zeit, Tempo, Keylock, Loop- und
+    Memory-Cue-Tasten), Übersicht und Ausschnitt der Wellenform, rechts daneben der Pitch-Fader.
+    Bei Deck B steht alles in umgekehrter Reihenfolge, damit die Ausschnitte von A und B
+    aneinanderliegen. Die Taste zur Wahl des Decks (select) setzt MixView an den Crossfader.
 
-    def __init__(self, index, deck, player, on_activate):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    tempo: {"range": 8 oder 16, "keylock": bool} zum Start; on_tempo(index, tempo) meldet
+    Änderungen daran (zum Speichern)."""
+
+    def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None):
+        super().__init__(spacing=6)
+        tempo = dict(tempo or {})
+        self._on_tempo = on_tempo or (lambda i, t: None)
+        self._range = tempo.get("range") if tempo.get("range") in PITCH_RANGES else PITCH_RANGES[0]
+        self._rate_pending = False
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         self.index, self.deck, self.player = index, deck, player
         self._loaded = None                      # Track, dessen Wellenform gezeigt wird
         self._jobs = set()                       # Pfade, deren Wellenform gerade berechnet wird
@@ -64,11 +74,41 @@ class DeckStrip(Gtk.Box):
         cue_click.connect("cancel", lambda *_a: self.deck.cue_release())
         self._cue.add_controller(cue_click)
         self._cover = Gtk.Image(pixel_size=28, icon_name="audio-x-generic-symbolic")
-        self._title = Gtk.Label(xalign=0, hexpand=True, width_chars=14, ellipsize=Pango.EllipsizeMode.END)
+        self._title = Gtk.Label(xalign=0, hexpand=True, width_chars=5, ellipsize=Pango.EllipsizeMode.END)
         self._time = Gtk.Label(xalign=1, width_chars=15)
         self._time.add_css_class("numeric")
-        for widget in (self._play, self._cue, self._cover, self._title, self._time,
-                       DeckControls(deck, player)):                      # select: am Crossfader
+
+        # Pitch-Fader wie am CDJ: oben langsamer, unten schneller; Mitte = Originaltempo
+        self.pitch = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -self._range, self._range, 0.01)
+        self.pitch.set_draw_value(False)
+        self.pitch.set_vexpand(True)
+        self.pitch.set_increments(0.05, 1.0)
+        self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
+        self.pitch.set_value(0.0)
+        self.pitch.set_tooltip_text("Tempo: oben langsamer, unten schneller. Doppelklick: Originaltempo")
+        self.pitch.connect("value-changed", self._on_pitch)
+        reset = Gtk.GestureClick()
+        reset.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.reset_pitch())
+        self.pitch.add_controller(reset)
+
+        # Tempo-Anzeige (Prozent und gespielte BPM); Klick: genauer Wert, Bereich, Originaltempo
+        self._tempo_label = Gtk.Label(justify=Gtk.Justification.CENTER, width_chars=7)
+        self._tempo_label.add_css_class("numeric")
+        self._tempo = Gtk.MenuButton(child=self._tempo_label, popover=self._tempo_popover(),
+                                     tooltip_text="Tempo: genauer Wert, Bereich des Faders")
+        self._tempo_text = None
+        self.keylock = Gtk.ToggleButton(label="Key", active=bool(tempo.get("keylock", True)),
+                                        tooltip_text="Keylock: Tonhöhe beim Ändern des Tempos halten "
+                                                     "(aus: wie Vinyl, schneller klingt höher)")
+        if not player.keylock_available():
+            self.keylock.set_active(False)
+            self.keylock.set_sensitive(False)
+            self.keylock.set_tooltip_text("Keylock nicht verfügbar (GStreamer-Element „scaletempo“ fehlt)")
+        player.set_keylock(self.keylock.get_active())
+        self.keylock.connect("toggled", self._on_keylock)
+
+        for widget in (self._play, self._cue, self._cover, self._title, self._time, self._tempo,
+                       self.keylock, DeckControls(deck, player)):        # select: am Crossfader
             head.append(widget)
 
         self.overview = WaveformView(detail=False, height=20)
@@ -79,7 +119,9 @@ class DeckStrip(Gtk.Box):
         self.view.connect("step-requested", lambda _v, direction, bar: deck.jump_beats(direction * (4 if bar else 1)))
         parts = (head, self.overview, self.view)
         for widget in (reversed(parts) if index else parts):
-            self.append(widget)
+            content.append(widget)
+        self.append(content)
+        self.append(self.pitch)
         self._scrub_resume = False
 
         player.connect("track-changed", lambda _p: self._on_track_changed())
@@ -93,6 +135,75 @@ class DeckStrip(Gtk.Box):
             on_activate(self.index)
         else:
             button.remove_css_class("suggested-action")
+
+    # ---------- Tempo ----------
+    def _tempo_popover(self):
+        grid = Gtk.Grid(row_spacing=8, column_spacing=8, margin_top=8, margin_bottom=8,
+                        margin_start=8, margin_end=8)
+        spin = Gtk.SpinButton(adjustment=self.pitch.get_adjustment(), digits=2, climb_rate=0.05)
+        grid.attach(Gtk.Label(label="Tempo (%)", xalign=0), 0, 0, 1, 1)
+        grid.attach(spin, 1, 0, 2, 1)
+        grid.attach(Gtk.Label(label="Bereich", xalign=0), 0, 1, 1, 1)
+        first = None
+        self._range_buttons = {}
+        for column, value in enumerate(PITCH_RANGES, start=1):
+            button = Gtk.ToggleButton(label=f"±{value} %", active=value == self._range)
+            if first is None:
+                first = button
+            else:
+                button.set_group(first)
+            button.connect("toggled", lambda b, v=value: b.get_active() and self.set_range(v))
+            self._range_buttons[value] = button
+            grid.attach(button, column, 1, 1, 1)
+        original = Gtk.Button(label="Originaltempo")
+        original.connect("clicked", lambda _b: self.reset_pitch())
+        grid.attach(original, 0, 2, 3, 1)
+        return Gtk.Popover(child=grid)
+
+    def set_range(self, value):
+        """Bereich des Pitch-Faders (±8 oder ±16 %); ein Wert außerhalb wird begrenzt."""
+        if value not in PITCH_RANGES or value == self._range:
+            return
+        self._range = value
+        adjustment = self.pitch.get_adjustment()
+        current = max(-value, min(value, adjustment.get_value()))
+        adjustment.configure(current, -value, value, 0.05, 1.0, 0.0)
+        self.pitch.clear_marks()
+        self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
+        if not self._range_buttons[value].get_active():
+            self._range_buttons[value].set_active(True)
+        self._on_pitch(self.pitch)
+        self._save_tempo()
+
+    def reset_pitch(self):
+        self.pitch.set_value(0.0)
+
+    def _on_pitch(self, _scale):
+        # Beim Ziehen kommen viele Werte: gesammelt alle RATE_DELAY ms an den Player
+        if not self._rate_pending:
+            self._rate_pending = True
+            GLib.timeout_add(RATE_DELAY, self._apply_rate)
+
+    def _apply_rate(self):
+        self._rate_pending = False
+        self.player.set_rate(1.0 + self.pitch.get_value() / 100.0)
+        return GLib.SOURCE_REMOVE
+
+    def _on_keylock(self, button):
+        self.player.set_keylock(button.get_active())
+        self._save_tempo()
+
+    def _save_tempo(self):
+        self._on_tempo(self.index, {"range": self._range, "keylock": self.keylock.get_active()})
+
+    def _update_tempo_label(self):
+        percent = self.pitch.get_value()
+        grid = self.deck.grid if self.player.track is not None else None
+        bpm = f"{grid['bpm'] * (1.0 + percent / 100.0):.1f} BPM" if grid else "– BPM"
+        text = f"<small>{percent:+.2f} %\n{bpm}</small>"
+        if text != self._tempo_text:
+            self._tempo_text = text
+            self._tempo_label.set_markup(text)
 
     # ---------- Bedienung ----------
     def _toggle(self):
@@ -196,6 +307,7 @@ class DeckStrip(Gtk.Box):
                                  else "media-playback-start-symbolic")
         self._play.set_sensitive(self.player.track is not None)
         self._cue.set_sensitive(self.player.track is not None)
+        self._update_tempo_label()
 
 
 class MixView(Gtk.Box):
@@ -206,17 +318,21 @@ class MixView(Gtk.Box):
     decks: [(Deck, PlayerBar)] für A und B; panels: die Editoren dazu; details: ToggleButton, der den
     aufklappbaren Bereich steuert (wird nicht angezeigt; MixView setzt je Deck eine eigene
     „Details“-Taste davor, die das Deck aktiviert und den Bereich öffnet); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
-    Änderungen am Regler. Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
+    Änderungen am Regler; tempo: Liste je Deck {"range", "keylock"}, on_tempo(index, tempo) meldet
+    Änderungen daran. Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
                     "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
-    def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None):
+    def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None,
+                 tempo=(), on_tempo=None):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
         self.two = bool(two)
         self._on_volume = on_volume or (lambda v, m: None)
-        self.strips = [DeckStrip(i, deck, player, self.set_active) for i, (deck, player) in enumerate(decks)]
+        tempo = list(tempo) + [None] * len(decks)
+        self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo)
+                       for i, (deck, player) in enumerate(decks)]
 
         # Senkrechter Crossfader links: oben nur A, unten nur B; darüber und darunter die Deck-Wahl
         self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 1.0, 0.01)

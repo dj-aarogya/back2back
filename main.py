@@ -163,6 +163,13 @@ def on_activate(app):
         settings["volume"], settings["muted"] = value, muted
         schedule_save()
 
+    def on_mix_tempo(index, tempo):
+        values = list(settings.get("deck_tempo") or [{}, {}])[:2]
+        values += [{}] * (2 - len(values))
+        values[index] = tempo
+        settings["deck_tempo"] = values                         # nur auf diesem Gerät
+        schedule_save()
+
     def on_mix_mode(_m, two):
         settings["two_decks"] = two                             # nur auf diesem Gerät
         schedule_save()
@@ -172,7 +179,8 @@ def on_activate(app):
         from mixview import MixView
         mix_view = MixView(list(zip(decks, players)), [DeckPanel(d, p) for d, p in zip(decks, players)],
                            two=settings.get("two_decks", True), details=deck_toggle,
-                           volume=player.volume, muted=player.muted, on_volume=on_mix_volume)
+                           volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
+                           tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo)
         mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
         mix_view.connect("mode-changed", on_mix_mode)
         deck_scroll = Gtk.ScrolledWindow(

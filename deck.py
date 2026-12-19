@@ -180,6 +180,8 @@ class Deck:
             self._taps = []
         self._taps = (self._taps + [now])[-8:]
         bpm = beatgrid.bpm_from_taps(self._taps)
+        if bpm:
+            bpm /= getattr(self.player, "rate", 1.0)            # getappt wird im gespielten Tempo
         if bpm and 40.0 <= bpm <= 300.0:
             self.set_bpm(bpm)
 
