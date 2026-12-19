@@ -38,6 +38,8 @@ SHORTCUTS = [
     ("Markierten Track in Deck A laden", ["<Shift>a"], "load_a"),
     ("Markierten Track in Deck B laden", ["<Shift>b"], "load_b"),
     ("Aktives Deck wechseln (A/B)", ["x"], "switch_deck"),
+    ("Wellenform hineinzoomen", ["plus"], "zoom_in"),
+    ("Wellenform herauszoomen", ["minus"], "zoom_out"),
     ("Rückgängig", ["<Control>z"], "undo"),
     ("Wiederholen", ["<Control><Shift>z"], "redo"),
     ("Tastenkürzel anzeigen", ["F1"], "help"),
@@ -69,7 +71,7 @@ class Active:
 
 
 def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None,
-                 load_deck=None, switch_deck=None):
+                 load_deck=None, switch_deck=None, zoom=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste.
     deck und player dürfen Active-Stellvertreter sein."""
     def hot(key):
@@ -104,6 +106,8 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
         "load_a": lambda key: load_deck and load_deck(0),
         "load_b": lambda key: load_deck and load_deck(1),
         "switch_deck": lambda key: switch_deck and switch_deck(),
+        "zoom_in": lambda key: zoom and zoom(0.8),
+        "zoom_out": lambda key: zoom and zoom(1.25),
         "undo": lambda key: deck.undo(),
         "redo": lambda key: deck.redo(),
         "help": lambda key: show_help(),

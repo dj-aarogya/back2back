@@ -13,7 +13,7 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib, GObject, Pango
+from gi.repository import Gdk, Gtk, GLib, GObject, Pango
 
 import analysis
 import covers
@@ -21,7 +21,9 @@ from deckcontrols import DeckControls
 from waveform import WaveformView
 
 NAMES = ("A", "B")
-WINDOW = 8.0                    # Sekunden im Ausschnitt der Spuren
+WINDOW = 8.0                    # Sekunden im Ausschnitt der Spuren (Standard)
+ZOOM_RANGE = (2.0, 30.0)        # so weit lässt sich der Ausschnitt zoomen (Sekunden)
+ZOOM_STEP = 1.25                # Faktor je Raste / Tastendruck
 PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
 RATE_DELAY = 60                 # ms: Fader-Bewegungen gesammelt an den Player geben
 
@@ -47,7 +49,7 @@ class DeckStrip(Gtk.Box):
     tempo: {"range": 8 oder 16, "keylock": bool} zum Start; on_tempo(index, tempo) meldet
     Änderungen daran (zum Speichern)."""
 
-    def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None):
+    def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None, on_zoom=None):
         super().__init__(spacing=6)
         tempo = dict(tempo or {})
         self._on_tempo = on_tempo or (lambda i, t: None)
@@ -118,7 +120,13 @@ class DeckStrip(Gtk.Box):
         for view in (self.overview, self.view):
             view.connect("seek-requested", lambda _v, t: self._seek(t))
             view.connect("scrub-changed", self._on_scrub)
-        self.view.connect("step-requested", lambda _v, direction, bar: deck.jump_beats(direction * (4 if bar else 1)))
+        self.view.connect("step-requested", self._on_step)
+        # Strg+Mausrad auf der Wellenform zoomt den Ausschnitt (beide Decks gemeinsam)
+        self.view.set_tooltip_text("Klick links/rechts: Beat zurück/vor (mit Umschalt: Takt), Rechtsklick: "
+                                   "hierhin, Ziehen: verschieben, Strg+Mausrad oder +/−: zoomen")
+        zoom = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        zoom.connect("scroll", self._on_zoom_scroll, on_zoom)
+        self.view.add_controller(zoom)
         parts = (head, self.overview, self.view)
         for widget in (reversed(parts) if index else parts):
             content.append(widget)
@@ -208,6 +216,15 @@ class DeckStrip(Gtk.Box):
         self.pitch.set_value(percent)             # außerhalb des Bereichs begrenzt
         self._sync_bpm_spin()
 
+    def _on_zoom_scroll(self, controller, _dx, dy, on_zoom):
+        if on_zoom is None or not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
+            return False
+        on_zoom(ZOOM_STEP if dy > 0 else 1 / ZOOM_STEP)           # nach unten: mehr Zeit sehen
+        return True
+
+    def set_window(self, seconds):
+        self.view.set_window(seconds)
+
     def set_details_button(self, button):
         """Details-Taste über (bei B unter) den Pitch-Fader setzen."""
         if self.index:
@@ -275,6 +292,15 @@ class DeckStrip(Gtk.Box):
             self.player.load_track(track, start=seconds)
         else:
             self.player.seek(seconds)
+
+    def _on_step(self, _view, direction, bar):
+        """Klick in den Ausschnitt: einen Beat (Takt) zurück oder vor; ohne Raster 1 s (4 s)."""
+        if self.player.track is None:
+            return
+        beats = 4 if bar else 1
+        if self.player.mode != "stopped" and self.deck.grid and self.deck.jump_beats(direction * beats):
+            return
+        self._seek(self.player.position() + direction * (4.0 if bar else 1.0))
 
     def _on_scrub(self, _view, active):
         if active:
@@ -355,7 +381,8 @@ class DeckStrip(Gtk.Box):
         t = self.player.display_position() if self.player.track is not None else 0.0
         self.view.set_position(t)
         self.overview.set_position(t)
-        self.overview.view_range = (t - WINDOW / 2, t + WINDOW / 2)
+        half = self.view.window / 2
+        self.overview.view_range = (t - half, t + half)
         duration = self.view.duration or self.player.duration
         self._time.set_label(f"{fmt_time(t)} / {fmt_time(duration)}" if self.player.track else "")
         self._play.set_icon_name("media-playback-pause-symbolic" if self.player.mode == "playing"
@@ -374,20 +401,24 @@ class MixView(Gtk.Box):
     aufklappbaren Bereich steuert (wird nicht angezeigt; MixView setzt je Deck eine eigene
     „Details“-Taste davor, die das Deck aktiviert und den Bereich öffnet); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
     Änderungen am Regler; tempo: Liste je Deck {"range", "keylock"}, on_tempo(index, tempo) meldet
-    Änderungen daran. Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
+    Änderungen daran; window: Länge des Ausschnitts (Sekunden), on_window(Sekunden) meldet
+    Änderungen (Zoom). Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
                     "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
     def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None,
-                 tempo=(), on_tempo=None):
+                 tempo=(), on_tempo=None, window=WINDOW, on_window=None):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
         self.two = bool(two)
         self._on_volume = on_volume or (lambda v, m: None)
         tempo = list(tempo) + [None] * len(decks)
-        self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo)
+        self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo, self.zoom)
                        for i, (deck, player) in enumerate(decks)]
+        self._on_window = on_window or (lambda seconds: None)
+        self.window = None
+        self.set_window(window, save=False)
 
         # Senkrechter Crossfader links: oben nur A, unten nur B; darüber und darunter die Deck-Wahl
         self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 1.0, 0.01)
@@ -480,6 +511,26 @@ class MixView(Gtk.Box):
             self.editors.set_visible_child_name(NAMES[index])
         self._sync_details()
         self.emit("active-changed", index)
+
+    # ---------- Zoom ----------
+    def set_window(self, seconds, save=True):
+        """Länge des Ausschnitts beider Spuren (gleich, damit man sieht, ob die Beats übereinanderliegen)."""
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            seconds = WINDOW
+        seconds = round(max(ZOOM_RANGE[0], min(ZOOM_RANGE[1], seconds)), 2)
+        if seconds == self.window:
+            return
+        self.window = seconds
+        for strip in self.strips:
+            strip.set_window(seconds)
+        if save:
+            self._on_window(seconds)
+
+    def zoom(self, factor):
+        """factor > 1: mehr Zeit sehen (herauszoomen), < 1: hineinzoomen."""
+        self.set_window(self.window * factor)
 
     def _on_detail_toggled(self, button, index):
         """Details eines Decks: aktiviert das Deck und öffnet den Bereich; nochmal klicken schließt."""

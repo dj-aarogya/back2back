@@ -170,6 +170,10 @@ def on_activate(app):
         settings["deck_tempo"] = values                         # nur auf diesem Gerät
         schedule_save()
 
+    def on_mix_window(seconds):
+        settings["deck_zoom"] = seconds                         # nur auf diesem Gerät
+        schedule_save()
+
     def on_mix_mode(_m, two):
         settings["two_decks"] = two                             # nur auf diesem Gerät
         schedule_save()
@@ -180,7 +184,8 @@ def on_activate(app):
         mix_view = MixView(list(zip(decks, players)), [DeckPanel(d, p) for d, p in zip(decks, players)],
                            two=settings.get("two_decks", True), details=deck_toggle,
                            volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
-                           tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo)
+                           tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
+                           window=settings.get("deck_zoom", 8.0), on_window=on_mix_window)
         mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
         mix_view.connect("mode-changed", on_mix_mode)
         deck_scroll = Gtk.ScrolledWindow(
@@ -1966,7 +1971,8 @@ def on_activate(app):
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
         open_preferences=lambda: open_preferences(), open_labels=open_labels,
         load_deck=load_selected,
-        switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"])),
+        switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
+        zoom=lambda factor: mix_view and mix_view.zoom(factor)),
         settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))

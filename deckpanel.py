@@ -1,9 +1,8 @@
 """Deck-Panel: Detailansicht des Players für den geladenen Track.
 
-Zeigt Wellenform (Übersicht und Ausschnitt), Beatgrid, Loops und Cues und bearbeitet sie direkt über
-das Deck (Änderungen gelten sofort, Rückgängig ist möglich). Die Analyse (Tempo und Raster) läuft auf
-Wunsch im Hintergrund; die Wellenform wird beim Einblenden aus dem Zwischenspeicher geladen oder
-berechnet.
+Bearbeitet Beatgrid, Tonart, Loops und Cues direkt über das Deck (Änderungen gelten sofort,
+Rückgängig ist möglich). Die Wellenform dazu zeigt die Deck-Leiste (mixview), deren Ausschnitt sich
+zoomen lässt. Die Analyse (Tempo und Raster) läuft auf Wunsch im Hintergrund.
 """
 import threading
 
@@ -17,7 +16,7 @@ import keys
 from deck import LOOP_SIZES
 from deckcontrols import size_label
 from models import HOT_CUE_COUNT, MEMORY_CUE_COUNT
-from waveform import WaveformView, cue_color, cue_letter
+from waveform import cue_color, cue_letter
 
 
 KEY_SURE = 0.03     # Sicherheit der Tonart-Analyse, ab der sie nicht als „unsicher“ gilt
@@ -43,7 +42,6 @@ class DeckPanel(Gtk.Box):
         self._busy = False
         self._updating = False               # unterdrückt Rückmeldungen beim Setzen von Eingabefeldern
         self._duration = 0.0
-        self._scrub_resume = False           # lief die Wiedergabe, als das Ziehen der Wellenform begann?
 
         self._build()
         player.connect("track-changed", lambda p: self._on_track_changed())
@@ -62,40 +60,21 @@ class DeckPanel(Gtk.Box):
         self.append(self._title)
         self.append(self._status)
 
-        self._overview = WaveformView(detail=False, height=64)
-        self._detail = WaveformView(detail=True, window=8.0, height=170)
-        for view in (self._overview, self._detail):
-            view.connect("seek-requested", self._on_seek)
-            view.connect("step-requested", self._on_step)
-            view.connect("scrub-changed", self._on_scrub)
-        self.append(self._overview)
-        self.append(self._detail)
-
-        zoom = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 2, 30, 1)
-        zoom.set_value(8)
-        zoom.set_draw_value(True)
-        zoom.set_value_pos(Gtk.PositionType.RIGHT)
-        zoom.set_size_request(220, -1)
-        zoom.connect("value-changed", lambda s: self._detail.set_window(s.get_value()))
-        self._undo_button = self._button("Rückgängig", lambda: self.deck.undo())
-        self._redo_button = self._button("Wiederholen", lambda: self.deck.redo())
-        self.append(self._row(Gtk.Label(label="Ausschnitt (Sekunden)"), zoom,
-                              self._undo_button, self._redo_button))
-
-        # ----- Abspielen -----
-        self._play_button = Gtk.Button(icon_name="media-playback-start-symbolic",
-                                       tooltip_text="Abspielen / Pause (Leertaste)")
-        self._play_button.connect("clicked", lambda b: self.player.toggle())
-        self._time_label = Gtk.Label(label="0:00.000 / 0:00.000", xalign=0, width_chars=20)
+        # ----- Springen (genaue Zeit), Einrasten, Rückgängig -----
+        self._time_label = Gtk.Label(label="0:00.000", xalign=0, width_chars=9)
+        self._time_label.add_css_class("numeric")
+        self._time_label.set_tooltip_text("Abspielposition auf die Millisekunde")
         self._snap = Gtk.CheckButton(label="Auf Beat einrasten", active=True)
         self._snap.connect("toggled", lambda b: setattr(self.deck, "snap", b.get_active()))
+        self._undo_button = self._button("Rückgängig", lambda: self.deck.undo())
+        self._redo_button = self._button("Wiederholen", lambda: self.deck.redo())
         self.append(self._row(
-            self._play_button, self._time_label,
+            self._time_label,
             self._button("◀ Beat", lambda: self.deck.jump_beats(-1)),
             self._button("Beat ▶", lambda: self.deck.jump_beats(1)),
             self._button("◀ Takt", lambda: self.deck.jump_beats(-4)),
             self._button("Takt ▶", lambda: self.deck.jump_beats(4)),
-            self._snap))
+            self._snap, self._undo_button, self._redo_button))
 
         # ----- Beatgrid -----
         self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01)
@@ -218,8 +197,6 @@ class DeckPanel(Gtk.Box):
             self._title.set_label(
                 "Kein Track geladen" if track is None
                 else (f"{track.artist} – {track.title}" if track.artist else track.title))
-            self._overview.set_data(None, 0.0)
-            self._detail.set_data(None, 0.0)
             force = True
         self._rebuild()
         if force and self.get_mapped():              # nur laden, solange das Panel sichtbar ist
@@ -231,20 +208,12 @@ class DeckPanel(Gtk.Box):
             self._status.set_label("Kein Track mit Audiodatei geladen. Doppelklick oder "
                                    "Rechtsklick „In Deck A/B öffnen“ auf einen Track.")
             return
-        if self._overview.waveform is not None:
-            return
-        cached = analysis.load_cached_waveform(track.path)
-        if cached is not None:
-            self._show_waveform(*cached)
+        if not self._duration:
+            cached = analysis.load_cached_waveform(track.path)     # Länge aus dem Zwischenspeicher
+            self._duration = cached[1] if cached else float(track.duration or 0)
+        if not self._busy:
             self._status.set_label("Kein Raster – „Analysieren“ ermittelt Tempo und Raster."
                                    if track.grid is None else "")
-        else:
-            self._run_job(None)
-
-    def _show_waveform(self, waveform, duration):
-        self._duration = duration
-        self._overview.set_data(waveform, duration)
-        self._detail.set_data(waveform, duration)
 
     def _run_job(self, then):
         """Dekodiert und analysiert die Datei im Hintergrund; `then`: "constant", "dynamic", "key"
@@ -279,7 +248,7 @@ class DeckPanel(Gtk.Box):
         if track is not self._loaded_track:             # inzwischen anderer Track geladen
             return
         self._result = result
-        self._show_waveform(result["waveform"], result["duration"])
+        self._duration = result["duration"]
         if then == "key":
             self._status.set_label(self._apply_key(replace=True))
         elif then:
@@ -349,11 +318,6 @@ class DeckPanel(Gtk.Box):
         track = self.deck.track
         grid = track.grid if track else None
         cues = track.cues if track else []
-        self._overview.set_grid(grid)
-        self._detail.set_grid(grid)
-        self._overview.set_cues(cues)
-        self._detail.set_cues(cues)
-
         self._updating = True
         self._bpm_spin.set_value(grid["bpm"] if grid else 120.0)
         self._updating = False
@@ -374,8 +338,6 @@ class DeckPanel(Gtk.Box):
 
     def _refresh_loop(self):
         loop = self.player.loop
-        self._detail.set_active_loop(loop)
-        self._overview.set_active_loop(loop)
         self._updating = True
         nearest = min(range(len(LOOP_SIZES)), key=lambda i: abs(LOOP_SIZES[i] - self.deck.loop_beats))
         self._loop_size.set_selected(nearest)
@@ -471,47 +433,8 @@ class DeckPanel(Gtk.Box):
         if not self._updating:
             self.deck.set_loop_beats(LOOP_SIZES[dropdown.get_selected()])
 
-    def _on_step(self, view, direction, bar):
-        """Linksklick in der Detailansicht: einen Beat (mit Umschalt: einen Takt) zurück oder vor."""
-        if self._loaded_track is None:
-            return
-        beats = 4 if bar else 1
-        if (self.player.mode != "stopped" and self.deck.grid
-                and self.deck.jump_beats(direction * beats)):
-            return
-        self._on_seek(view, self.player.position() + direction * (4.0 if bar else 1.0))
-
-    def _on_scrub(self, view, active):
-        """Beim Ziehen der Wellenform ruht die Wiedergabe; nach dem Loslassen läuft sie weiter."""
-        if active:
-            self._scrub_resume = self.player.mode == "playing"
-            if self._scrub_resume:
-                self.player.toggle()                              # Pause
-        else:
-            if self._scrub_resume and self.player.mode == "paused":
-                self.player.toggle()
-            self._scrub_resume = False
-
-    def _on_seek(self, view, seconds):
-        track = self._loaded_track
-        if track is None:
-            return
-        seconds = max(0.0, min(seconds, self._duration or seconds))
-        if self.player.mode == "stopped":
-            self.player.load_track(track, start=seconds)     # nach Stopp/Ende wieder bereit machen
-        else:
-            self.player.seek(seconds)
-
     def _tick(self):
         if not self.get_mapped():
             return GLib.SOURCE_CONTINUE
-        t = self.player.display_position()
-        self._overview.set_position(t)
-        self._detail.set_position(t)
-        half = self._detail.window / 2
-        self._overview.view_range = (t - half, t + half)
-        self._time_label.set_label(f"{fmt_time(t)} / {fmt_time(self._duration)}")
-        self._play_button.set_icon_name(
-            "media-playback-pause-symbolic" if self.player.mode == "playing"
-            else "media-playback-start-symbolic")
+        self._time_label.set_label(fmt_time(self.player.display_position()))
         return GLib.SOURCE_CONTINUE
