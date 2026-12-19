@@ -50,7 +50,7 @@ def saved_options(settings):
 
 
 def _marked_outside_playlists(settings):
-    """Vor „Weitere Listen exportieren“ angehakte Einträge außerhalb von „Playlists“: dann gilt
+    """Vor „Weitere Listen zeigen“ angehakte Einträge außerhalb von „Playlists“: dann gilt
     die Einstellung als eingeschaltet, damit nichts aus Mixxx verschwindet."""
     marks = settings.get("mixxx_marks")
     if not isinstance(marks, dict):
@@ -74,13 +74,14 @@ def store_options(settings, opts, tree=None):
 class MixxxOptions(Gtk.Box):
     """Die Optionen des Mixxx-Abgleichs samt Playlist-Auswahl; im Abgleich-Fenster und in den
     Einstellungen (für den automatischen Abgleich). make_tree(more, marks) -> checktree.CheckTree
-    (more: auch die Einträge außerhalb von „Playlists“) oder None. expert: expert.ExpertSwitch der
-    Einstellungen; ohne ihn steht „Weitere Listen exportieren“ nur im Expertenmodus da (oder wenn
-    es an ist)."""
+    (more: auch die Einträge außerhalb von „Playlists“) oder None. expert_switch: expert.ExpertSwitch
+    der Einstellungen; ohne ihn stehen unbekannte Tracks, Playlists und Crates importieren und
+    „Weitere Listen zeigen“ nur im Expertenmodus da (oder wenn sie von der Vorgabe abweichen)."""
 
     def __init__(self, settings, make_tree=None, on_change=None, expert_switch=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._settings = settings
+        self._expert_switch = expert_switch
         self._changed = on_change or (lambda: None)
         saved = saved_options(settings)
         self._make_tree = make_tree
@@ -123,20 +124,19 @@ class MixxxOptions(Gtk.Box):
         row.append(self._import_on)
         row.append(self._import)
         self.append(row)
-        self._import_playlists = self._option(
-            f"Playlists und Crates importieren (schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)",
-            saved["playlists_import"])
+        self._expert_only(row, lambda: self._import_mode() != ("base" if self._base_folder else "none"),
+                          (self._import_on, "toggled"), (self._import, "notify::selected"))
+        self._import_playlists = self._option("Playlists und Crates importieren", saved["playlists_import"])
+        self._import_playlists.set_tooltip_text(f"Schreibgeschützt unter „Abgleich → {ms.IMPORT_FOLDER}“")
+        self._expert_only(self._import_playlists, lambda: not self._import_playlists.get_active(),
+                          (self._import_playlists, "toggled"))
         self._playlists = self._option("Playlists mit Mixxx synchronisieren", saved["playlists_export"])
-        self._more = Gtk.CheckButton(label="Weitere Listen exportieren", active=saved["more_lists"],
+        self._more = Gtk.CheckButton(label="Weitere Listen zeigen", active=saved["more_lists"],
                                      margin_start=24,
                                      tooltip_text="Auch Einträge außerhalb von „Playlists“ (Mediathek, Formate, "
                                                   "Favoriten …) zur Auswahl; sie gehen nur nach Mixxx")
         self._more.connect("toggled", self._on_more_toggled)
-        if expert_switch is not None:
-            expert_switch.only(self._more, "mixxx", lambda: self._more.get_active())
-            expert_switch.watch(self._more, "toggled")
-        else:
-            self._more.set_visible(bool(settings.get(expert.KEY)) or saved["more_lists"])
+        self._expert_only(self._more, lambda: self._more.get_active(), (self._more, "toggled"))
         if tree is not None:
             tree.on_change = self._changed
             self._scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
@@ -150,6 +150,15 @@ class MixxxOptions(Gtk.Box):
             self._tree_box.set_sensitive(self._playlists.get_active())
         else:
             self.append(self._more)
+
+    def _expert_only(self, widget, differs, *watch):
+        """widget nur im Expertenmodus zeigen, oder wenn differs() (weicht von der Vorgabe ab)."""
+        if self._expert_switch is not None:
+            self._expert_switch.only(widget, "mixxx", differs)
+            for source, signal in watch:
+                self._expert_switch.watch(source, signal)
+        else:
+            widget.set_visible(bool(self._settings.get(expert.KEY)) or differs())
 
     def _on_more_toggled(self, check):
         """Auswahl mit oder ohne die Einträge außerhalb von „Playlists“ neu aufbauen."""
@@ -197,12 +206,14 @@ class MixxxOptions(Gtk.Box):
         self.append(check)
         return check
 
+    def _import_mode(self):
+        return IMPORT_MODES[self._import.get_selected()][0] if self._import_on.get_active() else "none"
+
     def options(self):
         return {"fields": {n for n, c in self._fields.items() if c.get_active()},
                 "prefer": PREFER[self._prefer.get_selected()][0],
                 "create": self._create.get_active(),
-                "import": (IMPORT_MODES[self._import.get_selected()][0]
-                           if self._import_on.get_active() else "none"),
+                "import": self._import_mode(),
                 "base_folder": self._base_folder,
                 "playlists_export": self._playlists.get_active(),
                 "playlists_import": self._import_playlists.get_active(),
@@ -275,6 +286,9 @@ class MixxxWindow(Gtk.Window):
         """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
         self.set_default_size(self.get_width(), -1)
         self.queue_resize()
+
+    def _import_mode(self):
+        return IMPORT_MODES[self._import.get_selected()][0] if self._import_on.get_active() else "none"
 
     def options(self):
         return self._opts.options()

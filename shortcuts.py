@@ -24,8 +24,8 @@ SHORTCUTS = [
     ("Loop an/aus (Auto-Loop)", ["l"], "loop_toggle"),
     ("Loop-In setzen", ["i"], "loop_in"),
     ("Loop-Out setzen (startet die Loop)", ["o"], "loop_out"),
-    ("Loop halbieren", ["j", "odiaeresis"], "loop_halve"),
-    ("Loop verdoppeln", ["k", "adiaeresis"], "loop_double"),
+    ("Loop halbieren", ["j"], "loop_halve"),
+    ("Loop verdoppeln", ["k"], "loop_double"),
     ("Loop nach links verschieben", ["<Control>Left"], "loop_left"),
     ("Loop nach rechts verschieben", ["<Control>Right"], "loop_right"),
     ("Letzte Loop erneut starten", ["<Shift>l"], "reloop"),
@@ -38,7 +38,8 @@ SHORTCUTS = [
     ("Rückgängig", ["<Control>z"], "undo"),
     ("Wiederholen", ["<Control><Shift>z"], "redo"),
     ("Tastenkürzel anzeigen", ["F1"], "help"),
-    ("Einstellungen öffnen", ["<Control>p"], "preferences"),
+    ("Etiketten drucken", ["<Control>p"], "labels"),
+    ("Einstellungen öffnen", ["<Control>comma"], "preferences"),
 ]
 
 # Diese Aktionen gehören zu ganzen Tastengruppen (die Taste bestimmt den Slot) und sind nicht änderbar
@@ -53,7 +54,7 @@ RAW = ("cue_button", "hot_cue", "hot_cue_delete")
 EVERYWHERE = ("preferences",)
 
 
-def make_actions(deck, player, toggle_deck, show_help, open_preferences):
+def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste."""
     def hot(key):
         deck.hot_press(int(key) - 1)
@@ -87,6 +88,7 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences):
         "undo": lambda key: deck.undo(),
         "redo": lambda key: deck.redo(),
         "help": lambda key: show_help(),
+        "labels": lambda key: open_labels and open_labels(),
         "preferences": lambda key: open_preferences(),
     }
 

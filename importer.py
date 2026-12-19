@@ -65,7 +65,7 @@ ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers 
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
 COPY_KEYS = ("label", "catalog_number", "date_released")
-COMMENT_AS_CATALOG = True      # erste Kommentarzeile als Katalognummer (Einstellung "comment_catalog")
+COMMENT_AS_CATALOG = False     # erste Kommentarzeile als Katalognummer (Einstellung "comment_catalog")
 
 COMPILATIONS_FOLDER = "Compilations"
 TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahlen); 0 = aus

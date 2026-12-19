@@ -55,9 +55,8 @@ class SyncWindow(Gtk.Window):
         if kind == "itunes":
             self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                              bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Übrige Playlists nach „Abgleich → iTunes“ übernehmen "
-                             "(ohne datePurchased und eingebaute Listen; ein vorhandener Ordner "
-                             "wird aktualisiert)",
+            self._add_option(box, "playlists", "Playlists aus iTunes übernehmen und aktualisieren "
+                             "(ohne datePurchased und eingebaute Listen)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
             box.append(self._modes_section(
                 "Was bei Abweichungen zwischen iTunes und der Mediathek geschehen soll "
@@ -69,8 +68,7 @@ class SyncWindow(Gtk.Window):
         else:
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
-            self._add_option(box, "playlists", "Playlists nach „Abgleich → Rekordbox“ übernehmen "
-                             "(ein vorhandener Ordner wird aktualisiert)",
+            self._add_option(box, "playlists", "Playlists aus Rekordbox übernehmen und aktualisieren",
                              self._rb_default("playlists", False))
             self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
             self._add_option(box, "key", "Tonart (Rekordbox gewinnt)", self._rb_default("key", True))
@@ -373,9 +371,10 @@ XML_SETTING, MTIME_SETTING, AUTO_SETTING = "rekordbox_xml", "rekordbox_xml_mtime
 ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING = "itunes_xml", "itunes_xml_mtime", "itunes_auto"
 XML_KEYS = {"rekordbox": (XML_SETTING, MTIME_SETTING, AUTO_SETTING),
             "itunes": (ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING)}
-# iTunes schreibt die XML bei jeder Wiedergabe neu: Nachfragen wäre fast bei jedem Start fällig
+# iTunes schreibt die XML bei jeder Wiedergabe neu: das Fenster käme fast bei jedem Start
 AUTO_DEFAULTS = {"rekordbox": "ask", "itunes": "off"}
-AUTO_MODES = (("off", "nicht prüfen"), ("ask", "nachfragen"), ("auto", "automatisch abgleichen"))
+# "ask" (Name aus älteren Versionen): Abgleichfenster mit Vorschau öffnen
+AUTO_MODES = (("off", "nicht prüfen"), ("ask", "mit Fenster abgleichen"), ("auto", "ohne Fenster abgleichen"))
 XML_NAMES = {"rekordbox": "rekordbox.xml", "itunes": "iTunes-Mediathek"}
 
 

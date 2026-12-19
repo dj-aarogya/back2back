@@ -209,15 +209,16 @@ class PreferencesWindow(Gtk.Window):
         x.watch(self._delete_files, "notify::selected")
 
         self._managed_info = Gtk.Label(
-            label="Basis-Pfad/Artist/Album/Track-Nr. - Titel.endung\n"
-                  "Compilations: Basis-Pfad/Compilations/Album/Track-Nr. - Titel.endung\n"
-                  "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt, "
-                  "wenn keine Track-Nr. gesetzt ist; bei gesetzter Disc-Nr. heißt es „Disc-Track - “ "
-                  "(z. B. 2-05 - Titel). Die Originale bleiben unverändert; eine cover.png neben der "
-                  "Quelle wird mitkopiert.\n„Dateien im Basis-Pfad ordnen“ "
-                  "sortiert Tracks manuell im Basis-Pfad ein und kopiert Dateien von außerhalb hinein.",
+            label="Die Originale bleiben unverändert; eine cover.png neben der Quelle wird mitkopiert.\n"
+                  "„Dateien im Basis-Pfad ordnen“ sortiert Tracks manuell im Basis-Pfad ein und kopiert "
+                  "Dateien von außerhalb hinein.",
             xalign=0, wrap=True, margin_start=24)
         self._managed_info.add_css_class("dim-label")
+        self._managed.set_tooltip_text(
+            "Basis-Pfad/Artist/Album/Track-Nr. - Titel.endung\n"
+            "Compilations: Basis-Pfad/Compilations/Album/Track-Nr. - Titel.endung\n"
+            "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt ohne "
+            "Track-Nr.; mit Disc-Nr. heißt es „Disc-Track - “ (z. B. 2-05 - Titel).")
 
         def show_managed(*_a):
             on = self._managed.get_active()
@@ -251,11 +252,13 @@ class PreferencesWindow(Gtk.Window):
         import_grid.attach(self._save_covers, 1, 1, 2, 1)
         self._comment_catalog = Gtk.CheckButton(
             label="Erste Zeile des Kommentars als Katalognummer der Exemplare übernehmen",
-            active=bool(settings.get("comment_catalog", True)))
+            active=bool(settings.get("comment_catalog", False)))
         self._comment_catalog.set_tooltip_text(
             "Beim Import von Dateien. Der ganze Kommentar landet immer im Feld „Kommentar“. "
             "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ auf der jeweiligen Seite.")
         import_grid.attach(self._comment_catalog, 1, 2, 2, 1)
+        x.only(self._comment_catalog, "library", lambda: self._comment_catalog.get_active())
+        x.watch(self._comment_catalog, "toggled")
 
         # Künstler-Ausnahmen (Import)
         self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
@@ -282,16 +285,16 @@ class PreferencesWindow(Gtk.Window):
         look_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         look_grid.attach(Gtk.Label(label="Erscheinungsbild", xalign=1), 0, 0, 1, 1)
         look_grid.attach(self._theme, 1, 0, 1, 1)
-        look_grid.attach(Gtk.Label(label="Tonart anzeigen als", xalign=1), 0, 1, 1, 1)
-        look_grid.attach(self._key_format, 1, 1, 1, 1)
+        look_grid.attach(Gtk.Label(label="Tonart anzeigen als", xalign=1), 0, 2, 1, 1)
+        look_grid.attach(self._key_format, 1, 2, 1, 1)
         self._text_scale = Gtk.DropDown.new_from_strings([f"{p} %" for p in theme.TEXT_SCALES])
         current = settings.get("text_scale", 100)
         self._text_scale.set_selected(theme.TEXT_SCALES.index(current)
                                       if current in theme.TEXT_SCALES else theme.TEXT_SCALES.index(100))
         self._text_scale.set_tooltip_text("Größere Schrift für hochauflösende Bildschirme (z. B. 5K). "
                                           "Tabellen, Knöpfe und Menüs wachsen mit.")
-        look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 2, 1, 1)
-        look_grid.attach(self._text_scale, 1, 2, 1, 1)
+        look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 1, 1, 1)
+        look_grid.attach(self._text_scale, 1, 1, 1, 1)
 
         # Seitenleiste: Sources ein- und ausblenden (die Mediathek bleibt immer)
         hidden = settings.get(HIDDEN_SETTING) or []
@@ -324,7 +327,7 @@ class PreferencesWindow(Gtk.Window):
             self._mode_boxes[name] = choice
         self._it_added = Gtk.CheckButton(label="Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                                          active=bool(settings.get("sync_itunes_added", True)))
-        self._it_playlists = Gtk.CheckButton(label="Übrige Playlists nach „Abgleich → iTunes“ übernehmen und aktualisieren",
+        self._it_playlists = Gtk.CheckButton(label="Playlists aus iTunes übernehmen und aktualisieren",
                                              active=bool(settings.get("sync_itunes_playlists", True)))
 
         rb_modes = settings.get("sync_rekordbox_modes")
@@ -345,7 +348,7 @@ class PreferencesWindow(Gtk.Window):
         rb_boxes = []
         for name, text, default in (
                 ("added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist", True),
-                ("playlists", "Playlists nach „Abgleich → Rekordbox“ übernehmen und aktualisieren", False),
+                ("playlists", "Playlists aus Rekordbox übernehmen und aktualisieren", False),
                 ("bpm", "BPM (Rekordbox gewinnt)", True), ("key", "Tonart (Rekordbox gewinnt)", True),
                 ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
                 ("replace", "Vorhandene Raster und Cues ersetzen", False)):
@@ -365,20 +368,17 @@ class PreferencesWindow(Gtk.Window):
         # Gemerkte XML-Dateien und Prüfung beim Start
         self._rb_xml, self._rb_auto, xml_row = self._xml_rows(settings, "rekordbox")
         self._it_xml, self._it_auto, it_xml_row = self._xml_rows(settings, "itunes")
-        it_note = _note("Windows-iTunes schreibt die Datei „iTunes Library.xml“ im iTunes-Ordner von selbst. "
-                        "Die Musik-App auf dem Mac nur, wenn in ihren Einstellungen das Teilen der "
-                        "Mediathek-XML mit anderen Apps eingeschaltet ist. iTunes schreibt sie bei jeder Wiedergabe "
-                        "neu, „nachfragen“ kommt dann fast bei jedem Start.")
-        rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe "
-                        "Stelle. „Automatisch“ gleicht mit den Einstellungen unten ab, ohne Vorschau.")
+        it_note = _note("iTunes schreibt die Datei bei jeder Wiedergabe neu; „mit Fenster“ käme dann fast "
+                        "bei jedem Start.")
+        rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe Stelle.")
 
         return (
             _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
             _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._rb_auto), rb_note,
-                  _heading("Übernehmen"), *rb_boxes, ms_row,
+                  _heading("Übernehmen"), *rb_boxes,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
-                                     "rekordbox")),
+                                     "rekordbox"), ms_row),
             _page(self._expert.note("itunes"), _heading("Abgleich"), it_xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
                   _heading("Übernehmen"), self._it_added, self._it_playlists,
@@ -409,9 +409,11 @@ class PreferencesWindow(Gtk.Window):
         holder.set_margin_start(24)
         self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
         holder.set_visible(self._mixxx_auto.get_active())
-        return [_heading("Abgleich"), self._mixxx_auto, holder,
-                _heading("Datenbank"), row,
-                _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
+        database = self._expert.only(
+            _box(_heading("Datenbank"), row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")),
+            "mixxx", lambda: bool(self._mixxx_db.get_text().strip()))
+        self._expert.watch(self._mixxx_db, "changed")
+        return [_heading("Abgleich"), self._mixxx_auto, holder, database]
 
     def _on_browse_mixxx(self, _button):
         dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")
@@ -483,10 +485,8 @@ class PreferencesWindow(Gtk.Window):
         return _page(
             x.note("network"),
             _heading("Mehrere Geräte abgleichen"),
-            _note("Jedes Gerät behält seine eigene Mediathek. „Abgleich → Im Netzwerk abgleichen …“ "
-                  "tauscht über den Austauschordner Tracks, Cues, Raster, Playlists und gemeinsame "
-                  "Einstellungen. Auf Wunsch werden fehlende oder neue Audiodateien zwischen dem "
-                  "Basis-Pfad und dem Musik-Ordner im Netzwerk kopiert."),
+            _note("Der Netzwerk-Abgleich tauscht über den Austauschordner Tracks, Cues, Raster, Playlists "
+                  "und gemeinsame Einstellungen. Jedes Gerät behält seine eigene Mediathek."),
             grid, self._net_audio_sync, self._net_audio_hint, self._net_collection,
             _note("Der Austauschordner kann eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
                   "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
@@ -549,7 +549,7 @@ class PreferencesWindow(Gtk.Window):
             label="Favoriten und Bewertungen in beide Richtungen abgleichen",
             active=bool(settings.get(na.RATINGS_SETTING, True)))
         self._nd_import = Gtk.CheckButton(
-            label="Eigene Playlists aus Navidrome übernehmen (unter „Abgleich → Navidrome“)",
+            label="Playlists aus Navidrome übernehmen",
             active=bool(settings.get(na.IMPORT_SETTING, True)))
         auto_keys = [k for k, _l in na.AUTO_MODES]
         self._nd_auto = Gtk.DropDown.new_from_strings([label for _k, label in na.AUTO_MODES])
@@ -559,8 +559,7 @@ class PreferencesWindow(Gtk.Window):
             x.watch(widget, signal)
         expert_box = _box(
             _heading("Abgleich"), self._nd_ratings, self._nd_import,
-            _note("Bei Favoriten und Bewertungen gilt: was nur in Navidrome geändert wurde, kommt "
-                  "hierher; sonst gilt der Wert von hier."),
+            _note("Nur in Navidrome geändert: der Wert kommt hierher; sonst gilt der von hier."),
             _heading("Scan"), self._nd_scan)
         x.only(expert_box, "navidrome",
                lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
@@ -568,23 +567,27 @@ class PreferencesWindow(Gtk.Window):
         return _page(
             x.note("navidrome"),
             _heading("Navidrome-Server"),
-            _note("„Abgleich → Mit Navidrome abgleichen …“ legt ausgewählte Playlists in Navidrome an "
-                  "und hält sie aktuell, übernimmt deine Playlists von dort und gleicht Favoriten "
-                  "und Bewertungen ab. Das Passwort wird nicht gespeichert, nur ein daraus "
-                  "abgeleitetes Token, und nur auf diesem Gerät."),
+            _note("Gespeichert wird nur ein Token aus dem Passwort, und nur auf diesem Gerät."),
             grid, self._nd_status,
             _heading("Zuordnung der Tracks"),
-            _note("Am sichersten über den Pfad: in Navidrome unter „Players“ bei „back2back "
-                  "[Back2Back]“ „Report Real Path“ einschalten (erscheint nach dem ersten Abgleich "
-                  "oder „Verbindung prüfen“). Ohne Admin-Rechte muss dafür auf dem Server "
-                  "EnableReportRealPaths eingeschaltet sein. Verglichen wird dann das Pfadende (Ordner "
-                  "und Dateiname), wo die Musik auf dem Server liegt, ist egal. Sonst wird über "
-                  "Artist, Titel, Dauer und Album zugeordnet."),
+            self._tooltip(
+                _note("Am sichersten: in Navidrome unter „Players“ bei „back2back“ „Report Real Path“ "
+                      "einschalten. Sonst über Artist, Titel, Dauer und Album."),
+                "„back2back [Back2Back]“ erscheint nach dem ersten Abgleich oder „Verbindung prüfen“. "
+                "Ohne Admin-Rechte muss auf dem Server EnableReportRealPaths eingeschaltet sein. "
+                "Verglichen wird das Pfadende (Ordner und Dateiname); wo die Musik auf dem Server "
+                "liegt, ist egal."),
             _heading("Automatisch"), _row("Abgleichen", self._nd_auto),
-            _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster. „Nach "
-                  "Änderungen“ heißt: eine Minute nach der letzten Änderung an Playlists, Favoriten "
-                  "oder Bewertungen. Ist der Server nicht erreichbar, wird das still übergangen."),
+            self._tooltip(
+                _note("Ohne Fenster, mit der zuletzt gewählten Auswahl."),
+                "„Nach Änderungen“: eine Minute nach der letzten Änderung an Playlists, Favoriten oder "
+                "Bewertungen. Ist der Server nicht erreichbar, wird das still übergangen."),
             expert_box)
+
+    @staticmethod
+    def _tooltip(widget, text):
+        widget.set_tooltip_text(text)
+        return widget
 
     def _navidrome_auth(self):
         password = self._nd_password.get_text()
@@ -682,24 +685,14 @@ class PreferencesWindow(Gtk.Window):
     def _startup_page(self):
         """Was beim Programmstart von selbst geschieht: dieselben Schalter wie auf den Abgleich-Seiten
         (gespiegelt, siehe _mirror)."""
-        nd_hint = _note("Navidrome ist noch nicht eingerichtet („Abgleich → Navidrome“).")
-        nd_hint.set_visible(not na.configured({na.URL_SETTING: self._nd_url.get_text(),
-                                               na.USER_SETTING: self._nd_user.get_text(),
-                                               na.AUTH_SETTING: self._nd_auth}))
         return _page(
             _heading("Beim Programmstart"),
-            _note("Das geschieht kurz nach dem Öffnen des Fensters, ohne Abgleichsfenster."),
             _mirror(self._mixxx_auto, "Mit Mixxx abgleichen"),
-            _note("Mit den Einstellungen unter „Abgleich → Mixxx“. Mixxx muss geschlossen sein."),
-            _row("Neuere rekordbox.xml:", _mirror(self._rb_auto)),
-            _row("Neuere iTunes-Mediathek:", _mirror(self._it_auto)),
-            _note("Gemeint ist jeweils eine Datei, die neuer ist als beim letzten Abgleich. "
-                  "„Automatisch“ gleicht ohne Vorschau ab."),
+            _note("Mixxx muss geschlossen sein."),
+            _row("Mit Rekordbox abgleichen:", _mirror(self._rb_auto)),
+            _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
-            _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster."),
-            nd_hint,
-            _mirror(self._purchase_auto, "Neue Käufe aus den Download-Ordnern übernehmen"),
-            _note("Aus den Ordnern unter „Abgleich → Download-Ordner“."))
+            _mirror(self._purchase_auto, "Neue Käufe aus den Download-Ordnern übernehmen"))
 
     def _backups_page(self, settings):
         """Sicherungen der Datenbank: Anzahl, Ordner, jetzt sichern."""
@@ -767,11 +760,7 @@ class PreferencesWindow(Gtk.Window):
             widget.set_sensitive(player.HAVE_GST)
         self._audio_status = _note("" if player.HAVE_GST else player.GST_HINT)
         return _page(
-            _heading("Wiedergabe"), row,
-            _note("Gilt für den Player und das Deck. Fehlt das Gerät beim Abspielen (z. B. ein "
-                  "USB-Interface ist nicht angesteckt), spielt der Systemstandard. Die Wahl wird nur "
-                  "auf diesem Gerät gespeichert."),
-            self._audio_status)
+            _heading("Wiedergabe"), row, self._audio_status)
 
     def _fill_audio_devices(self, selected):
         self._audio_names = ["", *(name for name, _d in player.output_devices())]

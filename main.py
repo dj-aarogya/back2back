@@ -93,7 +93,7 @@ def on_activate(app):
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
-    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
+    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -498,31 +498,12 @@ def on_activate(app):
 
     def check_xml(kind):
         """Beim Start: Ist die gemerkte rekordbox.xml bzw. iTunes-Mediathek neuer als beim letzten
-        Abgleich? Je nach Einstellung nachfragen oder ohne Fenster abgleichen."""
+        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen."""
         mode = syncdialog.auto_mode(settings, kind)
         if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
             return GLib.SOURCE_REMOVE
         path = syncdialog.saved_xml(settings, kind)
-        if mode == "auto":
-            start_sync(kind, path=path, auto=True)
-            return GLib.SOURCE_REMOVE
-        stamp = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%d.%m.%Y, %H:%M")
-        dialog = Gtk.AlertDialog()
-        dialog.set_message(f"Neue {syncdialog.XML_NAMES[kind]}")
-        dialog.set_detail(f"{path}\nwurde seit dem letzten Abgleich geändert (Stand {stamp}). Jetzt abgleichen?")
-        dialog.set_buttons(["Später", "Abgleichen"])
-        dialog.set_cancel_button(0)
-        dialog.set_default_button(1)
-
-        def answered(dlg, result):
-            try:
-                choice = dlg.choose_finish(result)
-            except GLib.Error:
-                return
-            if choice == 1:
-                start_sync(kind, path=path)
-
-        dialog.choose(win, None, answered)
+        start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
         return GLib.SOURCE_REMOVE
 
     # ---- Abgleich mit Mixxx ----
@@ -531,7 +512,7 @@ def on_activate(app):
     def mixxx_tree(more=None, marks=None):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
         Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt. more: auch die übrigen Sources
-        (Experteneinstellung „Weitere Listen exportieren“); None = wie gespeichert."""
+        (Experteneinstellung „Weitere Listen zeigen“); None = wie gespeichert."""
         playlists = sl.sources[PLAYLISTS]
         if more is None:
             more = mixxxdialog.saved_options(settings)["more_lists"]
@@ -1470,7 +1451,7 @@ def on_activate(app):
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
             theme.set_text_scale(settings.get("text_scale", 100))
-            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
+            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
             if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
                 keys.set_format(settings.get("key_format"))
@@ -1913,7 +1894,7 @@ def on_activate(app):
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
-        open_preferences=lambda: open_preferences()),
+        open_preferences=lambda: open_preferences(), open_labels=open_labels),
         settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
