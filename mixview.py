@@ -81,6 +81,7 @@ class DeckStrip(Gtk.Box):
         # Pitch-Fader wie am CDJ: oben langsamer, unten schneller; Mitte = Originaltempo
         self.pitch = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -self._range, self._range, 0.01)
         self.pitch.set_draw_value(False)
+        self.pitch.set_has_origin(False)         # nur der Regler, keine Füllung bis zum Wert
         self.pitch.set_focus_on_click(False)     # Pfeiltasten bleiben bei der Tabelle
         self.pitch.set_vexpand(True)
         self.pitch.set_increments(0.05, 1.0)
@@ -381,6 +382,7 @@ class MixView(Gtk.Box):
         # Senkrechter Crossfader links: oben nur A, unten nur B; darüber und darunter die Deck-Wahl
         self.fader = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 1.0, 0.01)
         self.fader.set_draw_value(False)
+        self.fader.set_has_origin(False)         # nur der Regler, keine Füllung bis zum Wert
         self.fader.set_focus_on_click(False)
         self.fader.set_vexpand(True)
         self.fader.add_mark(0.5, Gtk.PositionType.RIGHT, None)
