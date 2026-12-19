@@ -56,8 +56,8 @@ def crossfade_gains(x):
 
 
 class DeckStrip(Gtk.Box):
-    """Eine Spur: Kopfzeile (Abspielen/Pause, Cue, Cover, Titel, Zeit, Tempo, Keylock, Loop- und
-    Memory-Cue-Tasten), Übersicht und Ausschnitt der Wellenform, rechts daneben der Pitch-Fader.
+    """Eine Spur: Kopfzeile (Abspielen/Pause, Cue, Cover, Titel, Zeit, Tempo, Keylock falls
+    umschaltbar, Loop- und Memory-Cue-Tasten), Übersicht und Ausschnitt der Wellenform, rechts daneben der Pitch-Fader.
     Bei Deck B steht alles in umgekehrter Reihenfolge, damit die Ausschnitte von A und B
     aneinanderliegen. Die Taste zur Wahl des Decks (select) setzt MixView an den Crossfader.
 
@@ -121,11 +121,14 @@ class DeckStrip(Gtk.Box):
         self.keylock = Gtk.ToggleButton(label="Key", active=bool(tempo.get("keylock", True)),
                                         tooltip_text="Keylock: Tonhöhe beim Ändern des Tempos halten "
                                                      "(aus: wie Vinyl, schneller klingt höher)")
-        if not player.keylock_available():
-            self.keylock.set_active(False)
-            self.keylock.set_sensitive(False)
-            self.keylock.set_tooltip_text("Keylock nicht verfügbar (GStreamer-Element „scaletempo“ fehlt)")
+        # Die gemeinsame Engine hält die Tonhöhe immer (Vinyl-Modus fehlt noch): Taste nur zeigen,
+        # wenn der Player das Umschalten kann
+        self.keylock.set_visible(getattr(player, "keylock_available", lambda: False)())
         player.set_keylock(self.keylock.get_active())
+        if not getattr(player, "tempo_available", lambda: True)():
+            for widget in (self.pitch, self._tempo):
+                widget.set_sensitive(False)
+                widget.set_tooltip_text("Tempo ändern nicht möglich: GStreamer-Element „scaletempo“ fehlt")
         self.keylock.connect("toggled", self._on_keylock)
 
         for widget in (self._play, self._cue, self._cover, self._title, self._time,

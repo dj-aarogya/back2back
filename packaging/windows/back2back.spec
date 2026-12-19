@@ -24,7 +24,7 @@ a = Analysis(
                 "audioresample", "volume", "autodetect", "directsound", "wasapi", "wavparse",
                 "audioparsers", "id3demux", "apetag", "isomp4", "flac", "mpg123", "aiff",
                 "faad", "mediafoundation", "ogg", "vorbis", "opus", "icydemux",
-                "pbtypes",
+                "pbtypes", "audiomixer", "audiofx", "audiotestsrc",
             ],
         },
     },
