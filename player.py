@@ -27,6 +27,31 @@ GST_HINT = ("GStreamer ist nicht installiert. Unter Debian/Mint: sudo apt instal
             "gstreamer1.0-plugins-ugly gstreamer1.0-libav")
 
 
+DEVICE_SETTING = "audio_device"       # Name des Ausgabegeräts, leer = Systemstandard (nur dieses Gerät)
+
+
+def output_devices():
+    """Audio-Ausgabegeräte, die GStreamer kennt: [(Name, Gst.Device)], gleiche Namen durchnummeriert."""
+    if not HAVE_GST:
+        return []
+    monitor = Gst.DeviceMonitor.new()
+    monitor.add_filter("Audio/Sink", None)
+    result, seen = [], {}
+    for device in monitor.get_devices() or []:     # fragt die Geräte ab, ohne den Monitor zu starten
+        name = device.get_display_name() or "Gerät"
+        seen[name] = seen.get(name, 0) + 1
+        result.append((name if seen[name] == 1 else f"{name} ({seen[name]})", device))
+    return result
+
+
+def make_sink(name):
+    """Ausgabe-Element für das Gerät `name`; None für den Systemstandard oder wenn es fehlt."""
+    for device_name, device in output_devices() if name else ():
+        if device_name == name:
+            return device.create_element(None)
+    return None
+
+
 def fmt_time(seconds):
     s = int(seconds)
     return f"{s // 60}:{s % 60:02d}"
@@ -54,6 +79,7 @@ class PlayerBar(Gtk.Box):
         self._default_track = default_track     # Funktion: Track für "Abspielen" ohne Titel
         self.track = None
         self._playbin = None
+        self._device = ""                       # Ausgabegerät (leer = Systemstandard)
         self._mode = "stopped"                  # "playing", "paused" oder "stopped"
         self._tick_id = 0
         self._duration = 0.0                    # Sekunden
@@ -187,8 +213,32 @@ class PlayerBar(Gtk.Box):
         bus.connect("message::async-done", self._on_async_done)
         bus.connect("message::segment-done", self._on_segment_done)
         self._playbin = playbin
+        self._apply_sink()
         self._apply_volume()
         return True
+
+    def set_output_device(self, name):
+        """Ausgabegerät wählen (Name aus output_devices(), leer = Systemstandard). Ein geladener
+        Track spielt an derselben Stelle auf dem neuen Gerät weiter."""
+        name = name or ""
+        if name == self._device:
+            return
+        self._device = name
+        if self._playbin is None:
+            return                                  # gilt beim ersten Abspielen
+        mode, track = self._mode, self.track
+        position = self.position() if mode != "stopped" else 0.0
+        self._playbin.set_state(Gst.State.NULL)     # audio-sink lässt sich nur so tauschen
+        self._apply_sink()
+        if track is not None and mode != "stopped":
+            self.play_track(track, position, play=mode == "playing")
+        else:
+            self._mode = "stopped"
+
+    def _apply_sink(self):
+        """Gewähltes Gerät an playbin hängen; fehlt es, spielt der Systemstandard."""
+        sink = make_sink(self._device)
+        self._playbin.set_property("audio-sink", sink)
 
     def _on_eos(self, bus, message):
         self.stop()

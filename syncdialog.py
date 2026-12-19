@@ -55,9 +55,8 @@ class SyncWindow(Gtk.Window):
         if kind == "itunes":
             self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                              bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Übrige Playlists nach „Abgleich → iTunes“ übernehmen "
-                             "(ohne datePurchased und eingebaute Listen; ein vorhandener Ordner "
-                             "wird aktualisiert)",
+            self._add_option(box, "playlists", "Playlists aus iTunes übernehmen und aktualisieren "
+                             "(ohne datePurchased und eingebaute Listen)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
             box.append(self._modes_section(
                 "Was bei Abweichungen zwischen iTunes und der Mediathek geschehen soll "
@@ -69,8 +68,7 @@ class SyncWindow(Gtk.Window):
         else:
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
-            self._add_option(box, "playlists", "Playlists nach „Abgleich → Rekordbox“ übernehmen "
-                             "(ein vorhandener Ordner wird aktualisiert)",
+            self._add_option(box, "playlists", "Playlists aus Rekordbox übernehmen und aktualisieren",
                              self._rb_default("playlists", False))
             self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
             self._add_option(box, "key", "Tonart (Rekordbox gewinnt)", self._rb_default("key", True))
@@ -368,24 +366,36 @@ def _shown(kind, value):
     return value or ""
 
 
-# Rekordbox: zuletzt abgeglichene XML-Datei und ihr Änderungszeitpunkt beim Abgleich
+# Zuletzt abgeglichene XML-Datei, ihr Änderungszeitpunkt beim Abgleich und was beim Start geschieht
 XML_SETTING, MTIME_SETTING, AUTO_SETTING = "rekordbox_xml", "rekordbox_xml_mtime", "rekordbox_auto"
-AUTO_MODES = (("off", "nicht prüfen"), ("ask", "nachfragen"), ("auto", "automatisch abgleichen"))
+ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING = "itunes_xml", "itunes_xml_mtime", "itunes_auto"
+XML_KEYS = {"rekordbox": (XML_SETTING, MTIME_SETTING, AUTO_SETTING),
+            "itunes": (ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING)}
+# iTunes schreibt die XML bei jeder Wiedergabe neu: das Fenster käme fast bei jedem Start
+AUTO_DEFAULTS = {"rekordbox": "ask", "itunes": "off"}
+# "ask" (Name aus älteren Versionen): Abgleichfenster mit Vorschau öffnen
+AUTO_MODES = (("off", "nicht prüfen"), ("ask", "mit Fenster abgleichen"), ("auto", "ohne Fenster abgleichen"))
+XML_NAMES = {"rekordbox": "rekordbox.xml", "itunes": "iTunes-Mediathek"}
 
 
-def saved_xml(settings):
-    """Pfad der gemerkten rekordbox.xml, wenn es sie noch gibt, sonst None."""
-    path = (settings or {}).get(XML_SETTING) or ""
+def auto_mode(settings, kind="rekordbox"):
+    mode = (settings or {}).get(XML_KEYS[kind][2]) or AUTO_DEFAULTS[kind]
+    return mode if mode in dict(AUTO_MODES) else AUTO_DEFAULTS[kind]
+
+
+def saved_xml(settings, kind="rekordbox"):
+    """Pfad der gemerkten XML-Datei (rekordbox.xml bzw. iTunes-Mediathek), wenn es sie noch gibt."""
+    path = (settings or {}).get(XML_KEYS[kind][0]) or ""
     return path if path and os.path.isfile(path) else None
 
 
-def xml_is_newer(settings):
-    """Wurde die gemerkte rekordbox.xml seit dem letzten Abgleich geändert?"""
-    path = saved_xml(settings)
+def xml_is_newer(settings, kind="rekordbox"):
+    """Wurde die gemerkte XML-Datei seit dem letzten Abgleich geändert?"""
+    path = saved_xml(settings, kind)
     if path is None:
         return False
     try:
-        return os.path.getmtime(path) > float(settings.get(MTIME_SETTING) or 0) + 1
+        return os.path.getmtime(path) > float(settings.get(XML_KEYS[kind][1]) or 0) + 1
     except OSError:
         return False
 
@@ -397,11 +407,12 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
     on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen;
     existing_playlists(kind) liefert den Baum des vorhandenen Import-Ordners (oder None).
     auto=True: ohne Fenster mit den gespeicherten Einstellungen anwenden. Gibt es nichts zu tun,
-    wird on_unchanged(auto) aufgerufen. Bei Rekordbox merkt sich settings Pfad und Stand der Datei."""
+    wird on_unchanged(auto) aufgerufen. settings merkt sich Pfad und Stand der Datei."""
     settings = settings if settings is not None else {}
     dialog = Gtk.FileDialog(title=f"{TITLES[kind]}-Datei wählen")
-    if kind == "rekordbox" and saved_xml(settings):
-        dialog.set_initial_file(Gio.File.new_for_path(saved_xml(settings)))
+    path_key, mtime_key, _auto = XML_KEYS[kind]
+    if saved_xml(settings, kind):
+        dialog.set_initial_file(Gio.File.new_for_path(saved_xml(settings, kind)))
     xml = Gtk.FileFilter(name="XML-Dateien")
     xml.add_suffix("xml")
     filters = Gio.ListStore(item_type=Gtk.FileFilter)
@@ -434,9 +445,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
             mtime = 0
 
         def remember():
-            if kind == "rekordbox":
-                settings[XML_SETTING] = path
-                settings[MTIME_SETTING] = mtime
+            settings[path_key] = path
+            settings[mtime_key] = mtime
 
         def work():
             try:
@@ -469,8 +479,7 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
             window = SyncWindow(win, kind, records, result, library, applied,
                                 itunes=data, settings=settings, rekordbox=rekordbox,
                                 existing_playlists=existing_playlists(kind) if existing_playlists else None)
-            if kind == "rekordbox":
-                settings[XML_SETTING] = path            # beim nächsten Mal vorgeschlagen
+            settings[path_key] = path                   # beim nächsten Mal vorgeschlagen
             unchanged = not window.can_apply()
             if unchanged:
                 remember()                              # nichts zu tun: dieser Stand ist abgeglichen

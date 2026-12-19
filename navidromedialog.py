@@ -1,7 +1,7 @@
 """Fenster „Mit Navidrome abgleichen“: Playlists auf einen Navidrome-Server bringen.
 
 Hier nur die Auswahl (wie in der Sidebar) und Abgleichen; Server, Anmeldung und die
-Experteneinstellungen (Pfade, Scan) stehen in den Einstellungen, Reiter „Navidrome“.
+Experteneinstellungen (Abgleich, Scan) stehen in den Einstellungen unter „Abgleich → Navidrome“.
 Der Abgleich selbst läuft über sync() aus main.py (auch beim automatischen Abgleich),
 die Logik steht in navidromeapi.py.
 """
@@ -35,7 +35,7 @@ class NavidromeWindow(Gtk.Window):
         """sources: die Items der obersten Ebene (wie in der Sidebar); playlists_source: „Playlists“.
         sync(entries, progress, done): startet den Abgleich im Hintergrund (False, wenn schon einer
         läuft), done(Ergebnis, Fehlertext) danach; skip(item): Einträge, die nicht zur Auswahl stehen;
-        open_settings(): öffnet die Einstellungen beim Reiter „Navidrome“."""
+        open_settings(): öffnet die Einstellungen auf der Seite „Navidrome“."""
         super().__init__(title="Mit Navidrome abgleichen", transient_for=parent, modal=True)
         self.set_default_size(560, 640)
         self.sources, self.tracks_of_item = list(sources), tracks_of_item
@@ -52,7 +52,7 @@ class NavidromeWindow(Gtk.Window):
         self._server = _label(hexpand=True, ellipsize=3)       # Pango.EllipsizeMode.END
         self._server.set_wrap(False)
         settings_button = Gtk.Button(label="Einstellungen …",
-                                     tooltip_text="Server, Anmeldung und Pfade (Reiter „Navidrome“)")
+                                     tooltip_text="Server, Anmeldung und Abgleich (Einstellungen → Navidrome)")
         settings_button.connect("clicked", self._on_settings)
         settings_button.set_visible(open_settings is not None)
         server.append(self._server)

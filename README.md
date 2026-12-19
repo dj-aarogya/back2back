@@ -2,7 +2,7 @@
 
 Back2Back verwaltet deine Musik-Mediathek, analysiert Tracks und exportiert sie
 für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tonträger
-(Vinyl, CD, Kassette).
+(Vinyl, CD, Tape).
 
 > Status: Beta. Läuft unter Linux und Windows. Vor Updates bitte die Mediathek sichern
 > (siehe [Daten](#daten)).
@@ -12,11 +12,11 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Mediathek**
 - Tracks importieren: Dateien oder Ordner, auch per Drag & Drop aufs Fenster.
 - Tracks ohne Datei anlegen, etwa für Platten, die noch nicht digitalisiert sind.
-- Exemplare je Track: Format (Vinyl, File, CD, Cassette) und Status (Im Besitz,
+- Exemplare je Track: Format (Vinyl, File, CD, Tape) und Status (Im Besitz,
   Gesucht, Verkauft, Verschenkt, Verloren, Andere). Pro Exemplar lassen sich Kauf- und
   Abgangsdatum, Preis und Verkaufswert speichern. Im Mehrfach-Editor ändert der Reiter
   „Exemplare“ die Exemplare eines Formats und Status in allen markierten Tracks.
-- Sammelliste (wie ein Warenkorb) für Vinyl, CD und Cassette: per Rechtsklick → „Zur
+- Sammelliste (wie ein Warenkorb) für Vinyl, CD und Tape: per Rechtsklick → „Zur
   Sammelliste“ kommt je Album ein Exemplar auf die Liste (eine Zeile je Album und Pressung).
   Anzahl und Verkaufswert je Zeile anpassen, dann alle zusammen bearbeiten oder abgeben
   (verkauft, verschenkt …). Das gilt für das Exemplar an allen Tracks des Albums; ein
@@ -104,7 +104,7 @@ nur ein Token, nicht das Passwort) und die Liste der schon
 übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
 
 ## Navidrome einrichten
-In den Einstellungen, Reiter „Navidrome“ (auch über „Einstellungen …“ im
+In den Einstellungen unter „Abgleich → Navidrome“ (auch über „Einstellungen …“ im
 Abgleichsfenster), Server-Adresse (z. B. `http://192.168.1.20:4533`), Benutzer
 und Passwort eintragen und „Verbindung prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
 Genauer geht es über den Dateipfad:
@@ -116,7 +116,7 @@ Genauer geht es über den Dateipfad:
 3. Das genügt: Back2Back vergleicht das Ende der Pfade (Ordner und Dateiname),
    wo die Musik auf dem Server liegt, muss man nicht angeben.
 
-In den Experteneinstellungen des Reiters lassen sich außerdem der automatische
+In den Experteneinstellungen dieser Seite lassen sich außerdem der automatische
 Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die
 Übernahme der Navidrome-Playlists abschalten. Bei Favoriten und Bewertungen
 gilt: was nur in Navidrome geändert wurde, kommt hierher, sonst gilt der Wert

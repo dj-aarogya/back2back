@@ -19,7 +19,7 @@ from gi.repository import GObject
 import beatgrid
 
 # (Schlüssel, Beschriftung)
-FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Cassette")]
+FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Tape")]
 STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("gifted", "Verschenkt"),
             ("lost", "Verloren"), ("other", "Andere")]
 GONE_STATUSES = ("sold", "gifted", "lost", "other")       # abgegeben (Source „Abgegeben“)

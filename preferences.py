@@ -1,18 +1,21 @@
+import datetime
 import os
 import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gio, GLib
+from gi.repository import Gtk, Gio, GLib, GObject
 
 import expert
 import externalsync as ex
 import keys
+import labelrender as lr
 import mixxxdb
 import mixxxdialog
 import collection
 import navidromeapi as na
 import netsync
+import player
 import purchases
 import tidal
 import storage
@@ -25,8 +28,14 @@ from trackeditor import _wrap_dialog
 from sourcelist import HIDDEN_SETTING
 
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
-TABS = ("general", "network", "purchases", "mixxx", "rekordbox", "itunes", "tidal", "navidrome",
-        "deck", "colors", "shortcuts")
+# Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
+SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
+                          ("startup", "Beim Start"), ("backups", "Sicherungen"))),
+           ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("itunes", "iTunes"),
+                         ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
+                         ("network", "Netzwerk"))),
+           ("Ausgabe", (("labels", "Etiketten"), ("usb", "USB-Export"))),
+           ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
 DEFAULT_BACKUP_KEEP = 10
 DELETE_FILES = [("ask", "nachfragen"), ("trash", "in den Papierkorb legen"), ("keep", "behalten")]
 
@@ -57,14 +66,43 @@ def _box(*children):
     return box
 
 
+def _row(text, widget):
+    box = Gtk.Box(spacing=8)
+    box.append(Gtk.Label(label=text))
+    box.append(widget)
+    return box
+
+
+def _mirror(widget, label=None):
+    """Zweites Bedienelement für dieselbe Einstellung (auf „Beim Start“): Häkchen bzw. Auswahl
+    bleiben in beiden Richtungen gleich, gelesen wird das Original."""
+    flags = GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE
+    if isinstance(widget, Gtk.CheckButton):
+        copy = Gtk.CheckButton(label=label or widget.get_label())
+        widget.bind_property("active", copy, "active", flags)
+    else:
+        copy = Gtk.DropDown(model=widget.get_model())
+        widget.bind_property("selected", copy, "selected", flags)
+    return copy
+
+
 def _heading(text):
     label = Gtk.Label(label=text, xalign=0, margin_top=6)
     label.add_css_class("heading")
     return label
 
 
+class _IdSet:
+    """„widget in menge“ über id() (GTK-Widgets sind nicht zuverlässig hashbar)."""
+    def __init__(self, ids):
+        self._ids = ids
+
+    def __contains__(self, widget):
+        return id(widget) in self._ids
+
+
 class PreferencesWindow(Gtk.Window):
-    """Einstellungen in Reitern: Allgemein, Abgleich, Deck, Farben, Tastenkürzel.
+    """Einstellungen mit Seitenleiste (siehe SIDEBAR): Allgemein, Abgleich, Bedienung.
 
     Selten gebrauchte Optionen stecken zugeklappt in „Experteneinstellungen“ (siehe expert.py).
 
@@ -73,12 +111,13 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, sources=()):
+                 mixxx_tree=None, sources=(), backup_now=None):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
-        self.set_default_size(880, 660)
+        self.set_default_size(880, 760)
         self._on_apply = on_apply
         self._manager = manager
         self._backup_folder = backup_folder
+        self._backup_now = backup_now    # Funktion: jetzt sichern, gibt den Pfad der Sicherung zurück
         self._saved = False
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
@@ -86,30 +125,150 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_tree = mixxx_tree
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
 
-        pages = [self._general_page(settings), self._network_page(settings),
+        pages = [*self._general_pages(settings), self._audio_page(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._navidrome_page(settings),
-                 self._deck_page(settings), self._colors_page(settings)]
-        labels = ["Allgemein", "Netzwerk-Sync", "Käufe", "Mixxx", "Rekordbox", "iTunes", "Tidal", "Navidrome", "Deck", "Farben"]
+                 self._deck_page(settings), self._colors_page(settings),
+                 self._startup_page(), self._backups_page(settings),     # nach den Abgleich-Seiten (Schalter)
+                 self._labels_page(settings), self._usb_page(settings)]
+        page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "itunes",
+                     "tidal", "navidrome", "deck", "colors", "startup", "backups", "labels", "usb"]
         if manager is not None:
-            pages.append(shortcuts.ShortcutPanel(manager))
-            labels.append("Tastenkürzel")
-
-        notebook = self._notebook = Gtk.Notebook(scrollable=True)
-        for page, text in zip(pages, labels):
-            notebook.append_page(page, Gtk.Label(label=text))
-        wanted = {"general": "Allgemein", "network": "Netzwerk-Sync", "purchases": "Käufe",
-                  "mixxx": "Mixxx",
-                  "rekordbox": "Rekordbox", "itunes": "iTunes", "tidal": "Tidal", "navidrome": "Navidrome", "deck": "Deck",
-                  "colors": "Farben",
-                  "shortcuts": "Tastenkürzel"}.get(tab, "Allgemein")
-        if wanted in labels:
-            notebook.set_current_page(labels.index(wanted))
+            panel = shortcuts.ShortcutPanel(manager)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(panel, f"set_margin_{side}")(14)
+            pages.append(panel)
+            page_keys.append("shortcuts")
+        content = Gtk.Box()
+        self._stack = Gtk.Stack(hexpand=True, transition_type=Gtk.StackTransitionType.NONE)
+        for key, page in zip(page_keys, pages):
+            self._stack.add_named(page, key)
+        self._sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, css_classes=["navigation-sidebar"])
+        self._sidebar.set_header_func(self._sidebar_header)
+        self._rows = {}
+        for group, entries in SIDEBAR:
+            for key, title in entries:
+                if key not in page_keys:
+                    continue
+                row = Gtk.ListBoxRow()
+                row.set_child(Gtk.Label(label=title, xalign=0, margin_start=6, margin_end=12))
+                row.key, row.group, row.title = key, group, title
+                self._sidebar.append(row)
+                self._rows[key] = row
+        self._sidebar.connect("row-selected", lambda _l, row: row and self._stack.set_visible_child_name(row.key))
+        # Suche: Seiten, deren Titel oder Texte (Beschriftungen, Tooltips, Auswahllisten) passen
+        self._query = ""
+        self._page_texts = None                      # erst bei der ersten Suche einsammeln
+        self._sidebar.set_filter_func(self._sidebar_filter)
+        self._expert.on_toggle(lambda _on: self._query and self._sidebar.invalidate_filter())
+        self._search = Gtk.SearchEntry(placeholder_text="Suchen", margin_top=6, margin_bottom=6,
+                                       margin_start=6, margin_end=6)
+        self._search.connect("search-changed", self._on_search)
+        self._search.connect("activate", lambda _e: self._first_match() and self.show_page(self._first_match()))
+        find = Gtk.ShortcutController()
+        find.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>f"),
+                                           Gtk.CallbackAction.new(lambda *_a: self._search.grab_focus() or True)))
+        self.add_controller(find)
+        side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        side_box.append(self._search)
+        side_box.append(Gtk.ScrolledWindow(child=self._sidebar, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                           propagate_natural_width=True, vexpand=True))
+        self._no_match = _note("Nichts gefunden")
+        self._no_match.set_margin_start(12)
+        self._no_match.set_visible(False)
+        side_box.append(self._no_match)
+        content.append(side_box)
+        content.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        content.append(self._stack)
+        tab = {"general": "display"}.get(tab, tab)
+        self.show_page(tab if tab in self._rows else "display")
         self._expert.update()
-        _wrap_dialog(self, notebook, self._on_ok, start=self._expert.widget())   # in jedem Reiter erreichbar
+        _wrap_dialog(self, content, self._on_ok, start=self._expert.widget())   # auf jeder Seite erreichbar
 
-    # ---------- Reiter ----------
-    def _general_page(self, settings):
+    def show_page(self, key):
+        """Seite key zeigen (und in der Seitenleiste markieren)."""
+        row = self._rows.get(key)
+        if row is not None:
+            self._sidebar.select_row(row)
+            self._stack.set_visible_child_name(key)
+
+    # ---------- Suche ----------
+    @staticmethod
+    def _texts(widget, out, expert_out=None, expert_widgets=(), in_expert=False):
+        """Alle Texte unter widget: Beschriftungen, Tooltips, Einträge von Auswahllisten. Texte
+        unter Experten-Elementen (expert_widgets) landen in expert_out."""
+        in_expert = in_expert or widget in expert_widgets
+        target = expert_out if in_expert and expert_out is not None else out
+        for getter in ("get_label", "get_tooltip_text", "get_placeholder_text"):
+            try:
+                text = getattr(widget, getter)() if hasattr(widget, getter) else None
+            except TypeError:
+                text = None
+            if isinstance(text, str) and text:
+                target.append(text)
+        if isinstance(widget, Gtk.DropDown) and isinstance(widget.get_model(), Gtk.StringList):
+            model = widget.get_model()
+            target.extend(model.get_string(i) for i in range(model.get_n_items()))
+        child = widget.get_first_child()
+        while child is not None:
+            PreferencesWindow._texts(child, out, expert_out, expert_widgets, in_expert)
+            child = child.get_next_sibling()
+        return out
+
+    def _match(self, row):
+        """None (passt nicht), "page" oder "expert" (nur in ausgeblendeten Experteneinstellungen)."""
+        if self._page_texts is None:
+            experts = {id(w) for w, _when in self._expert._items}
+            expert_widgets = _IdSet(experts)
+            self._page_texts = {}
+            for key in self._rows:
+                normal, hidden = [], []
+                self._texts(self._stack.get_child_by_name(key), normal, hidden, expert_widgets)
+                self._page_texts[key] = (" ".join(normal).lower(), " ".join(hidden).lower())
+        title = row.title.lower()
+        normal, hidden = self._page_texts.get(row.key, ("", ""))
+        words = self._query.split()
+        if all(w in title or w in normal for w in words):
+            return "page"
+        if all(w in title or w in normal or w in hidden for w in words):
+            return "page" if self._expert.active else "expert"
+        return None
+
+    def _sidebar_filter(self, row):
+        if not self._query:
+            row.get_child().set_label(row.title)
+            return True
+        match = self._match(row)
+        row.get_child().set_label(row.title + (" (Experte)" if match == "expert" else ""))
+        return match is not None
+
+    def _first_match(self):
+        return next((key for key, row in self._rows.items() if self._sidebar_filter(row)), None)
+
+    def _on_search(self, entry):
+        self._query = entry.get_text().strip().lower()
+        self._sidebar.invalidate_filter()
+        self._sidebar.invalidate_headers()
+        first = self._first_match()
+        self._no_match.set_visible(first is None)
+        current = self._sidebar.get_selected_row()
+        if first is not None and (current is None or not self._sidebar_filter(current)):
+            self.show_page(first)
+
+    @staticmethod
+    def _sidebar_header(row, before):
+        """Überschrift über dem ersten Eintrag einer Gruppe."""
+        if row.group and (before is None or before.group != row.group):
+            label = Gtk.Label(label=row.group, xalign=0, margin_start=6, margin_top=10, margin_bottom=2)
+            label.add_css_class("heading")
+            label.add_css_class("dim-label")
+            row.set_header(label)
+        else:
+            row.set_header(None)
+
+    # ---------- Seiten ----------
+    def _general_pages(self, settings):
+        """Seiten „Anzeige“ (Darstellung, Seitenleiste) und „Mediathek“ (Ordner, Import)."""
         x = self._expert
         # Mediathek-Ordner: „Dateien automatisch verwalten“ = beim Import kopieren und bei
         # Änderungen neu einsortieren; im Expertenmodus beides einzeln.
@@ -132,7 +291,7 @@ class PreferencesWindow(Gtk.Window):
                          "Track-Nr. ändern",
             active=bool(settings.get("reorganize", True)))
         managed = self._managed.get_active
-        x.only(self._reorganize, "general", lambda: managed() and not self._reorganize.get_active(),
+        x.only(self._reorganize, "library", lambda: managed() and not self._reorganize.get_active(),
                when=managed)
         x.watch(self._reorganize, "toggled")
 
@@ -142,20 +301,21 @@ class PreferencesWindow(Gtk.Window):
         delete_row = Gtk.Box(spacing=8, margin_start=24)
         delete_row.append(Gtk.Label(label="Beim Löschen von Tracks ihre Dateien im Basis-Pfad"))
         delete_row.append(self._delete_files)
-        x.only(delete_row, "general", lambda: managed() and self._delete_files.get_selected() != 0,
+        x.only(delete_row, "library", lambda: managed() and self._delete_files.get_selected() != 0,
                when=managed)
         x.watch(self._delete_files, "notify::selected")
 
         self._managed_info = Gtk.Label(
-            label="Basis-Pfad/Artist/Album/Track-Nr. - Titel.endung\n"
-                  "Compilations: Basis-Pfad/Compilations/Album/Track-Nr. - Titel.endung\n"
-                  "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt, "
-                  "wenn keine Track-Nr. gesetzt ist; bei gesetzter Disc-Nr. heißt es „Disc-Track - “ "
-                  "(z. B. 2-05 - Titel). Die Originale bleiben unverändert; eine cover.png neben der "
-                  "Quelle wird mitkopiert.\n„Dateien im Basis-Pfad ordnen“ "
-                  "sortiert Tracks manuell im Basis-Pfad ein und kopiert Dateien von außerhalb hinein.",
+            label="Die Originale bleiben unverändert; eine cover.png neben der Quelle wird mitkopiert.\n"
+                  "„Dateien im Basis-Pfad ordnen“ sortiert Tracks manuell im Basis-Pfad ein und kopiert "
+                  "Dateien von außerhalb hinein.",
             xalign=0, wrap=True, margin_start=24)
         self._managed_info.add_css_class("dim-label")
+        self._managed.set_tooltip_text(
+            "Basis-Pfad/Artist/Album/Track-Nr. - Titel.endung\n"
+            "Compilations: Basis-Pfad/Compilations/Album/Track-Nr. - Titel.endung\n"
+            "Als Artist gilt der Album-Interpret, sonst der Artist. „Track-Nr. - “ entfällt ohne "
+            "Track-Nr.; mit Disc-Nr. heißt es „Disc-Track - “ (z. B. 2-05 - Titel).")
 
         def show_managed(*_a):
             on = self._managed.get_active()
@@ -189,11 +349,13 @@ class PreferencesWindow(Gtk.Window):
         import_grid.attach(self._save_covers, 1, 1, 2, 1)
         self._comment_catalog = Gtk.CheckButton(
             label="Erste Zeile des Kommentars als Katalognummer der Exemplare übernehmen",
-            active=bool(settings.get("comment_catalog", True)))
+            active=bool(settings.get("comment_catalog", False)))
         self._comment_catalog.set_tooltip_text(
             "Beim Import von Dateien. Der ganze Kommentar landet immer im Feld „Kommentar“. "
-            "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ im jeweiligen Reiter.")
+            "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ auf der jeweiligen Seite.")
         import_grid.attach(self._comment_catalog, 1, 2, 2, 1)
+        x.only(self._comment_catalog, "library", lambda: self._comment_catalog.get_active())
+        x.watch(self._comment_catalog, "toggled")
 
         # Künstler-Ausnahmen (Import)
         self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
@@ -201,25 +363,13 @@ class PreferencesWindow(Gtk.Window):
         self._exceptions.get_buffer().set_text("\n".join(
             str(x) for x in settings.get("artist_exceptions", []) if str(x).strip()))
         frame = Gtk.Frame(child=Gtk.ScrolledWindow(child=self._exceptions, min_content_height=120))
-        import_expert = x.only(
-            _box(Gtk.Label(label="Künstler-Ausnahmen", xalign=0),
-                 _note("Namen mit „&“, „/“ oder „and“, die beim Ableiten der Künstlerliste nicht geteilt "
-                       "werden, einer pro Zeile (zusätzlich zu bereits vorgegebenen, z. B. Simon & Garfunkel)."),
+        artists_expert = x.only(
+            _box(_heading("Artists"),
+                 _note("Namen mit „&“, „/“ oder „and“, die in der Artist-Liste nicht geteilt werden, "
+                       "einer pro Zeile (zusätzlich zu den vorgegebenen, z. B. Simon & Garfunkel)."),
                  frame),
-            "general", lambda: bool(self._exceptions_text().strip()))
+            "library", lambda: bool(self._exceptions_text().strip()))
         x.watch(self._exceptions.get_buffer(), "changed")
-
-        # Sicherungen
-        self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
-        self._backup_keep.set_value(float(settings.get("backup_keep", DEFAULT_BACKUP_KEEP)))
-        open_backups = Gtk.Button(label="Sicherungsordner öffnen", sensitive=bool(self._backup_folder),
-                                  halign=Gtk.Align.START)
-        open_backups.connect("clicked", self._on_open_backups)
-        backup_row = Gtk.Box(spacing=8)
-        backup_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
-        backup_row.append(self._backup_keep)
-        x.only(backup_row, "general", lambda: self._backup_keep.get_value() != DEFAULT_BACKUP_KEEP)
-        x.watch(self._backup_keep, "value-changed")
 
         # Darstellung
         self._theme = Gtk.DropDown.new_from_strings([label for _key, label in theme.THEMES])
@@ -232,16 +382,16 @@ class PreferencesWindow(Gtk.Window):
         look_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         look_grid.attach(Gtk.Label(label="Erscheinungsbild", xalign=1), 0, 0, 1, 1)
         look_grid.attach(self._theme, 1, 0, 1, 1)
-        look_grid.attach(Gtk.Label(label="Tonart anzeigen als", xalign=1), 0, 1, 1, 1)
-        look_grid.attach(self._key_format, 1, 1, 1, 1)
+        look_grid.attach(Gtk.Label(label="Tonart anzeigen als", xalign=1), 0, 2, 1, 1)
+        look_grid.attach(self._key_format, 1, 2, 1, 1)
         self._text_scale = Gtk.DropDown.new_from_strings([f"{p} %" for p in theme.TEXT_SCALES])
         current = settings.get("text_scale", 100)
         self._text_scale.set_selected(theme.TEXT_SCALES.index(current)
                                       if current in theme.TEXT_SCALES else theme.TEXT_SCALES.index(100))
         self._text_scale.set_tooltip_text("Größere Schrift für hochauflösende Bildschirme (z. B. 5K). "
                                           "Tabellen, Knöpfe und Menüs wachsen mit.")
-        look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 2, 1, 1)
-        look_grid.attach(self._text_scale, 1, 2, 1, 1)
+        look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 1, 1, 1)
+        look_grid.attach(self._text_scale, 1, 1, 1, 1)
 
         # Seitenleiste: Sources ein- und ausblenden (die Mediathek bleibt immer)
         hidden = settings.get(HIDDEN_SETTING) or []
@@ -254,14 +404,13 @@ class PreferencesWindow(Gtk.Window):
             source_box.append(check)
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
 
-        return _page(x.note("general"), _heading("Darstellung"), look_grid, *sidebar,
-                     _heading("Mediathek-Ordner"), library_box,
-                     _heading("Import"), import_grid, import_expert, _heading("Sicherungen"),
-                     _note("Vor jedem Abgleich wird die Datenbank in den Ordner backups/ kopiert."),
-                     open_backups, backup_row)
+        display = _page(_heading("Darstellung"), look_grid, *sidebar)
+        library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
+                        _heading("Import"), import_grid, artists_expert)
+        return display, library
 
     def _sync_pages(self, settings):
-        """Reiter Mixxx, Rekordbox und iTunes."""
+        """Seiten Mixxx, Rekordbox und iTunes."""
         modes = settings.get("sync_itunes_modes")
         modes = modes if isinstance(modes, dict) else {}
         self._mode_boxes = {}
@@ -275,7 +424,7 @@ class PreferencesWindow(Gtk.Window):
             self._mode_boxes[name] = choice
         self._it_added = Gtk.CheckButton(label="Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
                                          active=bool(settings.get("sync_itunes_added", True)))
-        self._it_playlists = Gtk.CheckButton(label="Übrige Playlists nach „Abgleich → iTunes“ übernehmen und aktualisieren",
+        self._it_playlists = Gtk.CheckButton(label="Playlists aus iTunes übernehmen und aktualisieren",
                                              active=bool(settings.get("sync_itunes_playlists", True)))
 
         rb_modes = settings.get("sync_rekordbox_modes")
@@ -296,7 +445,7 @@ class PreferencesWindow(Gtk.Window):
         rb_boxes = []
         for name, text, default in (
                 ("added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist", True),
-                ("playlists", "Playlists nach „Abgleich → Rekordbox“ übernehmen und aktualisieren", False),
+                ("playlists", "Playlists aus Rekordbox übernehmen und aktualisieren", False),
                 ("bpm", "BPM (Rekordbox gewinnt)", True), ("key", "Tonart (Rekordbox gewinnt)", True),
                 ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
                 ("replace", "Vorhandene Raster und Cues ersetzen", False)):
@@ -313,32 +462,23 @@ class PreferencesWindow(Gtk.Window):
         self._expert.only(ms_row, "rekordbox", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
-        # Gemerkte rekordbox.xml und Prüfung beim Start
-        self._rb_xml = Gtk.Entry(text=settings.get(syncdialog.XML_SETTING, "") or "", hexpand=True,
-                                 placeholder_text="wird beim ersten Abgleich gemerkt")
-        rb_browse = Gtk.Button(label="Wählen …")
-        rb_browse.connect("clicked", self._on_rb_browse)
-        xml_row = Gtk.Box(spacing=8)
-        xml_row.append(Gtk.Label(label="rekordbox.xml"))
-        xml_row.append(self._rb_xml)
-        xml_row.append(rb_browse)
-        self._rb_auto = Gtk.DropDown.new_from_strings([t for _k, t in syncdialog.AUTO_MODES])
-        auto_keys = [k for k, _t in syncdialog.AUTO_MODES]
-        current = settings.get(syncdialog.AUTO_SETTING, "ask")
-        self._rb_auto.set_selected(auto_keys.index(current) if current in auto_keys else 1)
-        auto_row = Gtk.Box(spacing=8)
-        auto_row.append(Gtk.Label(label="Ist sie beim Programmstart neuer als beim letzten Abgleich:"))
-        auto_row.append(self._rb_auto)
-        rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe "
-                        "Stelle. „Automatisch“ gleicht mit den Einstellungen unten ab, ohne Vorschau.")
+        # Gemerkte XML-Dateien und Prüfung beim Start
+        self._rb_xml, self._rb_auto, xml_row = self._xml_rows(settings, "rekordbox")
+        self._it_xml, self._it_auto, it_xml_row = self._xml_rows(settings, "itunes")
+        it_note = _note("iTunes schreibt die Datei bei jeder Wiedergabe neu; „mit Fenster“ käme dann fast "
+                        "bei jedem Start.")
+        rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe Stelle.")
 
         return (
             _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
-            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row, auto_row, rb_note,
-                  _heading("Übernehmen"), *rb_boxes, ms_row,
+            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row,
+                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._rb_auto), rb_note,
+                  _heading("Übernehmen"), *rb_boxes,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
-                                     "rekordbox")),
-            _page(self._expert.note("itunes"), self._it_added, self._it_playlists,
+                                     "rekordbox"), ms_row),
+            _page(self._expert.note("itunes"), _heading("Abgleich"), it_xml_row,
+                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
+                  _heading("Übernehmen"), self._it_added, self._it_playlists,
                   self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes", "itunes")))
 
     def _mixxx_rows(self, settings):
@@ -357,7 +497,7 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
         self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
-        # Basis-Pfad im Reiter Allgemein geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
+        # Basis-Pfad unter Mediathek geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
         base_now = lambda *_a: self._mixxx_opts.set_base_folder(
             self._folder.get_text().strip() if self._managed.get_active() else "")
         self._managed.connect("toggled", base_now)
@@ -366,8 +506,11 @@ class PreferencesWindow(Gtk.Window):
         holder.set_margin_start(24)
         self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
         holder.set_visible(self._mixxx_auto.get_active())
-        return [_heading("Abgleich"), self._mixxx_auto, holder, _heading("Datenbank"), row,
-                _note(note + " Mixxx muss beim Abgleich geschlossen sein.")]
+        database = self._expert.only(
+            _box(_heading("Datenbank"), row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")),
+            "mixxx", lambda: bool(self._mixxx_db.get_text().strip()))
+        self._expert.watch(self._mixxx_db, "changed")
+        return [_heading("Abgleich"), self._mixxx_auto, holder, database]
 
     def _on_browse_mixxx(self, _button):
         dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")
@@ -401,7 +544,11 @@ class PreferencesWindow(Gtk.Window):
         """Abgleich mehrerer Geräte über einen Ordner im Netzwerk (siehe netsync.py)."""
         x = self._expert
         self._net_folder = Gtk.Entry(hexpand=True, text=settings.get("net_folder", "") or "",
-                                     placeholder_text="z. B. /mnt/nas/Back2Back oder \\\\nas\\Back2Back")
+                                     placeholder_text="z. B. /mnt/nas/Back2Back oder \\\\nas\\Back2Back",
+                                     tooltip_text="Eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
+                                                  "Laufwerksbuchstabe oder \\\\Server\\Freigabe, oder ein "
+                                                  "Syncthing-/Nextcloud-Ordner. Es gleicht immer nur ein Gerät "
+                                                  "zur selben Zeit ab.")
         self._net_audio = Gtk.Entry(hexpand=True, text=settings.get("net_audio", "") or "",
                                     placeholder_text="leer = Unterordner „Musik“ im Austauschordner")
         self._net_device = Gtk.Entry(hexpand=True, text=settings.get("net_device", "") or "",
@@ -427,7 +574,7 @@ class PreferencesWindow(Gtk.Window):
 
         self._net_audio_sync = Gtk.CheckButton(label="Audiodateien mit Netzwerk-Ordner abgleichen",
                                                active=bool(settings.get("net_audio_sync", True)))
-        self._net_audio_hint = _note("Nur mit Basis-Pfad (Reiter „Allgemein“ → „Dateien automatisch "
+        self._net_audio_hint = _note("Nur mit Basis-Pfad („Allgemein → Mediathek“: „Dateien automatisch "
                                      "verwalten“): Audiodateien werden immer dort abgelegt.")
         self._update_net_audio()
         self._net_collection = Gtk.CheckButton(
@@ -439,14 +586,9 @@ class PreferencesWindow(Gtk.Window):
         return _page(
             x.note("network"),
             _heading("Mehrere Geräte abgleichen"),
-            _note("Jedes Gerät behält seine eigene Mediathek. „Abgleich → Im Netzwerk abgleichen …“ "
-                  "tauscht über den Austauschordner Tracks, Cues, Raster, Playlists und gemeinsame "
-                  "Einstellungen. Auf Wunsch werden fehlende oder neue Audiodateien zwischen dem "
-                  "Basis-Pfad und dem Musik-Ordner im Netzwerk kopiert."),
-            grid, self._net_audio_sync, self._net_audio_hint, self._net_collection,
-            _note("Der Austauschordner kann eine eingehängte Freigabe (SMB/NFS), unter Windows ein "
-                  "Laufwerksbuchstabe oder \\\\Server\\Freigabe sein, oder ein Syncthing-/Nextcloud-Ordner. "
-                  "Es gleicht immer nur ein Gerät zur selben Zeit ab."))
+            _note("Der Netzwerk-Abgleich tauscht über den Austauschordner Tracks, Cues, Raster, Playlists "
+                  "und gemeinsame Einstellungen. Jedes Gerät behält seine eigene Mediathek."),
+            grid, self._net_audio_sync, self._net_audio_hint, self._net_collection)
 
     def _tidal_page(self, settings):
         """Client-ID und Rücksprungadresse für den Tidal-Abgleich (siehe tidal.py)."""
@@ -464,17 +606,19 @@ class PreferencesWindow(Gtk.Window):
                             sensitive=os.path.exists(token_file),
                             tooltip_text="Gespeicherte Anmeldung auf diesem Gerät löschen")
         logout.connect("clicked", lambda b: (tidal.forget_tokens(token_file), b.set_sensitive(False)))
+        setup = Gtk.Expander(label="Einrichtung", expanded=not self._tidal_client.get_text().strip(),
+                             child=_note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → "
+                                         "Dashboard) eine App anlegen, dort die Rücksprungadresse eintragen "
+                                         "und die Berechtigungen collection.read, playlists.read, "
+                                         "playlists.write und user.read erlauben. Die Client-ID hier "
+                                         "eintragen. Beim ersten Abgleich öffnet sich der Browser zur "
+                                         "Anmeldung."))
+        setup.get_child().set_margin_top(6)
         return _page(
             _heading("Tidal"),
-            _note("Der Abgleich importiert deine Lieblingstracks und eigenen Playlists. Unbekannte Tracks "
-                  "können als „Gesucht“ auf die Wunschliste gesetzt werden. Playlist-Export ist ebenfalls "
-                  "möglich."),
-            _note("Einmalig: Im Tidal-Entwicklerportal (developer.tidal.com → Dashboard) eine App anlegen, "
-                  "dort die Rücksprungadresse unten eintragen und die Berechtigungen collection.read, "
-                  "playlists.read, playlists.write und user.read erlauben. Die Client-ID hier eintragen. Beim ersten "
-                  "Abgleich öffnet sich der Browser zur Anmeldung."),
-            grid, logout,
-            _note("Die Anmeldung wird nur auf diesem Gerät gespeichert (nicht im Netzwerk-Abgleich)."))
+            _note("Übernimmt Lieblingstracks und eigene Playlists; unbekannte Tracks auf Wunsch als "
+                  "„Gesucht“. Die Anmeldung bleibt auf diesem Gerät."),
+            grid, logout, setup)
 
     def _navidrome_page(self, settings):
         """Server und Anmeldung für „Mit Navidrome abgleichen“; Pfade und Scan für Experten."""
@@ -505,45 +649,45 @@ class PreferencesWindow(Gtk.Window):
             label="Favoriten und Bewertungen in beide Richtungen abgleichen",
             active=bool(settings.get(na.RATINGS_SETTING, True)))
         self._nd_import = Gtk.CheckButton(
-            label="Eigene Playlists aus Navidrome übernehmen (unter „Abgleich → Navidrome“)",
+            label="Playlists aus Navidrome übernehmen",
             active=bool(settings.get(na.IMPORT_SETTING, True)))
         auto_keys = [k for k, _l in na.AUTO_MODES]
         self._nd_auto = Gtk.DropDown.new_from_strings([label for _k, label in na.AUTO_MODES])
         auto = settings.get(na.AUTO_SETTING, "off")
         self._nd_auto.set_selected(auto_keys.index(auto) if auto in auto_keys else 0)
-        auto_row = Gtk.Box(spacing=8)
-        auto_row.append(Gtk.Label(label="Automatisch abgleichen"))
-        auto_row.append(self._nd_auto)
-        for widget, signal in ((self._nd_ratings, "toggled"), (self._nd_import, "toggled"),
-                               (self._nd_auto, "notify::selected")):
+        for widget, signal in ((self._nd_ratings, "toggled"), (self._nd_import, "toggled")):
             x.watch(widget, signal)
         expert_box = _box(
-            _heading("Abgleich"), self._nd_ratings, self._nd_import, auto_row,
-            _note("Automatisch: mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne "
-                  "Fenster. „Nach Änderungen“ heißt: eine Minute nach der letzten Änderung an "
-                  "Playlists, Favoriten oder Bewertungen. Ist der Server nicht erreichbar, wird "
-                  "das still übergangen. Bei Favoriten und Bewertungen gilt: was nur in Navidrome "
-                  "geändert wurde, kommt hierher; sonst gilt der Wert von hier."),
+            _heading("Abgleich"), self._nd_ratings, self._nd_import,
+            _note("Nur in Navidrome geändert: der Wert kommt hierher; sonst gilt der von hier."),
             _heading("Scan"), self._nd_scan)
         x.only(expert_box, "navidrome",
                lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
-                            or not self._nd_import.get_active() or self._nd_auto.get_selected()))
+                            or not self._nd_import.get_active()))
         return _page(
             x.note("navidrome"),
             _heading("Navidrome-Server"),
-            _note("„Abgleich → Mit Navidrome abgleichen …“ legt ausgewählte Playlists in Navidrome an "
-                  "und hält sie aktuell, übernimmt deine Playlists von dort und gleicht Favoriten "
-                  "und Bewertungen ab. Das Passwort wird nicht gespeichert, nur ein daraus "
-                  "abgeleitetes Token, und nur auf diesem Gerät."),
+            _note("Gespeichert wird nur ein Token aus dem Passwort, und nur auf diesem Gerät."),
             grid, self._nd_status,
             _heading("Zuordnung der Tracks"),
-            _note("Am sichersten über den Pfad: in Navidrome unter „Players“ bei „back2back "
-                  "[Back2Back]“ „Report Real Path“ einschalten (erscheint nach dem ersten Abgleich "
-                  "oder „Verbindung prüfen“). Ohne Admin-Rechte muss dafür auf dem Server "
-                  "EnableReportRealPaths eingeschaltet sein. Verglichen wird dann das Pfadende (Ordner "
-                  "und Dateiname), wo die Musik auf dem Server liegt, ist egal. Sonst wird über "
-                  "Artist, Titel, Dauer und Album zugeordnet."),
+            self._tooltip(
+                _note("Am sichersten: in Navidrome unter „Players“ bei „back2back“ „Report Real Path“ "
+                      "einschalten. Sonst über Artist, Titel, Dauer und Album."),
+                "„back2back [Back2Back]“ erscheint nach dem ersten Abgleich oder „Verbindung prüfen“. "
+                "Ohne Admin-Rechte muss auf dem Server EnableReportRealPaths eingeschaltet sein. "
+                "Verglichen wird das Pfadende (Ordner und Dateiname); wo die Musik auf dem Server "
+                "liegt, ist egal."),
+            _heading("Automatisch"), _row("Abgleichen", self._nd_auto),
+            self._tooltip(
+                _note("Ohne Fenster, mit der zuletzt gewählten Auswahl."),
+                "„Nach Änderungen“: eine Minute nach der letzten Änderung an Playlists, Favoriten oder "
+                "Bewertungen. Ist der Server nicht erreichbar, wird das still übergangen."),
             expert_box)
+
+    @staticmethod
+    def _tooltip(widget, text):
+        widget.set_tooltip_text(text)
+        return widget
 
     def _navidrome_auth(self):
         password = self._nd_password.get_text()
@@ -638,6 +782,170 @@ class PreferencesWindow(Gtk.Window):
 
         dialog.select_folder(self, None, done)
 
+    def _labels_page(self, settings):
+        """Vorgaben für den Etikettendruck (dieselben Werte wie im Etikettenfenster)."""
+        self._label_rows = Gtk.SpinButton.new_with_range(1, lr.MAX_PAPER_ROWS, 1)
+        self._label_rows.set_value(int(min(max(settings.get("label_paper_rows", lr.ROWS), 1), lr.MAX_PAPER_ROWS)))
+        self._label_scale = Gtk.SpinButton.new_with_range(50, 300, 10)
+        self._label_scale.set_value(settings.get("label_paper_scale", 100))
+        self._label_scale.set_tooltip_text("100 % = je Zeile 6 mm hoch")
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        for row, (text, widget, unit) in enumerate((("Zeilen je Label", self._label_rows, ""),
+                                                    ("Größe", self._label_scale, "%"))):
+            grid.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
+            grid.attach(widget, 1, row, 1, 1)
+            grid.attach(Gtk.Label(label=unit, xalign=0), 2, row, 1, 1)
+        self._label_uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Labels",
+                                              active=settings.get("label_uniform", True))
+        self._label_color = Gtk.CheckButton(label="Farbpunkt farbig drucken",
+                                            active=settings.get("label_paper_color", True))
+        return _page(_heading("Etiketten"), grid, self._label_uniform, self._label_color,
+                     _note("Inhalt, Spalten und Vorlagen wählst du im Etikettendruck (Strg+P), Papier "
+                           "und Drucker im Druckdialog."))
+
+    def _usb_page(self, settings):
+        """Vorgaben für den Export auf den USB-Stick."""
+        self._export_copy = Gtk.CheckButton(
+            label="Audiodateien kopieren (vorhandene Dateien gleicher Größe bleiben)",
+            active=bool(settings.get("export_copy", True)))
+        self._export_sync = Gtk.CheckButton(
+            label="Nicht ausgewählte Einträge vom Stick entfernen (mit Rückfrage)",
+            active=bool(settings.get("export_sync", False)))
+        return _page(_heading("USB-Export"), self._export_copy, self._export_sync,
+                     _note("Die MP3-Zeitkorrektur steht unter „Abgleich → Rekordbox“ (Experteneinstellung)."))
+
+    def _startup_page(self):
+        """Was beim Programmstart von selbst geschieht: dieselben Schalter wie auf den Abgleich-Seiten
+        (gespiegelt, siehe _mirror)."""
+        return _page(
+            _heading("Beim Programmstart"),
+            _mirror(self._mixxx_auto, "Mit Mixxx abgleichen"),
+            _note("Mixxx muss geschlossen sein."),
+            _row("Mit Rekordbox abgleichen:", _mirror(self._rb_auto)),
+            _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
+            _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
+            _mirror(self._purchase_auto, "Neue Käufe aus den Download-Ordnern übernehmen"))
+
+    def _backups_page(self, settings):
+        """Sicherungen der Datenbank: Anzahl, Ordner, jetzt sichern."""
+        self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
+        self._backup_keep.set_value(float(settings.get("backup_keep", DEFAULT_BACKUP_KEEP)))
+        keep_row = Gtk.Box(spacing=8)
+        keep_row.append(Gtk.Label(label="Aufbewahrte Sicherungen"))
+        keep_row.append(self._backup_keep)
+        keep_note = _note("(die ältesten werden gelöscht)")
+        keep_note.set_wrap(False)
+        keep_row.append(keep_note)
+        open_backups = Gtk.Button(label="Sicherungsordner öffnen", sensitive=bool(self._backup_folder))
+        open_backups.connect("clicked", self._on_open_backups)
+        now = Gtk.Button(label="Jetzt sichern", sensitive=self._backup_now is not None)
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(now)
+        buttons.append(open_backups)
+        self._backup_status = _note(self._backup_summary())
+        self._backup_status.set_selectable(True)
+        now.connect("clicked", self._on_backup_now)
+        return _page(
+            _heading("Sicherungen"),
+            _note("Vor jedem Abgleich und jeder Übernahme aus dem Netzwerk wird die Datenbank in den "
+                  "Ordner backups/ kopiert. Zum Zurückholen Back2Back schließen und eine Sicherung als "
+                  "library.json in den Ordner darüber kopieren."),
+            keep_row, buttons, self._backup_status)
+
+    def _backup_files(self):
+        folder = self._backup_folder
+        if not folder or not os.path.isdir(folder):
+            return []
+        return sorted(f for f in os.listdir(folder) if f.startswith("library-") and f.endswith(".json"))
+
+    def _backup_summary(self):
+        files = self._backup_files()
+        if not files:
+            return "Noch keine Sicherung vorhanden."
+        newest = os.path.join(self._backup_folder, files[-1])
+        when = datetime.datetime.fromtimestamp(os.path.getmtime(newest)).strftime("%d.%m.%Y %H:%M")
+        return f"{len(files)} Sicherung(en), die neueste vom {when}."
+
+    def _on_backup_now(self, _button):
+        try:
+            path = self._backup_now()
+        except OSError as err:
+            self._backup_status.set_label(f"Die Sicherung ist fehlgeschlagen: {err}")
+            return
+        self._backup_status.set_label(f"Gesichert: {path}\n{self._backup_summary()}")
+
+    def _audio_page(self, settings):
+        """Ausgabegerät für die Wiedergabe (nur auf diesem Gerät gespeichert)."""
+        self._audio_saved = settings.get(player.DEVICE_SETTING, "") or ""
+        self._audio_device = Gtk.DropDown(hexpand=False)
+        self._fill_audio_devices(self._audio_saved)
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Geräteliste neu einlesen")
+        refresh.connect("clicked", lambda _b: self._fill_audio_devices(self._audio_choice()))
+        test = Gtk.Button(label="Testton", tooltip_text="Eine Sekunde 440 Hz auf dem gewählten Gerät")
+        test.connect("clicked", self._on_audio_test)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label="Ausgabegerät"))
+        row.append(self._audio_device)
+        row.append(refresh)
+        row.append(test)
+        for widget in (self._audio_device, refresh, test):
+            widget.set_sensitive(player.HAVE_GST)
+        self._audio_status = _note("" if player.HAVE_GST else player.GST_HINT)
+        return _page(
+            _heading("Wiedergabe"), row, self._audio_status)
+
+    def _fill_audio_devices(self, selected):
+        self._audio_names = ["", *(name for name, _d in player.output_devices())]
+        labels = ["Systemstandard", *self._audio_names[1:]]
+        if selected and selected not in self._audio_names:      # gemerkt, aber nicht angeschlossen
+            self._audio_names.append(selected)
+            labels.append(f"{selected} (nicht gefunden)")
+        self._audio_device.set_model(Gtk.StringList.new(labels))
+        self._audio_device.set_selected(self._audio_names.index(selected) if selected in self._audio_names else 0)
+
+    def _audio_choice(self):
+        index = self._audio_device.get_selected()
+        return self._audio_names[index] if 0 <= index < len(self._audio_names) else ""
+
+    def _on_audio_test(self, _button):
+        """Kurzer Sinuston über das gewählte Gerät (ohne den Player anzufassen)."""
+        Gst = player.Gst
+        name = self._audio_choice()
+        sink = player.make_sink(name) or Gst.ElementFactory.make("autoaudiosink", None)
+        source = Gst.ElementFactory.make("audiotestsrc", None)
+        convert = Gst.ElementFactory.make("audioconvert", None)
+        resample = Gst.ElementFactory.make("audioresample", None)
+        if None in (sink, source, convert, resample):
+            self._audio_status.set_label("Testton nicht möglich: GStreamer-Elemente fehlen.\n" + player.GST_HINT)
+            return
+        source.set_property("freq", 440.0)
+        source.set_property("volume", 0.2)
+        source.set_property("num-buffers", 43)          # 43 × 1024 Samples ≈ 1 s bei 44,1 kHz
+        pipeline = Gst.Pipeline.new("testton")
+        for element in (source, convert, resample, sink):
+            pipeline.add(element)
+        source.link(convert)
+        convert.link(resample)
+        resample.link(sink)
+        bus = pipeline.get_bus()
+        bus.add_signal_watch()
+
+        def finished(_bus, message):
+            if message.type == Gst.MessageType.ERROR:
+                err, _debug = message.parse_error()
+                self._audio_status.set_label(f"Testton fehlgeschlagen: {err.message}")
+            else:
+                self._audio_status.set_label("")
+            bus.remove_signal_watch()
+            pipeline.set_state(Gst.State.NULL)
+            self._audio_test = None
+
+        bus.connect("message::eos", finished)
+        bus.connect("message::error", finished)
+        self._audio_test = pipeline                    # Verweis halten, bis der Ton fertig ist
+        self._audio_status.set_label(f"Testton auf „{name or 'Systemstandard'}“ …")
+        pipeline.set_state(Gst.State.PLAYING)
+
     def _deck_page(self, settings):
         self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
                                      active=bool(settings.get("deck_snap", True)))
@@ -689,14 +997,30 @@ class PreferencesWindow(Gtk.Window):
             self._manager.restore(self._shortcuts_before)
         return False
 
-    def _on_rb_browse(self, _button):
-        dialog = Gtk.FileDialog(title="rekordbox.xml wählen")
+    def _xml_rows(self, settings, kind):
+        """Eingabe für die gemerkte XML-Datei, Auswahl für den Start und die Zeile mit beiden."""
+        path_key, _mtime, _auto = syncdialog.XML_KEYS[kind]
+        name = syncdialog.XML_NAMES[kind]
+        entry = Gtk.Entry(text=settings.get(path_key, "") or "", hexpand=True,
+                          placeholder_text="wird beim ersten Abgleich gemerkt")
+        browse = Gtk.Button(label="Wählen …")
+        browse.connect("clicked", self._on_xml_browse, entry, name)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label=name))
+        row.append(entry)
+        row.append(browse)
+        auto = Gtk.DropDown.new_from_strings([t for _k, t in syncdialog.AUTO_MODES])
+        auto.set_selected([k for k, _t in syncdialog.AUTO_MODES].index(syncdialog.auto_mode(settings, kind)))
+        return entry, auto, row
+
+    def _on_xml_browse(self, _button, entry, name):
+        dialog = Gtk.FileDialog(title=f"{name} wählen")
         xml = Gtk.FileFilter(name="XML-Dateien")
         xml.add_suffix("xml")
         filters = Gio.ListStore(item_type=Gtk.FileFilter)
         filters.append(xml)
         dialog.set_filters(filters)
-        current = self._rb_xml.get_text().strip()
+        current = entry.get_text().strip()
         if current and os.path.isfile(current):
             dialog.set_initial_file(Gio.File.new_for_path(current))
 
@@ -706,7 +1030,7 @@ class PreferencesWindow(Gtk.Window):
             except GLib.Error:
                 return
             if path:
-                self._rb_xml.set_text(path)
+                entry.set_text(path)
         dialog.open(self, None, done)
 
     def _on_open_backups(self, _button):
@@ -733,7 +1057,7 @@ class PreferencesWindow(Gtk.Window):
         self._folder.remove_css_class("error")
         if managed and not folder:
             self._folder.add_css_class("error")         # Pflichtfeld
-            self._notebook.set_current_page(0)
+            self.show_page("library")
             self._folder.grab_focus()
             return
         text = self._exceptions_text()
@@ -752,12 +1076,21 @@ class PreferencesWindow(Gtk.Window):
             **({HIDDEN_SETTING: [k for k, c in self._source_checks.items() if not c.get_active()]}
                if self._source_checks else {}),
             "backup_keep": int(self._backup_keep.get_value()),
+            player.DEVICE_SETTING: self._audio_choice(),
+            "label_paper_rows": int(self._label_rows.get_value()),
+            "label_paper_scale": self._label_scale.get_value(),
+            "label_uniform": self._label_uniform.get_active(),
+            "label_paper_color": self._label_color.get_active(),
+            "export_copy": self._export_copy.get_active(),
+            "export_sync": self._export_sync.get_active(),
             "sync_itunes_modes": {n: ex.MODES[c.get_selected()] for n, c in self._mode_boxes.items()},
             "sync_itunes_added": self._it_added.get_active(),
             "sync_itunes_playlists": self._it_playlists.get_active(),
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
             syncdialog.XML_SETTING: os.path.expanduser(self._rb_xml.get_text().strip()),
             syncdialog.AUTO_SETTING: syncdialog.AUTO_MODES[self._rb_auto.get_selected()][0],
+            syncdialog.ITUNES_XML_SETTING: os.path.expanduser(self._it_xml.get_text().strip()),
+            syncdialog.ITUNES_AUTO_SETTING: syncdialog.AUTO_MODES[self._it_auto.get_selected()][0],
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "mp3_offset_ms": self._mp3_ms.get_value(),
             "mixxx_db": os.path.expanduser(self._mixxx_db.get_text().strip()),

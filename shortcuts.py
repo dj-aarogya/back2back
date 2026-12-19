@@ -4,7 +4,7 @@ Die Kürzel gelten nur, solange kein Textfeld den Fokus hat; in Eingabefeldern (
 in der Seitenleiste) tippt man ganz normal. SHORTCUTS enthält die Standardbelegung; was der Nutzer
 geändert hat, steht in den Einstellungen ("shortcuts": Aktion -> Tasten) und gewinnt. Tasten stehen
 in der GTK-Schreibweise, z. B. "<Shift>1", "odiaeresis" (ö). Die ShortcutManager-Klasse hängt die
-Kürzel an das Fenster und lässt sie sich zur Laufzeit ändern; ShortcutPanel ist der Reiter in den Einstellungen dazu.
+Kürzel an das Fenster und lässt sie sich zur Laufzeit ändern; ShortcutPanel ist die Seite in den Einstellungen dazu.
 """
 import gi
 gi.require_version("Gtk", "4.0")
@@ -24,8 +24,8 @@ SHORTCUTS = [
     ("Loop an/aus (Auto-Loop)", ["l"], "loop_toggle"),
     ("Loop-In setzen", ["i"], "loop_in"),
     ("Loop-Out setzen (startet die Loop)", ["o"], "loop_out"),
-    ("Loop halbieren", ["j", "odiaeresis"], "loop_halve"),
-    ("Loop verdoppeln", ["k", "adiaeresis"], "loop_double"),
+    ("Loop halbieren", ["j"], "loop_halve"),
+    ("Loop verdoppeln", ["k"], "loop_double"),
     ("Loop nach links verschieben", ["<Control>Left"], "loop_left"),
     ("Loop nach rechts verschieben", ["<Control>Right"], "loop_right"),
     ("Letzte Loop erneut starten", ["<Shift>l"], "reloop"),
@@ -38,7 +38,8 @@ SHORTCUTS = [
     ("Rückgängig", ["<Control>z"], "undo"),
     ("Wiederholen", ["<Control><Shift>z"], "redo"),
     ("Tastenkürzel anzeigen", ["F1"], "help"),
-    ("Einstellungen öffnen", ["<Control>p"], "preferences"),
+    ("Etiketten drucken", ["<Control>p"], "labels"),
+    ("Einstellungen öffnen", ["<Control>comma"], "preferences"),
 ]
 
 # Diese Aktionen gehören zu ganzen Tastengruppen (die Taste bestimmt den Slot) und sind nicht änderbar
@@ -53,7 +54,7 @@ RAW = ("cue_button", "hot_cue", "hot_cue_delete")
 EVERYWHERE = ("preferences",)
 
 
-def make_actions(deck, player, toggle_deck, show_help, open_preferences):
+def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste."""
     def hot(key):
         deck.hot_press(int(key) - 1)
@@ -87,6 +88,7 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences):
         "undo": lambda key: deck.undo(),
         "redo": lambda key: deck.redo(),
         "help": lambda key: show_help(),
+        "labels": lambda key: open_labels and open_labels(),
         "preferences": lambda key: open_preferences(),
     }
 
@@ -356,14 +358,14 @@ def show_help_window(parent, manager, on_customize):
 
 
 class ShortcutPanel(Gtk.Box):
-    """Tastenkürzel ändern (Reiter der Einstellungen): je Aktion Ändern (Taste drücken),
+    """Tastenkürzel ändern (Seite der Einstellungen): je Aktion Ändern (Taste drücken),
     Hinzufügen, Entfernen, Zurücksetzen. Änderungen gelten sofort."""
 
     def __init__(self, manager):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._manager = manager
         hint = Gtk.Label(label="Änderungen gelten sofort; „Abbrechen“ der Einstellungen macht sie "
-                               "rückgängig. Die Zahlentasten der Hot Cues sind fest.",
+                               "rückgängig.",
                          xalign=0, wrap=True)
         hint.add_css_class("dim-label")
         self.append(hint)

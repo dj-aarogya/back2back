@@ -42,7 +42,7 @@ import theme
 from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
-from player import PlayerBar
+from player import DEVICE_SETTING, PlayerBar
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
@@ -93,7 +93,7 @@ def on_activate(app):
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
-    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
+    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -123,6 +123,7 @@ def on_activate(app):
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
+    player.set_output_device(settings.get(DEVICE_SETTING, ""))  # greift beim ersten Abspielen
 
     deck = Deck(player)                                         # Cues, Loops und Raster des geladenen Tracks
     apply_deck_settings(deck, settings)
@@ -483,10 +484,11 @@ def on_activate(app):
             return storage._export_nodes(folder) if folder is not None else None
 
         def unchanged(was_auto):
-            schedule_save()                                     # Stand der rekordbox.xml merken
+            schedule_save()                                     # Stand der XML-Datei merken
             if was_auto and not auto_quiet.get("quiet"):
-                show_info("Automatisch mit Rekordbox abgeglichen",
-                          "Nichts zu übernehmen: die Mediathek ist auf dem Stand der rekordbox.xml.")
+                show_info(f"Automatisch mit {syncdialog.TITLES[kind]} abgeglichen",
+                          f"Nichts zu übernehmen: die Mediathek ist auf dem Stand der "
+                          f"{syncdialog.XML_NAMES[kind]}.")
 
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
@@ -494,32 +496,14 @@ def on_activate(app):
 
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
-    def check_rekordbox_xml():
-        """Beim Start: Ist die gemerkte rekordbox.xml neuer als beim letzten Abgleich?"""
-        mode = settings.get(syncdialog.AUTO_SETTING, "ask")
-        if mode == "off" or not syncdialog.xml_is_newer(settings):
+    def check_xml(kind):
+        """Beim Start: Ist die gemerkte rekordbox.xml bzw. iTunes-Mediathek neuer als beim letzten
+        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen."""
+        mode = syncdialog.auto_mode(settings, kind)
+        if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
             return GLib.SOURCE_REMOVE
-        path = syncdialog.saved_xml(settings)
-        if mode == "auto":
-            start_sync("rekordbox", path=path, auto=True)
-            return GLib.SOURCE_REMOVE
-        stamp = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%d.%m.%Y, %H:%M")
-        dialog = Gtk.AlertDialog()
-        dialog.set_message("Neue rekordbox.xml")
-        dialog.set_detail(f"{path}\nwurde seit dem letzten Abgleich geändert (Stand {stamp}). Jetzt abgleichen?")
-        dialog.set_buttons(["Später", "Abgleichen"])
-        dialog.set_cancel_button(0)
-        dialog.set_default_button(1)
-
-        def answered(dlg, result):
-            try:
-                choice = dlg.choose_finish(result)
-            except GLib.Error:
-                return
-            if choice == 1:
-                start_sync("rekordbox", path=path)
-
-        dialog.choose(win, None, answered)
+        path = syncdialog.saved_xml(settings, kind)
+        start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
         return GLib.SOURCE_REMOVE
 
     # ---- Abgleich mit Mixxx ----
@@ -528,7 +512,7 @@ def on_activate(app):
     def mixxx_tree(more=None, marks=None):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
         Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt. more: auch die übrigen Sources
-        (Experteneinstellung „Weitere Listen exportieren“); None = wie gespeichert."""
+        (Experteneinstellung „Weitere Listen zeigen“); None = wie gespeichert."""
         playlists = sl.sources[PLAYLISTS]
         if more is None:
             more = mixxxdialog.saved_options(settings)["more_lists"]
@@ -628,7 +612,7 @@ def on_activate(app):
         title = "Automatischer Abgleich mit Mixxx übersprungen"
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
         if not path:
-            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich).")
+            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich → Mixxx).")
             return GLib.SOURCE_REMOVE
         if mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
@@ -828,7 +812,7 @@ def on_activate(app):
         if not folders:
             if ask:
                 show_info("Neue Käufe übernehmen",
-                          "Bitte zuerst in den Einstellungen (Reiter „Käufe“) mindestens einen "
+                          "Bitte zuerst in den Einstellungen („Abgleich → Download-Ordner“) mindestens einen "
                           "Download-Ordner wählen.")
                 open_preferences(tab="purchases")
             return GLib.SOURCE_REMOVE
@@ -979,7 +963,7 @@ def on_activate(app):
         client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
         if not client_id:
             show_info("Mit Tidal abgleichen",
-                      "Bitte zuerst in den Einstellungen (Reiter „Tidal“) die Client-ID aus dem "
+                      "Bitte zuerst in den Einstellungen („Abgleich → Tidal“) die Client-ID aus dem "
                       "Tidal-Entwicklerportal eintragen.")
             open_preferences(tab="tidal")
             return
@@ -1176,7 +1160,7 @@ def on_activate(app):
         folder, audio, base_path = net_paths()
         if not folder or not os.path.isdir(folder):
             show_info("Im Netzwerk abgleichen",
-                      "Bitte zuerst in den Einstellungen (Reiter „Netzwerk“) den Austauschordner wählen"
+                      "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
                       + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
             open_preferences(tab="network")
             return
@@ -1416,7 +1400,7 @@ def on_activate(app):
         if not navidrome_sync(navidrome_entries(), done=done) and not navi["busy"]:
             if announce:
                 show_info("Automatischer Abgleich mit Navidrome",
-                          "Bitte zuerst in den Einstellungen (Reiter „Navidrome“) den Server eintragen.")
+                          "Bitte zuerst in den Einstellungen („Abgleich → Navidrome“) den Server eintragen.")
         return GLib.SOURCE_REMOVE
 
     def navidrome_after_save():
@@ -1467,7 +1451,7 @@ def on_activate(app):
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
             theme.set_text_scale(settings.get("text_scale", 100))
-            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", True))
+            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
             if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
                 keys.set_format(settings.get("key_format"))
@@ -1478,6 +1462,7 @@ def on_activate(app):
                 apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
                 deck.notify()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
+            player.set_output_device(settings.get(DEVICE_SETTING, ""))
             schedule_save()
             if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
                 GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
@@ -1490,7 +1475,7 @@ def on_activate(app):
                 after()
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree, sl.hideable_sources()).present()
+                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -1909,7 +1894,7 @@ def on_activate(app):
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
-        open_preferences=lambda: open_preferences()),
+        open_preferences=lambda: open_preferences(), open_labels=open_labels),
         settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
@@ -2038,7 +2023,8 @@ def on_activate(app):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
-    GLib.timeout_add(700, check_rekordbox_xml)                  # neuere rekordbox.xml?
+    GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
+    GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))

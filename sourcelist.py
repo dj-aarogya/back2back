@@ -24,7 +24,7 @@ SOURCES = [
     ("vinyl",     "Vinyl",     "media-optical-symbolic"),
     ("file",      "File",      "audio-x-generic-symbolic"),
     ("cd",        "CD",        "media-optical-cd-audio-symbolic"),
-    ("cassette",  "Cassette",  "media-tape-symbolic"),
+    ("cassette",  "Tape",  "media-tape-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
     (COLLECTION,  "Sammelliste", "view-list-bullet-symbolic"),   # nur sichtbar, wenn nicht leer
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
