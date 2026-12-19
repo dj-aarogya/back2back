@@ -362,19 +362,13 @@ class PreferencesWindow(Gtk.Window):
         self._expert.only(ms_row, "rekordbox", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
-        # Gemerkte rekordbox.xml und Prüfung beim Start
-        self._rb_xml = Gtk.Entry(text=settings.get(syncdialog.XML_SETTING, "") or "", hexpand=True,
-                                 placeholder_text="wird beim ersten Abgleich gemerkt")
-        rb_browse = Gtk.Button(label="Wählen …")
-        rb_browse.connect("clicked", self._on_rb_browse)
-        xml_row = Gtk.Box(spacing=8)
-        xml_row.append(Gtk.Label(label="rekordbox.xml"))
-        xml_row.append(self._rb_xml)
-        xml_row.append(rb_browse)
-        self._rb_auto = Gtk.DropDown.new_from_strings([t for _k, t in syncdialog.AUTO_MODES])
-        auto_keys = [k for k, _t in syncdialog.AUTO_MODES]
-        current = settings.get(syncdialog.AUTO_SETTING, "ask")
-        self._rb_auto.set_selected(auto_keys.index(current) if current in auto_keys else 1)
+        # Gemerkte XML-Dateien und Prüfung beim Start
+        self._rb_xml, self._rb_auto, xml_row = self._xml_rows(settings, "rekordbox")
+        self._it_xml, self._it_auto, it_xml_row = self._xml_rows(settings, "itunes")
+        it_note = _note("Windows-iTunes schreibt die Datei „iTunes Library.xml“ im iTunes-Ordner von selbst. "
+                        "Die Musik-App auf dem Mac nur, wenn in ihren Einstellungen das Teilen der "
+                        "Mediathek-XML mit anderen Apps eingeschaltet ist. iTunes schreibt sie bei jeder Wiedergabe "
+                        "neu, „nachfragen“ kommt dann fast bei jedem Start.")
         rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe "
                         "Stelle. „Automatisch“ gleicht mit den Einstellungen unten ab, ohne Vorschau.")
 
@@ -385,7 +379,9 @@ class PreferencesWindow(Gtk.Window):
                   _heading("Übernehmen"), *rb_boxes, ms_row,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
                                      "rekordbox")),
-            _page(self._expert.note("itunes"), self._it_added, self._it_playlists,
+            _page(self._expert.note("itunes"), _heading("Abgleich"), it_xml_row,
+                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
+                  _heading("Übernehmen"), self._it_added, self._it_playlists,
                   self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes", "itunes")))
 
     def _mixxx_rows(self, settings):
@@ -696,7 +692,9 @@ class PreferencesWindow(Gtk.Window):
             _mirror(self._mixxx_auto, "Mit Mixxx abgleichen"),
             _note("Mit den Einstellungen unter „Abgleich → Mixxx“. Mixxx muss geschlossen sein."),
             _row("Neuere rekordbox.xml:", _mirror(self._rb_auto)),
-            _note("Gemeint ist eine rekordbox.xml, die neuer ist als beim letzten Abgleich."),
+            _row("Neuere iTunes-Mediathek:", _mirror(self._it_auto)),
+            _note("Gemeint ist jeweils eine Datei, die neuer ist als beim letzten Abgleich. "
+                  "„Automatisch“ gleicht ohne Vorschau ab."),
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
             _note("Mit der zuletzt im Abgleichsfenster gewählten Auswahl, ohne Fenster."),
             nd_hint,
@@ -878,14 +876,30 @@ class PreferencesWindow(Gtk.Window):
             self._manager.restore(self._shortcuts_before)
         return False
 
-    def _on_rb_browse(self, _button):
-        dialog = Gtk.FileDialog(title="rekordbox.xml wählen")
+    def _xml_rows(self, settings, kind):
+        """Eingabe für die gemerkte XML-Datei, Auswahl für den Start und die Zeile mit beiden."""
+        path_key, _mtime, _auto = syncdialog.XML_KEYS[kind]
+        name = syncdialog.XML_NAMES[kind]
+        entry = Gtk.Entry(text=settings.get(path_key, "") or "", hexpand=True,
+                          placeholder_text="wird beim ersten Abgleich gemerkt")
+        browse = Gtk.Button(label="Wählen …")
+        browse.connect("clicked", self._on_xml_browse, entry, name)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label=name))
+        row.append(entry)
+        row.append(browse)
+        auto = Gtk.DropDown.new_from_strings([t for _k, t in syncdialog.AUTO_MODES])
+        auto.set_selected([k for k, _t in syncdialog.AUTO_MODES].index(syncdialog.auto_mode(settings, kind)))
+        return entry, auto, row
+
+    def _on_xml_browse(self, _button, entry, name):
+        dialog = Gtk.FileDialog(title=f"{name} wählen")
         xml = Gtk.FileFilter(name="XML-Dateien")
         xml.add_suffix("xml")
         filters = Gio.ListStore(item_type=Gtk.FileFilter)
         filters.append(xml)
         dialog.set_filters(filters)
-        current = self._rb_xml.get_text().strip()
+        current = entry.get_text().strip()
         if current and os.path.isfile(current):
             dialog.set_initial_file(Gio.File.new_for_path(current))
 
@@ -895,7 +909,7 @@ class PreferencesWindow(Gtk.Window):
             except GLib.Error:
                 return
             if path:
-                self._rb_xml.set_text(path)
+                entry.set_text(path)
         dialog.open(self, None, done)
 
     def _on_open_backups(self, _button):
@@ -948,6 +962,8 @@ class PreferencesWindow(Gtk.Window):
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
             syncdialog.XML_SETTING: os.path.expanduser(self._rb_xml.get_text().strip()),
             syncdialog.AUTO_SETTING: syncdialog.AUTO_MODES[self._rb_auto.get_selected()][0],
+            syncdialog.ITUNES_XML_SETTING: os.path.expanduser(self._it_xml.get_text().strip()),
+            syncdialog.ITUNES_AUTO_SETTING: syncdialog.AUTO_MODES[self._it_auto.get_selected()][0],
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
             "mp3_offset_ms": self._mp3_ms.get_value(),
             "mixxx_db": os.path.expanduser(self._mixxx_db.get_text().strip()),

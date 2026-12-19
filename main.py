@@ -484,10 +484,11 @@ def on_activate(app):
             return storage._export_nodes(folder) if folder is not None else None
 
         def unchanged(was_auto):
-            schedule_save()                                     # Stand der rekordbox.xml merken
+            schedule_save()                                     # Stand der XML-Datei merken
             if was_auto and not auto_quiet.get("quiet"):
-                show_info("Automatisch mit Rekordbox abgeglichen",
-                          "Nichts zu übernehmen: die Mediathek ist auf dem Stand der rekordbox.xml.")
+                show_info(f"Automatisch mit {syncdialog.TITLES[kind]} abgeglichen",
+                          f"Nichts zu übernehmen: die Mediathek ist auf dem Stand der "
+                          f"{syncdialog.XML_NAMES[kind]}.")
 
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
@@ -495,18 +496,19 @@ def on_activate(app):
 
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
-    def check_rekordbox_xml():
-        """Beim Start: Ist die gemerkte rekordbox.xml neuer als beim letzten Abgleich?"""
-        mode = settings.get(syncdialog.AUTO_SETTING, "ask")
-        if mode == "off" or not syncdialog.xml_is_newer(settings):
+    def check_xml(kind):
+        """Beim Start: Ist die gemerkte rekordbox.xml bzw. iTunes-Mediathek neuer als beim letzten
+        Abgleich? Je nach Einstellung nachfragen oder ohne Fenster abgleichen."""
+        mode = syncdialog.auto_mode(settings, kind)
+        if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
             return GLib.SOURCE_REMOVE
-        path = syncdialog.saved_xml(settings)
+        path = syncdialog.saved_xml(settings, kind)
         if mode == "auto":
-            start_sync("rekordbox", path=path, auto=True)
+            start_sync(kind, path=path, auto=True)
             return GLib.SOURCE_REMOVE
         stamp = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%d.%m.%Y, %H:%M")
         dialog = Gtk.AlertDialog()
-        dialog.set_message("Neue rekordbox.xml")
+        dialog.set_message(f"Neue {syncdialog.XML_NAMES[kind]}")
         dialog.set_detail(f"{path}\nwurde seit dem letzten Abgleich geändert (Stand {stamp}). Jetzt abgleichen?")
         dialog.set_buttons(["Später", "Abgleichen"])
         dialog.set_cancel_button(0)
@@ -518,7 +520,7 @@ def on_activate(app):
             except GLib.Error:
                 return
             if choice == 1:
-                start_sync("rekordbox", path=path)
+                start_sync(kind, path=path)
 
         dialog.choose(win, None, answered)
         return GLib.SOURCE_REMOVE
@@ -2040,7 +2042,8 @@ def on_activate(app):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
-    GLib.timeout_add(700, check_rekordbox_xml)                  # neuere rekordbox.xml?
+    GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
+    GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
