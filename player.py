@@ -90,7 +90,6 @@ class PlayerBar(Gtk.Box):
         self._tick_id = 0
         self._duration = 0.0                    # Sekunden
         self._loop = None                       # aktive Schleife: (Start, Ende) in Sekunden
-        self._loop_exit_from = None             # Ende einer eben beendeten Schleife (siehe clear_loop)
         self._volume = 80                       # 0-100 (Regler, wahrnehmungsnah umgerechnet)
         self._muted = False
         self._loading = False                   # unterdrückt Signale bei programmatischem Setzen
@@ -219,8 +218,7 @@ class PlayerBar(Gtk.Box):
         engine = self._engine()
         if engine is None:
             return None
-        channel = audioengine.Channel(engine, path, self._on_eos, self._on_channel_error,
-                                      self._on_segment_done)
+        channel = audioengine.Channel(engine, path, self._on_eos, self._on_channel_error)
         self._channel = channel
         self._apply_volume()
         return channel
@@ -292,8 +290,7 @@ class PlayerBar(Gtk.Box):
         self._rate = rate
         if self._channel is None or self._mode != "playing":
             return                                  # gilt beim nächsten Abspielen
-        loop = self._loop
-        if not self._channel.continue_seek(rate, stop=loop[1] if loop else None, segment=loop is not None):
+        if not self._channel.set_rate(rate):
             self._seek_to(self.position())          # Rückfall: kurzer Sprung an dieselbe Stelle
 
     def set_keylock(self, on):
@@ -304,10 +301,8 @@ class PlayerBar(Gtk.Box):
         if self._channel is None:
             return
         play = self._mode == "playing" if play is None else play
-        loop_end = None
-        if self._loop is not None and seconds < self._loop[1]:
-            loop_end = self._loop[1]
-        self._channel.seek(seconds, self._rate, loop_end, play)
+        self._channel.set_loop(*(self._loop or (None, None)))
+        self._channel.seek(seconds, self._rate, play)
 
     def _on_eos(self):
         self.stop()
@@ -361,7 +356,6 @@ class PlayerBar(Gtk.Box):
         seconds = max(0.0, seconds)
         if self._loop is not None and not self._loop[0] <= seconds < self._loop[1]:
             self._loop = None
-            self._loop_exit_from = None
             self.emit("loop-changed")
         self._seek_to(seconds)
 
@@ -373,54 +367,27 @@ class PlayerBar(Gtk.Box):
                 or self.track is None):
             return
         position = self.position() if from_position is None else from_position
+        # in der Nähe (eben gesetzt, halbiert, verdoppelt): ohne Unterbrechung und im Takt – der
+        # Zweig schneidet am Ende selbst und springt, wenn er schon dahinter ist, an die Stelle,
+        # an der die Schleife jetzt wäre. Weiter weg (Loop-Cue anderswo): hinspringen
+        nearby = start - 0.5 <= position <= end + (end - start) + 0.05
         if not start <= position < end:
             position = start
         self._loop = (start, end)
-        self._loop_exit_from = None
-        channel = self._channel
-        if self._mode == "playing":
-            # im Takt bleiben: ohne Flush. Der Dekoder liefert dort weiter, wo er gerade ist;
-            # liegt das schon hinter dem Ende, geht es an der entsprechenden Stelle der Schleife
-            # weiter (wie wenn sie schon die ganze Zeit gelaufen wäre)
-            decoded = channel.decoded_position()
-            if decoded < end - 0.002:
-                done = channel.continue_seek(self._rate, stop=end, segment=True)
-            else:
-                done = channel.continue_seek(self._rate, start=start + (decoded - start) % (end - start),
-                                             stop=end, segment=True)
-            if done:
-                self.emit("loop-changed")
-                return
-            position = channel.next_position()
-            if position >= end:
-                position = start + (position - start) % (end - start)
-        self._seek_to(position)
+        if self._mode == "playing" and nearby:
+            self._channel.set_loop(start, end)
+        else:
+            self._seek_to(position)
         self.emit("loop-changed")
 
     def clear_loop(self):
         """Beendet die Schleife; die Wiedergabe läuft an der aktuellen Stelle normal weiter."""
         if self._loop is None:
             return
-        end = self._loop[1]
         self._loop = None
-        self._loop_exit_from = end
-        if self._channel is not None and self._mode == "playing":
-            # Nur das Ende der laufenden Schleife aufheben; ohne Flush, also ohne Unterbrechung
-            if not self._channel.continue_seek(self._rate):
-                self._seek_to(self.position())
+        if self._channel is not None:
+            self._channel.set_loop(None)            # kein Seek nötig: es wird nur nicht mehr geschnitten
         self.emit("loop-changed")
-
-    def _on_segment_done(self):
-        """Ende der Schleife erreicht: ohne Flush zurück zum Anfang (nahtlos)."""
-        if self._channel is None:
-            return
-        if self._loop is not None:
-            start, end = self._loop
-            self._channel.continue_seek(self._rate, start=start, stop=end, segment=True)
-        elif self._loop_exit_from is not None:
-            # Die Schleife wurde genau am Segmentende beendet: ohne Pause hinter dem Ende weiterspielen
-            end, self._loop_exit_from = self._loop_exit_from, None
-            self._channel.continue_seek(self._rate, start=end)
 
     def load_track(self, track, start=0.0):
         """Lädt den Track pausiert (z. B. zum Bearbeiten), auf Wunsch an der Position `start`."""
@@ -434,7 +401,6 @@ class PlayerBar(Gtk.Box):
             return
         changed = track is not self.track
         self._loop = None
-        self._loop_exit_from = None
         if not self._start(track, start, play):
             return
         text = f"{track.artist} – {track.title}" if track.artist else track.title
@@ -488,8 +454,8 @@ class PlayerBar(Gtk.Box):
         if self._channel is None:
             return
         self._channel.stop()
+        self._channel.set_loop(None)
         had_loop, self._loop = self._loop is not None, None
-        self._loop_exit_from = None
         self._mode = "stopped"
         self.scale.set_value(0)
         self.elapsed.set_label("0:00")

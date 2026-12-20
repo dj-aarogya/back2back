@@ -137,6 +137,7 @@ class DeckStrip(Gtk.Box):
 
         self.overview = WaveformView(detail=False, height=20)
         self.view = WaveformView(detail=True, window=WINDOW, height=60)
+        self._window_seconds, self._window_rate = WINDOW, 1.0
         for view in (self.overview, self.view):
             view.connect("seek-requested", lambda _v, t: self._seek(t))
             view.connect("scrub-changed", self._on_scrub)
@@ -258,7 +259,17 @@ class DeckStrip(Gtk.Box):
         return True
 
     def set_window(self, seconds):
-        self.view.set_window(seconds)
+        """Ausschnitt in Echtzeit-Sekunden. Gezeigt wird entsprechend mehr oder weniger vom Track,
+        je nach Tempo – so liegen die Beats zweier angeglichener Decks übereinander."""
+        self._window_seconds = seconds
+        self._window_rate = None
+        self._apply_window()
+
+    def _apply_window(self):
+        rate = self.player.rate if self.player.track is not None else 1.0
+        if rate != self._window_rate:
+            self._window_rate = rate
+            self.view.set_window(self._window_seconds * rate)
 
     def set_details_button(self, button):
         """Details-Taste über (bei B unter) Tempo und Anschieben setzen."""
@@ -420,6 +431,7 @@ class DeckStrip(Gtk.Box):
             view.set_active_loop(self.player.loop)
 
     def tick(self):
+        self._apply_window()
         t = self.player.display_position() if self.player.track is not None else 0.0
         self.view.set_position(t)
         self.overview.set_position(t)

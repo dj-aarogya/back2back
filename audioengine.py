@@ -30,6 +30,7 @@ except (ValueError, ImportError):
 
 RATE = 48000                     # Abtastrate der Mischung
 MARGIN = 80                      # ms: so weit voraus wird ein Zweig nach einem Sprung eingeplant
+LATENCY = 20                     # ms Spielraum am Mixer
 REQUIRED = ("audiomixer", "uridecodebin", "audioconvert", "audioresample", "volume")
 
 
@@ -43,6 +44,10 @@ def missing_elements():
 def tempo_available():
     """Tempo ändern geht nur mit scaletempo (hält dabei die Tonhöhe)."""
     return HAVE_GST and Gst.ElementFactory.find("scaletempo") is not None
+
+
+_COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.BufferCopyFlags.META
+             | Gst.BufferCopyFlags.MEMORY) if Gst is not None else 0
 
 
 def _stretch_rate(rate):
@@ -81,6 +86,9 @@ class Engine:
             silence = Gst.parse_launch("audiotestsrc is-live=true wave=silence")
         if mixer.find_property("ignore-inactive-pads") is not None:
             mixer.set_property("ignore-inactive-pads", True)
+        # Spielraum: wartet der Mixer kurz auf ein Deck (Pause, Sprung), kommt die Ausgabe
+        # trotzdem rechtzeitig – sonst ruckt das andere Deck
+        mixer.set_property("latency", LATENCY * Gst.MSECOND)
         capsfilter = Gst.ElementFactory.make("capsfilter", None)
         capsfilter.set_property("caps", _caps())
         convert = Gst.ElementFactory.make("audioconvert", None)
@@ -103,6 +111,7 @@ class Engine:
                          bus.connect("message::latency", self._on_latency)]
         self.pipeline, self.mixer, self._bus = pipeline, mixer, bus
         pipeline.set_state(Gst.State.PLAYING)
+        self._query_latency()
 
     def _teardown(self):
         if self.pipeline is None:
@@ -155,10 +164,18 @@ class Engine:
         return now - self._latency
 
     def _query_latency(self):
-        query = Gst.Query.new_latency()
-        if self.pipeline.query(query):
-            _live, minimum, _maximum = query.parse_latency()
-            self._latency = minimum
+        """Latenz der Ausgabe bestimmen und der Pipeline fest vorgeben. Der Mixer meldet seine
+        (Spielraum + Pufferlänge) als „nicht live“, weil kein Zweig live ist – die Pipeline
+        rechnete sonst mit 0, und jedes kurze Warten des Mixers käme zu spät beim Ausgang an."""
+        latency = 0
+        for pad_or_bin in (self.mixer.get_static_pad("src"), self.pipeline):
+            query = Gst.Query.new_latency()
+            if pad_or_bin.query(query):
+                latency = max(latency, query.parse_latency()[1])
+        if latency and self.pipeline.get_latency() != latency:
+            self.pipeline.set_latency(latency)
+            self.pipeline.recalculate_latency()
+        self._latency = latency
 
     def _on_latency(self, _bus, message):
         self.pipeline.recalculate_latency()
@@ -209,37 +226,47 @@ class Channel:
     Zweig blockiert: Er dekodiert nichts weiter, der Mixer spielt für ihn Stille. Abspielen ist
     immer ein Sprung an die gewünschte Stelle (mit Flush), damit die Daten neu eingeplant werden.
 
-    Rückrufe (im GTK-Thread): on_eos(), on_error(Text), on_segment_done()."""
+    Schleifen schneidet der Zweig selbst: Der Dekoder läuft ohne Ende; erreicht er das Schleifenende,
+    wird dort abgeschnitten und ohne Flush zum Anfang gesprungen. Bis das neue Segment kommt, wird
+    verworfen, was der Dekoder noch liefert (MP3-Dekoder geben nach einem Seek erst noch alte
+    Frames aus). Ende verschieben oder Schleife beenden braucht so gar keinen Seek.
 
-    def __init__(self, engine, path, on_eos, on_error, on_segment_done):
+    Rückrufe (im GTK-Thread): on_eos(), on_error(Text)."""
+
+    def __init__(self, engine, path, on_eos, on_error):
         self.engine = engine
-        self._on_eos, self._on_error, self._on_segment_done = on_eos, on_error, on_segment_done
+        self._on_eos, self._on_error = on_eos, on_error
         self._lock = threading.Lock()
         self._segments = []                      # [(Start-Laufzeit inkl. Versatz, Segment)]
         self._flushed = True                     # nächstes Segment bekommt einen neuen Versatz
         self._hold = 0.0                         # Position, solange blockiert / bis es losgeht
         self._block_id = None
         self._ready = False                      # erster Puffer ist da: Sprünge möglich
-        self._pending = None                     # (Position, Tempo, Schleifenende, abspielen)
+        self._pending = None                     # (Position, Tempo, abspielen)
         self._released = False
         self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
         self._out_segment = None                 # Segment am Mixer (das nach dem Sprung)
         self._out_end = None                     # Laufzeit (inkl. Versatz) bis zu der dekodiert ist
         self._in_end = None                      # Position (ns), bis zu der der Dekoder geliefert hat
-        self._pushing = False
+        self._waiting = False                    # Seek ohne Flush unterwegs: bis zum Segment verwerfen
+        self._loop = None                        # (Anfang, Ende) in ns
+        self._rate = 1.0
+        self._clipping = False                   # eigener, gekürzter Puffer wird weitergegeben
 
         self.bin = Gst.Bin.new(None)
         decode = Gst.ElementFactory.make("uridecodebin", None)
         decode.set_property("uri", GLib.filename_to_uri(os.path.abspath(path), None))
         convert = Gst.ElementFactory.make("audioconvert", None)
         resample = Gst.ElementFactory.make("audioresample", None)
+        incaps = Gst.ElementFactory.make("capsfilter", None)     # festes Format: Schneiden geht
+        incaps.set_property("caps", _caps())                     # nach Samples
         tempo = Gst.ElementFactory.make("scaletempo", None) or Gst.ElementFactory.make("identity", None)
         convert2 = Gst.ElementFactory.make("audioconvert", None)
         resample2 = Gst.ElementFactory.make("audioresample", None)
         capsfilter = Gst.ElementFactory.make("capsfilter", None)
         capsfilter.set_property("caps", _caps())
         self._volume = Gst.ElementFactory.make("volume", None)
-        chain = (convert, resample, tempo, convert2, resample2, capsfilter, self._volume)
+        chain = (convert, resample, incaps, tempo, convert2, resample2, capsfilter, self._volume)
         self.bin.add(decode)
         for element in chain:
             self.bin.add(element)
@@ -251,8 +278,9 @@ class Channel:
         self._src.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM | Gst.PadProbeType.EVENT_FLUSH,
                             self._on_event)
         self._src.add_probe(Gst.PadProbeType.BUFFER, self._on_buffer)
-        convert.get_static_pad("sink").add_probe(
-            Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_FLUSH, self._on_decoded)
+        self._in = incaps.get_static_pad("src")
+        self._in.add_probe(Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM
+                           | Gst.PadProbeType.EVENT_FLUSH, self._on_decoded)
         self._block()                            # bis abgespielt wird: nur den ersten Puffer holen
 
         engine.pipeline.add(self.bin)
@@ -307,10 +335,7 @@ class Channel:
                 self._out_start, self._out_samples = None, 0
                 self._out_segment = self._out_end = None
         elif kind == Gst.EventType.SEGMENT:
-            if self._pushing:                    # das eigene, schon angepasste Segment
-                return Gst.PadProbeReturn.OK
             segment = event.parse_segment().copy()
-            replace = False
             with self._lock:
                 if self._flushed and not self.blocked:
                     # nach einem Sprung: Segmentanfang „jetzt + Rand“ spielen
@@ -320,17 +345,12 @@ class Channel:
                     self._mixpad.set_offset(start - segment.to_running_time(Gst.Format.TIME, segment.position))
                     self._segments = [(start, segment)]
                     self._out_start, self._out_samples = None, 0
-                    # ohne Ende weitergeben: das Schleifenende braucht nur der Dekoder, am Mixer
-                    # würde es den (neu gestempelten) Ausgang abschneiden
-                    replace = segment.stop not in (-1, Gst.CLOCK_TIME_NONE)
                     self._out_segment = segment
                 elif self._segments and self._segments[-1][1].is_equal(segment):
                     # dasselbe Segment noch einmal: verworfene „sticky“ Ereignisse schickt das Pad
                     # vor jedem Puffer erneut
                     return Gst.PadProbeReturn.DROP
                 elif not self._flushed:          # Fortsetzung (Schleife, Tempo): nahtlos dahinter
-                    # die neuen Daten beginnen bei segment.position (bei Seeks ohne Flush liegt
-                    # segment.start davor)
                     # Start = Ende dessen, was schon am Mixer ist (die Puffer werden lückenlos
                     # dahinter gestempelt); die Basis des Segments ist nicht bei jedem Dekoder
                     # fortlaufend (MP3 beginnt nach Seeks ohne Flush wieder bei 0)
@@ -342,16 +362,6 @@ class Channel:
                     # nicht weitergeben: der Mixer bleibt im Segment nach dem Sprung, die Puffer
                     # werden fortlaufend gestempelt (siehe _on_buffer)
                     return Gst.PadProbeReturn.DROP
-            if replace:
-                segment.stop = Gst.CLOCK_TIME_NONE
-                self._pushing = True
-                try:
-                    self._src.push_event(Gst.Event.new_segment(segment))
-                finally:
-                    self._pushing = False
-                return Gst.PadProbeReturn.DROP
-        elif kind == Gst.EventType.SEGMENT_DONE:  # Schleifenende erreicht
-            GLib.idle_add(self._emit_segment_done)
         elif kind == Gst.EventType.EOS:
             GLib.idle_add(self._emit_eos)
         return Gst.PadProbeReturn.OK
@@ -378,15 +388,75 @@ class Channel:
                 self._out_end = end + self._mixpad.get_offset()
         return Gst.PadProbeReturn.OK
 
-    def _on_decoded(self, _pad, info):
+    def _on_decoded(self, pad, info):
+        """Vor scaletempo (Streaming-Thread): merkt, wie weit der Dekoder ist, schneidet am
+        Schleifenende und verwirft nach Seeks ohne Flush bis zum neuen Segment."""
         if info.type & Gst.PadProbeType.BUFFER:
+            if self._clipping:
+                return Gst.PadProbeReturn.OK
             buffer = info.get_buffer()
-            if buffer is not None and buffer.pts not in (-1, Gst.CLOCK_TIME_NONE):
-                self._in_end = buffer.pts + max(0, buffer.duration if buffer.duration
-                                                not in (-1, Gst.CLOCK_TIME_NONE) else 0)
-        elif info.get_event().type == Gst.EventType.FLUSH_STOP:
-            self._in_end = None
+            if buffer is None or buffer.pts in (-1, Gst.CLOCK_TIME_NONE):
+                return Gst.PadProbeReturn.OK
+            pts = buffer.pts
+            end = pts + buffer.get_size() // 8 * Gst.SECOND // RATE
+            clipped = None
+            with self._lock:
+                if self._waiting:
+                    return Gst.PadProbeReturn.DROP
+                loop = self._loop
+                if loop is not None and end > loop[1] and pts < loop[1] + Gst.MSECOND:
+                    keep = (loop[1] - pts) * RATE // Gst.SECOND if loop[1] > pts else 0
+                    if keep > 0:
+                        clipped = buffer.copy_region(_COPY_ALL, 0, keep * 8)
+                        clipped.pts = pts
+                        clipped.duration = keep * Gst.SECOND // RATE
+                    self._in_end = loop[1]
+                    self._wrap(loop[0])
+                elif loop is not None and pts >= loop[1]:
+                    # schon hinter dem Ende (Schleife später gesetzt): an die passende Stelle
+                    self._in_end = pts
+                    self._wrap(loop[0] + (pts - loop[0]) % (loop[1] - loop[0]))
+                    return Gst.PadProbeReturn.DROP
+                else:
+                    self._in_end = end
+                    return Gst.PadProbeReturn.OK
+            if clipped is not None:
+                self._clipping = True
+                try:
+                    pad.push(clipped)
+                finally:
+                    self._clipping = False
+            return Gst.PadProbeReturn.DROP
+        event = info.get_event()
+        if event.type == Gst.EventType.FLUSH_STOP:
+            with self._lock:
+                self._in_end = None
+                self._waiting = False
+        elif event.type == Gst.EventType.SEGMENT:
+            segment = event.parse_segment()
+            with self._lock:
+                if self._waiting:
+                    self._waiting = False
+                self._in_end = segment.position
+                if abs(segment.rate - _stretch_rate(self._rate)) > 1e-9:
+                    # Tempo wurde geändert, während ein Seek unterwegs war: gleich nachholen
+                    self._wrap(segment.position)
         return Gst.PadProbeReturn.OK
+
+    def _wrap(self, target):
+        """Seek ohne Flush nach `target` (ns) mit dem aktuellen Tempo, aus einem eigenen Thread
+        (im Streaming-Thread selbst ginge es nicht). Aufruf mit gehaltenem Lock."""
+        self._waiting = True
+        rate = _stretch_rate(self._rate)
+        threading.Thread(target=self._send_wrap, args=(target, rate), daemon=True).start()
+
+    def _send_wrap(self, target, rate):
+        ok = self._volume.send_event(Gst.Event.new_seek(
+            rate, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
+            Gst.SeekType.SET, int(target), Gst.SeekType.NONE, -1))
+        if not ok:
+            with self._lock:
+                self._waiting = False
 
     def _emit_eos(self):
         if not self._released:
@@ -397,59 +467,74 @@ class Channel:
         if not self._released:
             self._on_error(message)
 
-    def _emit_segment_done(self):
-        if not self._released:
-            self._on_segment_done()
-        return GLib.SOURCE_REMOVE
-
     # ---------- Steuerung (GTK-Thread) ----------
-    def seek(self, position, rate=1.0, loop_end=None, play=True):
-        """Springt nach `position` (Sekunden) mit Tempo `rate`; mit loop_end bis dorthin (dann
-        meldet sich on_segment_done statt EOS). play=False: an der Stelle angehalten bleiben."""
+    def seek(self, position, rate=1.0, play=True):
+        """Springt (mit Flush) nach `position` (Sekunden) mit Tempo `rate`. play=False: an der
+        Stelle angehalten bleiben."""
         position = max(0.0, position)
         self._hold = position
+        with self._lock:
+            self._rate = rate
         if not self._ready:
-            self._pending = (position, rate, loop_end, play)
+            self._pending = (position, rate, play)
             return True
         if play:
             self._unblock()
         else:
             self._block()
-        flags = Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE
-        stop_type, stop = Gst.SeekType.SET, -1
-        if loop_end is not None:
-            flags |= Gst.SeekFlags.SEGMENT
-            stop = int(loop_end * Gst.SECOND)
         return self._volume.send_event(Gst.Event.new_seek(
-            _stretch_rate(rate), Gst.Format.TIME, flags, Gst.SeekType.SET, int(position * Gst.SECOND), stop_type, stop))
+            _stretch_rate(rate), Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+            Gst.SeekType.SET, int(position * Gst.SECOND), Gst.SeekType.NONE, -1))
 
-    def continue_seek(self, rate, start=None, stop=None, segment=False):
-        """Seek ohne Flush (nahtlos): neues Tempo, Schleifenanfang oder -ende. Nur bei laufendem
-        Zweig; blockiert würde er warten. Gibt False zurück, wenn es nicht ging."""
-        if not self._ready or self.blocked:
-            return False
-        rate = _stretch_rate(rate)
-        if start is None and self._in_end is not None:
-            # genau dort weiter, wo der Dekoder steht: ohne Startangabe nimmt mancher Dekoder
-            # (MP3) die gerade hörbare Stelle und wiederholte das Stück dazwischen
-            start = self._in_end / Gst.SECOND
-        flags = Gst.SeekFlags.ACCURATE | (Gst.SeekFlags.SEGMENT if segment else Gst.SeekFlags.NONE)
-        start_type = Gst.SeekType.NONE if start is None else Gst.SeekType.SET
-        return self._volume.send_event(Gst.Event.new_seek(
-            rate, Gst.Format.TIME, flags,
-            start_type, int((start or 0) * Gst.SECOND),
-            Gst.SeekType.SET, -1 if stop is None else int(stop * Gst.SECOND)))
+    def set_rate(self, rate):
+        """Tempo ohne Unterbrechung ändern (greift, sobald das schon Dekodierte gespielt ist).
+        Gibt False zurück, wenn der Zweig nicht läuft (dann gilt es beim nächsten seek)."""
+        with self._lock:
+            self._rate = rate
+            if not self._ready or self.blocked:
+                return False
+            if self._waiting:                    # das Segment danach holt es nach
+                return True
+            if self._in_end is None:
+                return False
+            self._wrap(self._in_end)
+        return True
+
+    def set_loop(self, start=None, end=None):
+        """Schleife start..end (Sekunden) oder keine (None). Ist der Dekoder schon hinter dem
+        Ende, geht es an der Stelle weiter, an der die Schleife jetzt wäre (im Takt)."""
+        with self._lock:
+            if start is None or end is None or end <= start:
+                self._loop = None
+                return
+            loop = (int(start * Gst.SECOND), int(end * Gst.SECOND))
+            self._loop = loop
+            if (self._ready and not self.blocked and not self._waiting
+                    and self._in_end is not None and self._in_end >= loop[1]):
+                self._wrap(loop[0] + (self._in_end - loop[0]) % (loop[1] - loop[0]))
 
     def pause(self):
         """Anhalten an der Stelle, die gerade zu hören ist."""
         self._hold = self.position()
-        self._pending = None if self._pending is None else self._pending[:3] + (False,)
+        self._pending = None if self._pending is None else self._pending[:2] + (False,)
+        self._deactivate()
         self._block()
 
     def stop(self):
         self._hold = 0.0
         self._pending = None
+        self._deactivate()
         self._block()
+
+    def _deactivate(self):
+        """Den Zweig am Mixer leeren. Ein Pad, das seit dem Flush keine Daten bekommen hat, gilt
+        als inaktiv (ignore-inactive-pads): der Mixer wartet dann nicht bei jedem Durchgang auf
+        dieses Deck, was die Ausgabe sonst um eine Puffer-Länge verspätet (Ruck im anderen Deck).
+        Weiter geht es ohnehin mit einem Sprung (Flush-Seek), der den Dekoder neu startet."""
+        if not self._ready:
+            return
+        self._src.push_event(Gst.Event.new_flush_start())
+        self._src.push_event(Gst.Event.new_flush_stop(True))
 
     def position(self):
         """Abspielposition in Sekunden, wie sie gerade zu hören ist."""
@@ -479,20 +564,6 @@ class Channel:
         if stream == Gst.CLOCK_TIME_NONE or stream < 0:
             stream = position
         return stream / Gst.SECOND
-
-    def decoded_position(self):
-        """Bis wohin der Dekoder schon geliefert hat (Sekunden). Ein Seek ohne Flush setzt genau
-        dort an; was davor liegt, wird noch gespielt."""
-        if self._in_end is None:
-            return self.position()
-        return self._in_end / Gst.SECOND
-
-    def next_position(self):
-        """Position, an der ein Sprung mit Flush (Beginn bei „jetzt + Rand“) weiterspielen muss,
-        damit das Deck im Takt bleibt."""
-        now = self.engine.running_time()
-        position = None if now is None or self.blocked else self.position_at(now + MARGIN * Gst.MSECOND)
-        return self.position() if position is None else position
 
     def duration(self):
         ok, value = self._volume.query_duration(Gst.Format.TIME)
