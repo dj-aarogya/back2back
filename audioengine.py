@@ -58,12 +58,23 @@ _COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.Bu
              | Gst.BufferCopyFlags.MEMORY) if Gst is not None else 0
 
 
-def _set_device_buffer(element, ms):
-    """Puffergröße beim Audiogerät anfragen (auch in Bins wie autoaudiosink)."""
+DRIFT_TOLERANCE = 200                    # ms, siehe _configure_device
+
+
+def _configure_device(element, ms=None):
+    """Audiogerät einstellen (auch in Bins wie autoaudiosink): Puffergröße `ms` (None = Standard)
+    und Toleranz beim Nachführen. Das Gerät wird der Systemuhr nachgeführt; ab der halben Toleranz
+    Abweichung springt es (hörbar). Der Standard (40 ms) ist zu knapp: Die Zeitangabe von
+    PulseAudio, vor allem über PipeWire, schwankt sägezahnartig um 10–20 ms und mehr – das Gerät
+    sprang alle paar Sekunden, die Wiedergabe klang zerhackt. Echte Abweichung der Uhren
+    (typisch < 0,1 ‰) erreicht 100 ms erst nach einer guten Viertelstunde."""
     if isinstance(element, Gst.Bin):
         for child in element.children:
-            _set_device_buffer(child, ms)
-    elif element.find_property("buffer-time") is not None:
+            _configure_device(child, ms)
+        return
+    if element.find_property("drift-tolerance") is not None:
+        element.set_property("drift-tolerance", DRIFT_TOLERANCE * 1000)
+    if ms and element.find_property("buffer-time") is not None:
         element.set_property("buffer-time", ms * 1000)
         if element.find_property("latency-time") is not None:
             element.set_property("latency-time", min(10, ms // 4) * 1000)
@@ -161,8 +172,7 @@ class Engine:
         # Ausgabe hinge oder liefe stockend und verzerrt. Das Gerät wird der Systemuhr nachgeführt
         pipeline.use_clock(Gst.SystemClock.obtain())
         pipeline.set_state(Gst.State.READY)
-        if self._buffer:
-            _set_device_buffer(sink, self._buffer)
+        _configure_device(sink, self._buffer)
         pipeline.set_state(Gst.State.PLAYING)
         self._query_latency()
 
