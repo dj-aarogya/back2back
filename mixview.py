@@ -240,9 +240,10 @@ class DeckStrip(Gtk.Box):
         nudge = Gtk.Box(spacing=4, hexpand=False)
         self.sync = Gtk.ToggleButton(label="Sync", hexpand=True)
         self.sync.add_css_class("deck-nudge")
-        for label, factor, tip in (("−", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
-                                   ("+", NUDGE, "Anschieben: schneller, solange gedrückt")):
-            button = Gtk.Button(label=label, tooltip_text=tip)
+        # Dreiecke (wie die Pitch-Bend-Tasten am CDJ): links abbremsen, rechts anschieben
+        for icon, factor, tip in (("pan-start-symbolic", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
+                                  ("pan-end-symbolic", NUDGE, "Anschieben: schneller, solange gedrückt")):
+            button = Gtk.Button(icon_name=icon, tooltip_text=tip)
             button.add_css_class("deck-nudge")
             hold = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
             hold.connect("pressed", lambda *_a, f=factor: self.set_nudge(f))
@@ -251,7 +252,7 @@ class DeckStrip(Gtk.Box):
             button.add_controller(hold)
             nudge.append(button)
             if factor < 0:
-                nudge.append(self.sync)               # zwischen − und +
+                nudge.append(self.sync)               # zwischen den beiden Dreiecken
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=False)
         for widget in ((nudge, self._tempo) if index else (self._tempo, nudge)):
             self.controls.append(widget)
@@ -317,9 +318,13 @@ class DeckStrip(Gtk.Box):
         popover.connect("show", lambda _p: self._sync_bpm_spin())
         return popover
 
-    def _track_bpm(self):
+    def _track_bpm(self, position=None):
+        """Original-BPM des Tracks an der Stelle (Standard: die gerade gespielte); bei einem
+        dynamischen Beatgrid das Tempo dort, sonst das des Rasters. None ohne Beatgrid."""
         grid = self.deck.grid if self.player.track is not None else None
-        return grid["bpm"] if grid else None
+        if not grid:
+            return None
+        return beatsync.local_bpm(grid, self.player.position() if position is None else position)
 
     def _sync_bpm_spin(self):
         bpm = self._track_bpm()
@@ -496,10 +501,12 @@ class DeckStrip(Gtk.Box):
     def _save_tempo(self):
         self._on_tempo(self.index, {"range": self._range, "keylock": self.keylock.get_active()})
 
-    def _update_tempo_label(self):
+    def _update_tempo_label(self, position):
+        """Prozent und gespielte BPM an der Stelle `position` (bei einem dynamischen Beatgrid ändern
+        sie sich beim Abspielen; am gesyncten Deck ist es das Tempo, dem es gerade folgt)."""
         percent = self._percent
-        grid = self.deck.grid if self.player.track is not None else None
-        bpm = f"{grid['bpm'] * (1.0 + percent / 100.0):.1f} BPM" if grid else "– BPM"
+        original = self._track_bpm(position)
+        bpm = f"{original * (1.0 + percent / 100.0):.1f} BPM" if original else "– BPM"
         text = f"<small>{percent:+.2f} %\n{bpm}</small>"
         if text != self._tempo_text:
             self._tempo_text = text
@@ -611,7 +618,7 @@ class DeckStrip(Gtk.Box):
                                  else "media-playback-start-symbolic")
         self._play.set_sensitive(self.player.track is not None)
         self._cue.set_sensitive(self.player.track is not None)
-        self._update_tempo_label()
+        self._update_tempo_label(t)
 
 
 class MixView(Gtk.Box):
