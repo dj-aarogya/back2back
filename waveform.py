@@ -4,6 +4,8 @@ Zwei Darstellungen: "Übersicht" zeigt den ganzen Track (Klick/Ziehen springt do
 einen Ausschnitt um die Abspielposition. Detail: Ziehen mit links verschiebt die Wellenform,
 ein einfacher Linksklick springt einen Beat (mit Umschalt: einen Takt) zurück bzw. vor, je
 nachdem ob er links oder rechts der Abspielposition liegt, Rechtsklick setzt die Position dorthin.
+Läuft die Wiedergabe, hält Drücken sie an (wie eine festgehaltene Platte), Ziehen verschiebt,
+Loslassen spielt an der Stelle weiter.
 Zum Zeichnen wird Cairo benutzt (Debian/Mint: sudo apt install python3-gi-cairo).
 """
 import gi
@@ -113,6 +115,7 @@ class WaveformView(Gtk.DrawingArea):
         self._scrubbing = False          # Wellenform wird gerade mit der Maus verschoben
         self._scrub_origin = 0.0         # Position (Sekunden) und Mausversatz beim Beginn des Ziehens
         self._scrub_dx = 0.0
+        self.playing = lambda: False     # Detail: läuft die Wiedergabe? (vom Besitzer gesetzt)
         self._bars = None                # vorab gezeichnete Balken: (Schlüssel, Fläche, von, bis)
         self.set_draw_func(self._draw)
 
@@ -169,6 +172,12 @@ class WaveformView(Gtk.DrawingArea):
         self._scrubbing = False
         if not self.detail and self.duration > 0:
             self.emit("seek-requested", self._time_at(x))
+        elif self.detail and self.duration > 0 and self.playing():
+            # Detail bei laufender Wiedergabe: festhalten wie eine Platte – sofort anhalten,
+            # Ziehen verschiebt, Loslassen spielt an der Stelle weiter (kein Beat-Sprung)
+            self._scrubbing = True
+            self._scrub_origin, self._scrub_dx = self.position, 0.0
+            self.emit("scrub-changed", True)
 
     def _on_drag_update(self, gesture, dx, dy):
         if self.duration <= 0:
