@@ -50,6 +50,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   mit −/+. Die Tonhöhe bleibt dabei immer gleich (Keylock).
 - Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
   bleiben synchron, Loops laufen lückenlos.
+- Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
+  unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät).
 
 **Käufe**
 - Download-Ordner für Beatport, Bandcamp und Tidal festlegen.

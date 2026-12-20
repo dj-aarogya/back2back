@@ -31,6 +31,14 @@ GST_HINT = ("GStreamer ist nicht installiert. Unter Debian/Mint: sudo apt instal
 
 
 DEVICE_SETTING = "audio_device"       # Name des Ausgabegeräts, leer = Systemstandard (nur dieses Gerät)
+LATENCY_SETTING = "audio_latency"     # Latenz-Stufe der Wiedergabe (low/normal/high, nur dieses Gerät)
+LATENCY_CHOICES = (("low", "Niedrig"), ("normal", "Normal"), ("high", "Hoch"))
+
+
+def set_latency_mode(mode):
+    """Latenz-Stufe der Wiedergabe (gilt für alle Decks; siehe audioengine.LATENCY_MODES)."""
+    if HAVE_GST:
+        audioengine.set_latency_mode(mode)
 
 
 def output_devices():

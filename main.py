@@ -42,7 +42,7 @@ import theme
 from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
-from player import DEVICE_SETTING, PlayerBar
+from player import DEVICE_SETTING, LATENCY_SETTING, PlayerBar, set_latency_mode
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
@@ -123,6 +123,7 @@ def on_activate(app):
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
+    set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
     player.set_output_device(settings.get(DEVICE_SETTING, ""))  # greift beim ersten Abspielen
 
     deck = Deck(player)                                         # Cues, Loops und Raster des geladenen Tracks
@@ -1520,6 +1521,7 @@ def on_activate(app):
                     apply_deck_settings(d, settings)
                 notify_decks()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
+            set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
             for p in players:
                 p.set_output_device(settings.get(DEVICE_SETTING, ""))
             schedule_save()

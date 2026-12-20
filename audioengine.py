@@ -29,9 +29,12 @@ except (ValueError, ImportError):
     HAVE_GST = False
 
 RATE = 48000                     # Abtastrate der Mischung
-MARGIN = 80                      # ms: so weit voraus wird ein Zweig nach einem Sprung eingeplant
 LATENCY = 20                     # ms Spielraum am Mixer
-HEADROOM = 60                    # ms: so weit vor der Zeit bekommt das Ausgabegerät die Daten
+# Latenz-Stufen (Experteneinstellung): ms Vorlauf beim Einplanen eines Sprungs (so weit voraus
+# muss der Dekoder liefern), ms Vorrat für das Ausgabegerät (clocksync) und die Puffergröße, die
+# beim Gerät angefragt wird (None: dessen Standard, bei PulseAudio 200 ms).
+LATENCY_MODES = {"low": (40, 30, 40), "normal": (80, 60, None), "high": (120, 150, None)}
+DEFAULT_LATENCY = "normal"
 PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
                                  # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
                                  # Vorlauf, der am Ausgang verworfen wird – ein Cue auf der Kick
@@ -66,6 +69,17 @@ def _device_clock(element):
     return element.provide_clock()
 
 
+def _set_device_buffer(element, ms):
+    """Puffergröße beim Audiogerät anfragen (auch in Bins wie autoaudiosink)."""
+    if isinstance(element, Gst.Bin):
+        for child in element.children:
+            _set_device_buffer(child, ms)
+    elif element.find_property("buffer-time") is not None:
+        element.set_property("buffer-time", ms * 1000)
+        if element.find_property("latency-time") is not None:
+            element.set_property("latency-time", min(10, ms // 4) * 1000)
+
+
 def _stretch_rate(rate):
     """Tempo für scaletempo, nie genau 1: bei 1 schaltet es auf Durchreichen, und jeder Wechsel
     zwischen den Betriebsarten verschiebt das Deck um einige 10 ms (Puffer wird verworfen bzw.
@@ -88,6 +102,7 @@ class Engine:
         self._players = []                       # Besitzer der Zweige (für Gerätewechsel)
         self._latency = 0
         self.pipeline = None
+        self.margin, self.headroom, self._buffer = LATENCY_MODES[_latency_mode]
         self._build()
 
     # ---------- Aufbau ----------
@@ -112,10 +127,10 @@ class Engine:
         sink = self._make_sink(self._device) or Gst.ElementFactory.make("autoaudiosink", None)
         # Takt vor dem Ausgang: Audiogeräte nehmen Daten auf Vorrat an (Ringpuffer, oft 200 ms
         # und mehr). Ohne Takt mischte der Mixer so weit voraus – Pause, Cue und Tempo griffen
-        # erst nach diesem Vorrat. clocksync gibt nur HEADROOM ms vor der Zeit weiter
+        # erst nach diesem Vorrat. clocksync gibt nur „headroom“ ms vor der Zeit weiter
         pace = Gst.ElementFactory.make("clocksync", None)
         if pace is not None:
-            pace.set_property("ts-offset", -HEADROOM * Gst.MSECOND)
+            pace.set_property("ts-offset", -self.headroom * Gst.MSECOND)
         else:
             pace = Gst.ElementFactory.make("identity", None)
         for element in (mixer, capsfilter, convert, resample, pace, sink):
@@ -139,6 +154,8 @@ class Engine:
         # Hochfahren an, die Pipeline nähme sonst die Systemuhr – das Gerät würde dann ständig
         # nachgeführt (verschlucktes Anlaufen, Sprünge, falsche Verzögerung)
         pipeline.set_state(Gst.State.READY)
+        if self._buffer:
+            _set_device_buffer(sink, self._buffer)
         clock = _device_clock(sink)
         if clock is not None:
             pipeline.use_clock(clock)
@@ -168,6 +185,18 @@ class Engine:
         if name == self._device:
             return
         self._device = name
+        self._rebuild()
+
+    def set_latency_mode(self, mode):
+        """Latenz-Stufe wechseln (siehe LATENCY_MODES); baut die Pipeline neu auf."""
+        values = LATENCY_MODES.get(mode, LATENCY_MODES[DEFAULT_LATENCY])
+        if values == (self.margin, self.headroom, self._buffer):
+            return
+        self.margin, self.headroom, self._buffer = values
+        self._rebuild()
+
+    def _rebuild(self):
+        """Pipeline neu aufbauen; die Decks spielen an derselben Stelle weiter."""
         states = [(player, player._engine_snapshot()) for player in self._players]
         for player, _state in states:
             player._engine_drop()
@@ -237,6 +266,15 @@ class Engine:
 
 
 _engine = None
+_latency_mode = DEFAULT_LATENCY
+
+
+def set_latency_mode(mode):
+    """Latenz-Stufe für die Engine (gilt sofort oder beim Aufbau)."""
+    global _latency_mode
+    _latency_mode = mode if mode in LATENCY_MODES else DEFAULT_LATENCY
+    if _engine is not None:
+        _engine.set_latency_mode(_latency_mode)
 
 
 def get(make_sink):
@@ -378,7 +416,7 @@ class Channel:
                     # nach einem Sprung: Segmentanfang „jetzt + Rand“ spielen
                     self._flushed = False
                     now = self.engine.running_time() or 0
-                    start = now + MARGIN * Gst.MSECOND
+                    start = now + self.engine.margin * Gst.MSECOND
                     # der Vorlauf wird am Ausgang verworfen: die Zielstelle kommt um „start“
                     rate = abs(segment.applied_rate * segment.rate) or 1.0
                     lead = int(self._preroll / rate * Gst.SECOND)
