@@ -62,6 +62,57 @@ def crossfade_gains(x):
     return math.cos(x * math.pi / 2), math.sin(x * math.pi / 2)
 
 
+class _WaveformJobs:
+    """Wellenformen im Hintergrund berechnen: eine nach der anderen, die zuletzt angeforderte
+    zuerst, mit niedriger Priorität. Lädt man rasch nacheinander, liefen sonst mehrere
+    Dekodierungen gleichzeitig weiter (auch für längst ersetzte Tracks) – unter dieser Last setzte
+    die Wiedergabe aus. Anfragen, die keiner mehr braucht, entfallen."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pending = {}                       # Pfad -> [(wanted, done)], in Reihenfolge der Anfrage
+        self._running = False
+
+    def request(self, path, wanted, done):
+        """wanted(): wird die Wellenform noch gebraucht (aus dem Hintergrund-Thread gefragt)?
+        done(data): im GTK-Thread, data = (Wellenform, Dauer) oder None."""
+        with self._lock:
+            waiting = self._pending.pop(path, [])
+            self._pending[path] = waiting + [(wanted, done)]     # ans Ende = als Nächstes dran
+            if self._running:
+                return
+            self._running = True
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self):
+        analysis.background_priority()
+        while True:
+            with self._lock:
+                if not self._pending:
+                    self._running = False
+                    return
+                path = next(reversed(self._pending))
+                waiting = self._pending.pop(path)
+            needed = [(wanted, done) for wanted, done in waiting if wanted()]
+            for _wanted, done in waiting:
+                if (_wanted, done) not in needed:
+                    GLib.idle_add(done, False)
+            if not needed:
+                continue
+            try:
+                samples = analysis.decode_mono(path)
+                result = analysis.analyze_samples(samples)
+                analysis.save_cached_waveform(path, result["waveform"], result["duration"])
+                data = (result["waveform"], result["duration"])
+            except Exception:                    # an der Thread-Grenze: ohne Wellenform weiter
+                data = None
+            for _wanted, done in needed:
+                GLib.idle_add(done, data)
+
+
+_waveform_jobs = _WaveformJobs()
+
+
 class DeckStrip(Gtk.Box):
     """Eine Spur: Kopfzeile (Abspielen/Pause, Cue, Cover, Titel, Zeit, Tempo, Keylock falls
     umschaltbar, Loop- und Memory-Cue-Tasten), Übersicht und Ausschnitt der Wellenform, rechts daneben der Pitch-Fader.
@@ -86,7 +137,7 @@ class DeckStrip(Gtk.Box):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         self.index, self.deck, self.player = index, deck, player
         self._loaded = None                      # Track, dessen Wellenform gezeigt wird
-        self._jobs = set()                       # Pfade, deren Wellenform gerade berechnet wird
+        self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
 
         head = Gtk.Box(spacing=8)
         self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} bearbeiten "
@@ -458,19 +509,12 @@ class DeckStrip(Gtk.Box):
             return
         self._jobs.add(path)
 
-        def worker():
-            try:
-                samples = analysis.decode_mono(path)
-                result = analysis.analyze_samples(samples)
-                analysis.save_cached_waveform(path, result["waveform"], result["duration"])
-                data = (result["waveform"], result["duration"])
-            except Exception:                    # an der Thread-Grenze: ohne Wellenform weiter
-                data = None
-            GLib.idle_add(done, data)
-
         def done(data):
             self._jobs.discard(path)
-            if self._loaded is track:
+            if data is False:                    # entfallen: der Track ist nicht mehr geladen
+                if self._loaded is track:        # (inzwischen doch wieder: neu anfragen)
+                    self._compute(track)
+            elif self._loaded is track:
                 if data is not None:
                     self._set_waveform(data)
                 else:
@@ -479,7 +523,7 @@ class DeckStrip(Gtk.Box):
                         view.queue_draw()
             return GLib.SOURCE_REMOVE
 
-        threading.Thread(target=worker, daemon=True).start()
+        _waveform_jobs.request(path, lambda: self._loaded is track, done)
 
     def _set_waveform(self, data):
         for view in (self.overview, self.view):

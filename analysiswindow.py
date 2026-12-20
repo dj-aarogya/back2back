@@ -204,6 +204,7 @@ class AnalysisWindow(Gtk.Window):
             GLib.idle_add(self._status.set_label, f"Analysiere … Dekodieren bei {fmt_time(seconds)}")
 
         def worker():
+            analysis.background_priority()
             try:
                 samples = analysis.decode_mono(path, progress=progress)
                 result = analysis.analyze_samples(samples)
