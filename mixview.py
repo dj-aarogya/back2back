@@ -266,7 +266,10 @@ class DeckStrip(Gtk.Box):
         self._apply_window()
 
     def _apply_window(self):
-        rate = self.player.rate if self.player.track is not None else 1.0
+        # nur das eingestellte Tempo (Pitch-Fader), nicht Anschieben/Bremsen: das soll man sehen
+        rate = (1.0 + self.pitch.get_value() / 100.0) if self.player.track is not None else 1.0
+        if not self.player.tempo_available():
+            rate = 1.0
         if rate != self._window_rate:
             self._window_rate = rate
             self.view.set_window(self._window_seconds * rate)

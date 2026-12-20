@@ -31,6 +31,7 @@ except (ValueError, ImportError):
 RATE = 48000                     # Abtastrate der Mischung
 MARGIN = 80                      # ms: so weit voraus wird ein Zweig nach einem Sprung eingeplant
 LATENCY = 20                     # ms Spielraum am Mixer
+HEADROOM = 60                    # ms: so weit vor der Zeit bekommt das Ausgabegerät die Daten
 REQUIRED = ("audiomixer", "uridecodebin", "audioconvert", "audioresample", "volume")
 
 
@@ -94,12 +95,21 @@ class Engine:
         convert = Gst.ElementFactory.make("audioconvert", None)
         resample = Gst.ElementFactory.make("audioresample", None)
         sink = self._make_sink(self._device) or Gst.ElementFactory.make("autoaudiosink", None)
-        for element in (mixer, capsfilter, convert, resample, sink):
+        # Takt vor dem Ausgang: Audiogeräte nehmen Daten auf Vorrat an (Ringpuffer, oft 200 ms
+        # und mehr). Ohne Takt mischte der Mixer so weit voraus – Pause, Cue und Tempo griffen
+        # erst nach diesem Vorrat. clocksync gibt nur HEADROOM ms vor der Zeit weiter
+        pace = Gst.ElementFactory.make("clocksync", None)
+        if pace is not None:
+            pace.set_property("ts-offset", -HEADROOM * Gst.MSECOND)
+        else:
+            pace = Gst.ElementFactory.make("identity", None)
+        for element in (mixer, capsfilter, convert, resample, pace, sink):
             pipeline.add(element)
         mixer.link(capsfilter)
         capsfilter.link(convert)
         convert.link(resample)
-        resample.link(sink)
+        resample.link(pace)
+        pace.link(sink)
         if silence is not None:
             pipeline.add(silence)
             silence.link(mixer)
