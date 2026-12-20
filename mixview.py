@@ -208,7 +208,7 @@ class DeckStrip(Gtk.Box):
         # Strg+Mausrad auf der Wellenform zoomt den Ausschnitt (beide Decks gemeinsam)
         self.view.playing = lambda: self.player.mode == "playing"
         self.view.set_tooltip_text("Klick: Beat vor/zurück (Umschalt: Takt) · Ziehen: verschieben · "
-                                   "Rechtsklick: hierhin · +/− oder Strg+Mausrad: zoomen")
+                                   "Rechtsklick: hierhin · Strg+Mausrad: zoomen")
         zoom = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         zoom.connect("scroll", self._on_zoom_scroll, on_zoom)
         self.view.add_controller(zoom)
