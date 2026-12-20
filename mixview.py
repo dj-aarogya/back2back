@@ -140,8 +140,7 @@ class DeckStrip(Gtk.Box):
         self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
 
         head = Gtk.Box(spacing=8)
-        self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} bearbeiten "
-                                                                        "(Editor und Tastenkürzel)")
+        self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} anwählen")
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
@@ -169,7 +168,7 @@ class DeckStrip(Gtk.Box):
         self.pitch.set_round_digits(-1)          # nicht auf 0,01 % runden: Sync setzt genaue Werte
         self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
         self.pitch.set_value(0.0)
-        self.pitch.set_tooltip_text("Tempo: oben langsamer, unten schneller. Doppelklick: zurücksetzen")
+        self.pitch.set_tooltip_text("Tempo. Doppelklick: zurücksetzen")
         self.pitch.connect("value-changed", self._on_pitch)
         self.pitch.connect("value-changed", lambda _s: self._programmatic or self._on_pitch_user(self.index))
         reset = Gtk.GestureClick()

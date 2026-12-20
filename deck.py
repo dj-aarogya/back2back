@@ -434,8 +434,8 @@ class Deck:
         """Cue-Taste gedrückt (wie am CDJ). Läuft die Wiedergabe: anhalten und zum zuletzt aktiven
         Cue springen (ohne einen: an den Anfang). Steht man pausiert auf einem Cue: ab dort
         abspielen, solange die Taste gehalten wird (cue_release() springt zurück und hält an).
-        Steht man pausiert sonst irgendwo: dort einen Memory-Cue setzen (ist die Liste voll, nur
-        als aktiven Cue merken)."""
+        Steht man pausiert sonst irgendwo: diese Stelle als Cue-Punkt merken (vorübergehend, wird
+        nicht gespeichert; einen Memory-Cue setzt M)."""
         if self.track:
             self._press(self._cue_point, fixed=False)
 
@@ -504,11 +504,8 @@ class Deck:
             self._cue_point = point
             self.player.seek(point)                           # zu diesem Hot Cue springen
             return
-        cue = self.add_memory_cue()
-        if cue is not None:
-            self.player.seek(cue.start)                       # genau auf den (eingerasteten) Cue
-        else:
-            self._cue_point = self.snap_time(now)
+        self._cue_point = self.snap_time(now)                 # nur merken, kein Memory-Cue (dafür M)
+        self.player.seek(self._cue_point)                     # genau auf den (eingerasteten) Punkt
 
     # ---------- Loops ----------
     def _loop_end(self, start, beats):
