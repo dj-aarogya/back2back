@@ -305,7 +305,7 @@ class PlayerBar(Gtk.Box):
             return
         play = self._mode == "playing" if play is None else play
         loop_end = None
-        if self._loop is not None and self._loop[0] <= seconds < self._loop[1]:
+        if self._loop is not None and seconds < self._loop[1]:
             loop_end = self._loop[1]
         self._channel.seek(seconds, self._rate, loop_end, play)
 
@@ -377,6 +377,23 @@ class PlayerBar(Gtk.Box):
             position = start
         self._loop = (start, end)
         self._loop_exit_from = None
+        channel = self._channel
+        if self._mode == "playing":
+            # im Takt bleiben: ohne Flush. Der Dekoder liefert dort weiter, wo er gerade ist;
+            # liegt das schon hinter dem Ende, geht es an der entsprechenden Stelle der Schleife
+            # weiter (wie wenn sie schon die ganze Zeit gelaufen wäre)
+            decoded = channel.decoded_position()
+            if decoded < end - 0.002:
+                done = channel.continue_seek(self._rate, stop=end, segment=True)
+            else:
+                done = channel.continue_seek(self._rate, start=start + (decoded - start) % (end - start),
+                                             stop=end, segment=True)
+            if done:
+                self.emit("loop-changed")
+                return
+            position = channel.next_position()
+            if position >= end:
+                position = start + (position - start) % (end - start)
         self._seek_to(position)
         self.emit("loop-changed")
 
