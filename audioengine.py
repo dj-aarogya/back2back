@@ -58,17 +58,6 @@ _COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.Bu
              | Gst.BufferCopyFlags.MEMORY) if Gst is not None else 0
 
 
-def _device_clock(element):
-    """Uhr, die das Ausgabegerät bereitstellt (auch in Bins wie autoaudiosink), sonst None."""
-    if isinstance(element, Gst.Bin):
-        for child in element.children:
-            clock = _device_clock(child)
-            if clock is not None:
-                return clock
-        return None
-    return element.provide_clock()
-
-
 def _set_device_buffer(element, ms):
     """Puffergröße beim Audiogerät anfragen (auch in Bins wie autoaudiosink)."""
     if isinstance(element, Gst.Bin):
@@ -167,15 +156,13 @@ class Engine:
         self._bus_ids = [bus.connect("message::error", self._on_error),
                          bus.connect("message::latency", self._on_latency)]
         self.pipeline, self.mixer, self._bus = pipeline, mixer, bus
-        # Uhr des Audiogeräts verwenden: autoaudiosink legt das eigentliche Gerät erst beim
-        # Hochfahren an, die Pipeline nähme sonst die Systemuhr – das Gerät würde dann ständig
-        # nachgeführt (verschlucktes Anlaufen, Sprünge, falsche Verzögerung)
+        # Immer die Systemuhr: clocksync hält die Daten bis kurz vor ihrer Zeit zurück. Eine Uhr,
+        # die erst mit den Daten im Gerät läuft (pipewiresink u. a.), stünde dann still – die
+        # Ausgabe hinge oder liefe stockend und verzerrt. Das Gerät wird der Systemuhr nachgeführt
+        pipeline.use_clock(Gst.SystemClock.obtain())
         pipeline.set_state(Gst.State.READY)
         if self._buffer:
             _set_device_buffer(sink, self._buffer)
-        clock = _device_clock(sink)
-        if clock is not None:
-            pipeline.use_clock(clock)
         pipeline.set_state(Gst.State.PLAYING)
         self._query_latency()
 

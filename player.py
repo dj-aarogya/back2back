@@ -41,14 +41,30 @@ def set_latency_mode(mode):
         audioengine.set_latency_mode(mode)
 
 
+def _pulse_sinks():
+    """Ausgabegeräte über PulseAudio (auch der Pulse-Dienst von PipeWire): Liste, oder None ohne
+    Pulse-Server. Vorrang vor dem allgemeinen Gerätemonitor: Unter PipeWire liefert der nur noch
+    PipeWire-Geräte, und deren pipewiresink läuft im Takt der Decks nicht sauber (zu schnell,
+    verzerrt, hängt beim Start; Absturz beim Gerätewechsel im Geräteanbieter von PipeWire 1.0)."""
+    factory = Gst.DeviceProviderFactory.find("pulsedeviceprovider")
+    provider = factory.get() if factory is not None else None
+    if provider is None:
+        return None
+    devices = [d for d in provider.get_devices() or [] if d.has_classes("Audio/Sink")]
+    return devices or None
+
+
 def output_devices():
     """Audio-Ausgabegeräte, die GStreamer kennt: [(Name, Gst.Device)], gleiche Namen durchnummeriert."""
     if not HAVE_GST:
         return []
-    monitor = Gst.DeviceMonitor.new()
-    monitor.add_filter("Audio/Sink", None)
+    devices = _pulse_sinks()
+    if devices is None:
+        monitor = Gst.DeviceMonitor.new()
+        monitor.add_filter("Audio/Sink", None)
+        devices = monitor.get_devices() or []       # fragt die Geräte ab, ohne den Monitor zu starten
     result, seen = [], {}
-    for device in monitor.get_devices() or []:     # fragt die Geräte ab, ohne den Monitor zu starten
+    for device in devices:
         name = device.get_display_name() or "Gerät"
         seen[name] = seen.get(name, 0) + 1
         result.append((name if seen[name] == 1 else f"{name} ({seen[name]})", device))
@@ -56,8 +72,14 @@ def output_devices():
 
 
 def make_sink(name):
-    """Ausgabe-Element für das Gerät `name`; None für den Systemstandard oder wenn es fehlt."""
-    for device_name, device in output_devices() if name else ():
+    """Ausgabe-Element für das Gerät `name`; None, wenn es fehlt (dann autoaudiosink). Für den
+    Systemstandard pulsesink, wenn ein Pulse-Server läuft: autoaudiosink nähme je nach System
+    pipewiresink (siehe _pulse_sinks)."""
+    if not name:
+        if Gst.ElementFactory.find("pulsesink") is not None and _pulse_sinks() is not None:
+            return Gst.ElementFactory.make("pulsesink", None)
+        return None
+    for device_name, device in output_devices():
         if device_name == name:
             return device.create_element(None)
     return None
