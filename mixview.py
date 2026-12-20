@@ -765,8 +765,8 @@ class MixView(Gtk.Box):
         self.set_sync(index, self.sync != index)
 
     def set_sync(self, index, on):
-        """Deck `index` folgt dem anderen: gleiches Tempo, Beats übereinander. Sein Pitch-Fader läuft
-        mit dem des Masters mit; bewegt man ihn selbst, endet Sync. Abspielen, Cue und Sprünge
+        """Deck `index` folgt dem anderen: gleiches Tempo, Beats übereinander. Die Pitch-Fader beider
+        Decks steuern das gemeinsame Tempo, jeder zieht den anderen mit. Abspielen, Cue und Sprünge
         beginnen im Takt des Masters, kleine Abweichungen gleicht das Deck laufend über das Tempo aus.
         Anschieben verschiebt das Deck gewollt gegen den Master; der Versatz bleibt dann."""
         on = bool(on) and self.sync_possible(index)
@@ -818,8 +818,19 @@ class MixView(Gtk.Box):
             self.set_sync(index, button.get_active())
 
     def _on_pitch_user(self, index):
-        if index == self.sync:                   # eigener Pitch-Fader bewegt: folgt nicht mehr
-            self.set_sync(index, False)
+        """Pitch-Fader vom Nutzer bewegt. Am folgenden Deck ändert das das gemeinsame Tempo: Der
+        Master übernimmt es (umgerechnet über die BPM), Sync bleibt an. Reicht ±16 % beim Master
+        nicht, bleibt er am Anschlag und das Deck folgt wieder ihm."""
+        if index != self.sync or not self.sync_possible(index):
+            return
+        strip, master = self.strips[index], self.strips[1 - index]
+        rate = strip.fader_rate() * strip.deck.grid["bpm"] / (self._sync_factor() * master.deck.grid["bpm"])
+        limit = max(PITCH_RANGES)
+        percent = max(-limit, min(limit, (rate - 1.0) * 100.0))
+        if abs(percent - master.pitch.get_value()) >= 0.002:
+            master.set_pitch_percent(percent)
+        self._sync_hold = time.monotonic() + SYNC_HOLD
+        self._follow_tempo()
 
     def _sync_factor(self):
         """k für das aktuelle Paar Tracks (bleibt, solange beide Tracks dieselben sind)."""
