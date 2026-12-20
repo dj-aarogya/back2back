@@ -30,6 +30,7 @@ WINDOW = 8.0                    # Sekunden im Ausschnitt der Spuren (Standard)
 ZOOM_RANGE = (2.0, 30.0)        # so weit lässt sich der Ausschnitt zoomen (Sekunden)
 ZOOM_STEP = 1.25                # Faktor je Raste / Tastendruck
 PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
+PITCH_LIMIT = 50                # Tempo höchstens so viel % schneller/langsamer (Eingabe, Sync)
 NUDGE = 0.04                    # Anschieben/Abbremsen: so viel schneller/langsamer, solange gedrückt
 SYNC_DEADBAND = (0.004, 0.001)  # Sync: ab diesem Versatz (s) nachführen, bis er unter dem zweiten liegt
 SYNC_TEMPO_STEP = 0.005         # Sync: Tempo des folgenden Decks erst ab so viel % Unterschied nachführen
@@ -133,7 +134,8 @@ class DeckStrip(Gtk.Box):
         self._on_tempo = on_tempo or (lambda i, t: None)
         self._on_pitch_user = on_pitch_user or (lambda i: None)
         self._bend = 0.0                         # Sync: kleine Tempo-Korrektur, um im Takt zu bleiben
-        self._programmatic = False               # Pitch wird vom Sync gesetzt, nicht vom Nutzer
+        self._percent = 0.0                      # Tempo in % (kann über den Bereich des Faders gehen)
+        self._showing = False                    # Fader/Eingabe werden gerade nachgeführt
         self._range = tempo.get("range") if tempo.get("range") in PITCH_RANGES else PITCH_RANGES[0]
         self._rate_pending = False
         self._nudge = 0.0                        # Anschieben (+) / Abbremsen (−), solange gedrückt
@@ -174,8 +176,7 @@ class DeckStrip(Gtk.Box):
         self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
         self.pitch.set_value(0.0)
         self.pitch.set_tooltip_text("Tempo. Doppelklick: zurücksetzen")
-        self.pitch.connect("value-changed", self._on_pitch)
-        self.pitch.connect("value-changed", lambda _s: self._programmatic or self._on_pitch_user(self.index))
+        self.pitch.connect("value-changed", self._on_fader)
         reset = Gtk.GestureClick()
         reset.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.reset_pitch())
         self.pitch.add_controller(reset)
@@ -283,15 +284,18 @@ class DeckStrip(Gtk.Box):
     def _tempo_popover(self):
         grid = Gtk.Grid(row_spacing=8, column_spacing=8, margin_top=8, margin_bottom=8,
                         margin_start=8, margin_end=8)
-        spin = Gtk.SpinButton(adjustment=self.pitch.get_adjustment(), digits=2, climb_rate=0.05)
+        # eigene Eingabe, nicht die des Faders: der Wert darf über dessen Bereich hinausgehen
+        self._percent_spin = Gtk.SpinButton.new_with_range(-PITCH_LIMIT, PITCH_LIMIT, 0.05)
+        self._percent_spin.set_digits(2)
+        self._percent_spin.set_value(0.0)
+        self._percent_spin.connect("value-changed", lambda b: self._showing or self.set_percent(b.get_value()))
         grid.attach(Gtk.Label(label="Tempo (%)", xalign=0), 0, 0, 1, 1)
-        grid.attach(spin, 1, 0, 2, 1)
+        grid.attach(self._percent_spin, 1, 0, 2, 1)
         # Alternativ Ziel-BPM eingeben (nur mit Beatgrid); daraus wird der Prozentwert
         self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.1)
         self._bpm_spin.set_digits(1)
         self._bpm_syncing = False
         self._bpm_spin.connect("value-changed", self._on_bpm_entered)
-        self.pitch.connect("value-changed", lambda _s: self._sync_bpm_spin())
         grid.attach(Gtk.Label(label="BPM", xalign=0), 0, 1, 1, 1)
         grid.attach(self._bpm_spin, 1, 1, 2, 1)
         grid.attach(Gtk.Label(label="Bereich", xalign=0), 0, 2, 1, 1)
@@ -323,17 +327,14 @@ class DeckStrip(Gtk.Box):
         self._bpm_spin.set_tooltip_text(None if bpm else "Ohne Beatgrid keine BPM (erst analysieren)")
         if bpm:
             self._bpm_syncing = True
-            self._bpm_spin.set_value(bpm * (1.0 + self.pitch.get_value() / 100.0))
+            self._bpm_spin.set_value(bpm * (1.0 + self._percent / 100.0))
             self._bpm_syncing = False
 
     def _on_bpm_entered(self, spin):
         bpm = self._track_bpm()
         if self._bpm_syncing or not bpm:
             return
-        percent = (spin.get_value() / bpm - 1.0) * 100.0
-        if abs(percent) > self._range:            # passt nicht in ±8 %: größeren Bereich nehmen
-            self.set_range(max(PITCH_RANGES))
-        self.pitch.set_value(percent)             # außerhalb des Bereichs begrenzt
+        self.set_percent((spin.get_value() / bpm - 1.0) * 100.0)
         self._sync_bpm_spin()
 
     def _on_zoom_scroll(self, controller, _dx, dy, on_zoom):
@@ -351,7 +352,7 @@ class DeckStrip(Gtk.Box):
 
     def _apply_window(self):
         # nur das eingestellte Tempo (Pitch-Fader), nicht Anschieben/Bremsen: das soll man sehen
-        rate = (1.0 + self.pitch.get_value() / 100.0) if self.player.track is not None else 1.0
+        rate = self.fader_rate() if self.player.track is not None else 1.0
         if not self.player.tempo_available():
             rate = 1.0
         if rate != self._window_rate:
@@ -370,22 +371,74 @@ class DeckStrip(Gtk.Box):
             self.controls.prepend(button)
 
     def set_range(self, value):
-        """Bereich des Pitch-Faders (±8 oder ±16 %); ein Wert außerhalb wird begrenzt."""
+        """Bereich des Pitch-Faders (±8 oder ±16 %). Das Tempo bleibt; liegt es außerhalb, steht
+        der Fader am Anschlag."""
         if value not in PITCH_RANGES or value == self._range:
             return
         self._range = value
-        adjustment = self.pitch.get_adjustment()
-        current = max(-value, min(value, adjustment.get_value()))
-        adjustment.configure(current, -value, value, 0.05, 1.0, 0.0)
+        self._showing = True
+        try:
+            adjustment = self.pitch.get_adjustment()
+            adjustment.configure(self._fader_value(), -value, value, 0.05, 1.0, 0.0)
+        finally:
+            self._showing = False
         self.pitch.clear_marks()
         self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
         if not self._range_buttons[value].get_active():
             self._range_buttons[value].set_active(True)
-        self._on_pitch(self.pitch)
         self._save_tempo()
 
     def reset_pitch(self):
-        self.pitch.set_value(0.0)
+        self.set_percent(0.0)
+
+    @property
+    def percent(self):
+        """Tempo in % (0 = Original); kann über den Bereich des Faders hinausgehen."""
+        return self._percent
+
+    def set_percent(self, percent, user=True):
+        """Tempo setzen (Eingabe, Doppelklick, Sync), höchstens ±PITCH_LIMIT. Passt es nicht in
+        ±8 %, wechselt der Fader auf ±16 %; liegt es auch darüber, steht er am Anschlag.
+        user: vom Nutzer (zählt für das gemeinsame Tempo im Sync). False, wenn begrenzt wurde."""
+        fits = abs(percent) <= PITCH_LIMIT + 1e-9
+        percent = max(-PITCH_LIMIT, min(PITCH_LIMIT, percent))
+        if abs(percent) > self._range:
+            self.set_range(max(PITCH_RANGES))
+        self._percent = percent
+        self._show_percent()
+        if user:
+            self._on_pitch(None)
+            self._on_pitch_user(self.index)
+        else:
+            self._apply_rate()
+        return fits
+
+    def _fader_value(self):
+        return max(-self._range, min(self._range, self._percent))
+
+    def _show_percent(self):
+        """Fader (begrenzt auf seinen Bereich) und Eingaben auf das Tempo setzen."""
+        self._showing = True
+        try:
+            self.pitch.set_value(self._fader_value())
+            self._percent_spin.set_value(self._percent)
+        finally:
+            self._showing = False
+        self._sync_bpm_spin()
+
+    def _on_fader(self, scale):
+        """Fader vom Nutzer bewegt: sein Wert ist das Tempo."""
+        if self._showing:
+            return
+        self._percent = scale.get_value()
+        self._showing = True
+        try:
+            self._percent_spin.set_value(self._percent)
+        finally:
+            self._showing = False
+        self._sync_bpm_spin()
+        self._on_pitch(scale)
+        self._on_pitch_user(self.index)
 
     def _on_pitch(self, _scale):
         # Beim Ziehen kommen viele Werte: gesammelt alle RATE_DELAY ms an den Player
@@ -407,8 +460,8 @@ class DeckStrip(Gtk.Box):
         self._bend = 0.0
 
     def fader_rate(self):
-        """Tempo laut Pitch-Fader (ohne Anschieben und Sync-Korrektur)."""
-        return 1.0 + self.pitch.get_value() / 100.0
+        """Eingestelltes Tempo (Pitch, ohne Anschieben und Sync-Korrektur)."""
+        return 1.0 + self._percent / 100.0
 
     @property
     def nudging(self):
@@ -425,18 +478,9 @@ class DeckStrip(Gtk.Box):
             self._apply_rate()
 
     def set_pitch_percent(self, percent):
-        """Tempo vom Sync setzen: wechselt bei Bedarf auf ±16 % und gibt das Tempo sofort an den
-        Player (ohne Sammeln). False, wenn es auch dort nicht passt."""
-        fits = abs(percent) <= max(PITCH_RANGES) + 1e-9
-        self._programmatic = True
-        try:
-            if abs(percent) > self._range:
-                self.set_range(max(PITCH_RANGES))
-            self.pitch.set_value(percent)
-        finally:
-            self._programmatic = False
-        self._apply_rate()
-        return fits
+        """Tempo vom Sync setzen und sofort an den Player geben (ohne Sammeln). False, wenn es
+        nicht in ±PITCH_LIMIT passt."""
+        return self.set_percent(percent, user=False)
 
     def set_nudge(self, factor):
         """Wiedergabe kurz anschieben (factor > 0) oder abbremsen (< 0); 0 = wieder Fader-Tempo."""
@@ -453,7 +497,7 @@ class DeckStrip(Gtk.Box):
         self._on_tempo(self.index, {"range": self._range, "keylock": self.keylock.get_active()})
 
     def _update_tempo_label(self):
-        percent = self.pitch.get_value()
+        percent = self._percent
         grid = self.deck.grid if self.player.track is not None else None
         bpm = f"{grid['bpm'] * (1.0 + percent / 100.0):.1f} BPM" if grid else "– BPM"
         text = f"<small>{percent:+.2f} %\n{bpm}</small>"
@@ -605,6 +649,7 @@ class MixView(Gtk.Box):
         self._sync_nudged = False                # das folgende Deck wurde gerade angeschoben
         self._sync_quiet = True                  # Versatz liegt im Rahmen, keine Korrektur nötig
         self._sync_guard = False
+        self._master_playing = False             # der Master spielte (seit Sync an); hält er an: Sync aus
         for i, strip in enumerate(self.strips):
             strip.sync.connect("toggled", self._on_sync_toggled, i)
         self._on_window = on_window or (lambda seconds: None)
@@ -832,7 +877,8 @@ class MixView(Gtk.Box):
         """Deck `index` folgt dem anderen: gleiches Tempo, Beats übereinander. Die Pitch-Fader beider
         Decks steuern das gemeinsame Tempo, jeder zieht den anderen mit. Abspielen, Cue und Sprünge
         beginnen im Takt des Masters, kleine Abweichungen gleicht das Deck laufend über das Tempo aus.
-        Anschieben verschiebt das Deck gewollt gegen den Master; der Versatz bleibt dann."""
+        Anschieben verschiebt das Deck gewollt gegen den Master; der Versatz bleibt dann. Hält der
+        Master an (Pause, Ende, neuer Track), geht Sync aus; das Deck behält sein Tempo."""
         on = bool(on) and self.sync_possible(index)
         if on and self.sync == index:
             return
@@ -851,6 +897,7 @@ class MixView(Gtk.Box):
             self._sync_nudged = False
             strip = self.strips[index]
             strip.player.sync_start = lambda position, i=index: self._sync_start(i, position)
+            self._master_playing = self.strips[1 - index].player.mode == "playing"
             if not self._follow_tempo():
                 self.set_sync(index, False)
                 return
@@ -883,15 +930,14 @@ class MixView(Gtk.Box):
 
     def _on_pitch_user(self, index):
         """Pitch-Fader vom Nutzer bewegt. Am folgenden Deck ändert das das gemeinsame Tempo: Der
-        Master übernimmt es (umgerechnet über die BPM), Sync bleibt an. Reicht ±16 % beim Master
-        nicht, bleibt er am Anschlag und das Deck folgt wieder ihm."""
+        Master übernimmt es (umgerechnet über die BPM), Sync bleibt an. Reicht ±PITCH_LIMIT beim
+        Master nicht, bleibt er dort und das Deck folgt wieder ihm."""
         if index != self.sync or not self.sync_possible(index):
             return
         strip, master = self.strips[index], self.strips[1 - index]
         rate = strip.fader_rate() * self._local_bpm(strip) / (self._sync_factor() * self._local_bpm(master))
-        limit = max(PITCH_RANGES)
-        percent = max(-limit, min(limit, (rate - 1.0) * 100.0))
-        if abs(percent - master.pitch.get_value()) >= 0.002:
+        percent = max(-PITCH_LIMIT, min(PITCH_LIMIT, (rate - 1.0) * 100.0))
+        if abs(percent - master.percent) >= 0.002:
             master.set_pitch_percent(percent)
         self._sync_hold = time.monotonic() + SYNC_HOLD
         self._follow_tempo()
@@ -908,12 +954,12 @@ class MixView(Gtk.Box):
 
     def _follow_tempo(self):
         """Pitch des folgenden Decks auf das Tempo des Masters setzen. False, wenn es nicht in
-        ±16 % passt."""
+        ±PITCH_LIMIT passt."""
         strip, master = self.strips[self.sync], self.strips[1 - self.sync]
         rate = beatsync.matched_rate(self._local_bpm(strip), self._local_bpm(master) * master.fader_rate(),
                                      self._sync_factor())
         percent = (rate - 1.0) * 100.0
-        change = abs(percent - strip.pitch.get_value())
+        change = abs(percent - strip.percent)
         if change < SYNC_TEMPO_STEP:
             return True
         now = time.monotonic()
@@ -969,6 +1015,11 @@ class MixView(Gtk.Box):
         if not self.sync_possible(index):
             self.set_sync(index, False)
             return
+        playing = self.strips[1 - index].player.mode == "playing"
+        if self._master_playing and not playing:  # Master angehalten, Track zu Ende oder neu geladen
+            self.set_sync(index, False)
+            return
+        self._master_playing = playing
         if not self._follow_tempo():
             self.set_sync(index, False)
             return

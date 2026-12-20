@@ -60,6 +60,7 @@ _COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.Bu
 
 
 DRIFT_TOLERANCE = 200                    # ms, siehe _configure_device
+MAP_KEEP = 1.5                          # s: so lange nach ihrem Ende bleiben Einträge im Plan (> Latenz)
 MAP_LIMIT = 64                          # höchstens so viele Einträge im Plan der Positionen (Channel._map)
 
 
@@ -807,9 +808,13 @@ class Channel:
         """Einträge des Plans ohne die schon vergangenen (bis auf den, der gerade gilt). Nicht
         einfach die letzten n: bei schnell folgenden Tempowechseln (Sync mit dynamischem Beatgrid)
         lägen sonst alle n noch in der Zukunft und die Position jetzt wäre unbekannt."""
+        # position() fragt um die Latenz der Ausgabe zurück: Einträge bleiben, bis sie mit Abstand
+        # hinter dem Hörbaren liegen (audible_time() nicht aus dem Streaming-Thread: fragt evtl. die
+        # Pipeline nach der Latenz)
         now = self.engine.running_time()
         if now is not None:
-            while len(entries) > 1 and entries[1][0] <= now:
+            cutoff = now - int(MAP_KEEP * Gst.SECOND)
+            while len(entries) > 1 and entries[1][0] <= cutoff:
                 entries = entries[1:]
         return entries[-MAP_LIMIT:]
 
