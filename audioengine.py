@@ -331,6 +331,7 @@ class Channel:
         self._hold = 0.0                         # Position, solange blockiert / bis es losgeht
         self._block_id = None
         self._ready = False                      # erster Puffer ist da: Sprünge möglich
+        self._active = False                     # der letzte Sprung soll spielen (nicht angehalten)
         self._pending = None                     # (Position, Tempo, abspielen)
         self._released = False
         self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
@@ -448,7 +449,7 @@ class Channel:
         elif kind == Gst.EventType.SEGMENT:
             segment = event.parse_segment().copy()
             with self._lock:
-                if self._flushed and not self.blocked:
+                if self._flushed and self._active:
                     # nach einem Sprung: Segmentanfang „jetzt + Rand“ spielen
                     self._flushed = False
                     now = self.engine.running_time() or 0
@@ -689,15 +690,19 @@ class Channel:
         if not self._ready:
             self._pending = (position, rate, play, at)
             return True
-        if play:
-            self._unblock()
-            self._preroll = min(PREROLL / 1000.0, position)
-        else:
-            self._block()
-            self._preroll = 0.0                  # angehalten: es wird ohnehin neu gesprungen
-        return self._volume.send_event(Gst.Event.new_seek(
+        self._block()
+        with self._lock:
+            self._active = play
+        self._preroll = min(PREROLL / 1000.0, position) if play else 0.0   # angehalten: wird
+        # ohnehin neu gesprungen. Erst springen, dann freigeben: Der Flush verwirft einen noch
+        # blockierten alten Puffer – freigegeben davor, käme er ohne Segment am Mixer an
+        # („Got data flow before segment event“, kurzer Aussetzer)
+        done = self._volume.send_event(Gst.Event.new_seek(
             _stretch_rate(rate), Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
             Gst.SeekType.SET, int((position - self._preroll) * Gst.SECOND), Gst.SeekType.NONE, -1))
+        if play:
+            self._unblock()
+        return done
 
     def set_rate(self, rate):
         """Tempo ohne Unterbrechung ändern (greift, sobald das schon Dekodierte gespielt ist).
@@ -730,24 +735,32 @@ class Channel:
         """Anhalten an der Stelle, die gerade zu hören ist."""
         self._hold = self.position()
         self._pending = None if self._pending is None else self._pending[:2] + (False, None)
+        self._block()                            # erst blockieren, dann leeren (siehe seek)
         self._deactivate()
-        self._block()
 
     def stop(self):
         self._hold = 0.0
         self._pending = None
-        self._deactivate()
         self._block()
+        self._deactivate()
 
     def _deactivate(self):
         """Den Zweig am Mixer leeren. Ein Pad, das seit dem Flush keine Daten bekommen hat, gilt
         als inaktiv (ignore-inactive-pads): der Mixer wartet dann nicht bei jedem Durchgang auf
         dieses Deck, was die Ausgabe sonst um eine Puffer-Länge verspätet (Ruck im anderen Deck).
         Weiter geht es ohnehin mit einem Sprung (Flush-Seek), der den Dekoder neu startet."""
+        with self._lock:
+            self._active = False
         if not self._ready:
             return
+        segment = self._src.get_sticky_event(Gst.EventType.SEGMENT, 0)
         self._src.push_event(Gst.Event.new_flush_start())
         self._src.push_event(Gst.Event.new_flush_stop(True))
+        # Der Flush nimmt dem Ausgang auch das Segment, der Dekoder davor liefert aber noch einen
+        # Puffer nach (bis zur Sperre) – ohne Segment warnte GStreamer („Got data flow before
+        # segment event“). Das Segment allein macht den Mixer-Eingang nicht wieder aktiv
+        if segment is not None:
+            self._src.push_event(segment)
 
     def position(self):
         """Abspielposition in Sekunden, wie sie gerade zu hören ist."""
