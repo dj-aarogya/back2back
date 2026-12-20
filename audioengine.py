@@ -366,6 +366,7 @@ class Channel:
         self._held = 0.0                         # Samples (Eingang), die scaletempo gerade hält
         self._held_rate = 1.0                    # Tempo, mit dem scaletempo gerade ausgibt
         self._held_start = 0                     # Anfang des Eingangssegments (scaletempo schneidet davor ab)
+        self._full = self._stride = float("inf")
         if tempo.get_factory() is not None and tempo.get_factory().get_name() == "scaletempo":
             # voller Vorrat (Suchfenster + Schritt + Überlappung) und Schritt, in Samples
             self._stride = tempo.get_property("stride") * RATE / 1000.0
@@ -451,7 +452,14 @@ class Channel:
                     rate = abs(segment.applied_rate * segment.rate) or 1.0
                     lead = int(self._preroll / rate * Gst.SECOND)
                     # vor dem neuen Ton kommt, was scaletempo noch vom alten hält (mit dem neuen Tempo)
-                    stale = int(max(0.0, self._held) / RATE / rate * Gst.SECOND)
+                    # Mehr als den vollen Vorrat hält scaletempo nie: Kam kurz vor dem Flush noch
+                    # ein Puffer hinein, hat es dafür schon einen Schritt gerechnet (und den Vorrat
+                    # verkürzt); die Ausgabe ging im Flush verloren und wurde nicht mitgezählt
+                    held = max(0.0, self._held)
+                    while held >= self._full:
+                        held -= self._stride * self._held_rate
+                    self._held = held
+                    stale = int(held / RATE / rate * Gst.SECOND)
                     first = max(target, earliest)        # ab hier zu hören
                     start = target - lead - stale        # hier käme das erste Sample nach dem Sprung
                     self._skip = (first - start) * RATE // Gst.SECOND     # alter Ton und Vorlauf
