@@ -33,6 +33,7 @@ from models import normalize_genres, parse_genres, split_comment_tags
 
 DURATION_TOLERANCE = 2.0          # Sekunden Abweichung, die als "gleiche Dauer" gilt
 PURCHASE_FOLDER = "datePurchased"
+PURCHASE_FALLBACK = ("vinyl", "file")   # Kauf ohne Format, mehrere Exemplare: so gesucht
 
 
 @dataclass
@@ -666,16 +667,32 @@ def _append_copy(track, copy):
     return run
 
 
-def file_copy(track):
-    """Das erste Exemplar im Format File, das im Besitz ist."""
-    for copy in track.copies:
-        if copy.format == "file" and copy.status == "owned":
-            return copy
-    return None
+def purchase_copies(track, recs, format_of=None):
+    """Exemplare, zu denen der Kauf aus den datePurchased-Playlists gehört: je Format aus
+    Composer/Sort Composer das erste im Besitz (File + Vinyl: beide). Nennt iTunes kein Format,
+    das einzige Exemplar im Besitz, bei mehreren das Vinyl (die meisten Käufe sind Platten), sonst
+    das File-Exemplar, sonst keins."""
+    owned = [c for c in track.copies if c.status == "owned"]
+    formats = itunes_formats(recs, format_of) if format_of else []
+    if formats:
+        targets = []
+        for fmt in formats:
+            copy = next((c for c in owned if c.format == fmt), None)
+            if copy is not None:
+                targets.append(copy)
+        return targets
+    if len(owned) == 1:
+        return owned
+    for fmt in PURCHASE_FALLBACK:
+        copy = next((c for c in owned if c.format == fmt), None)
+        if copy is not None:
+            return [copy]
+    return []
 
 
 # (Feld, Beschriftung, Ziel): "track" = Track, "owned" = alle Exemplare im Besitz,
-# "file" = das File-Exemplar (Kaufdatum und Händler stammen aus den datePurchased-Playlists)
+# "purchase" = die Exemplare, die der Kauf betrifft (siehe purchase_copies; Kaufdatum und Händler
+# stammen aus den datePurchased-Playlists)
 TAG_FIELDS = (
     ("title", "Titel", "track"),
     ("artist", "Artist", "track"),
@@ -692,8 +709,8 @@ TAG_FIELDS = (
     ("tags", "Tags", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
-    ("date_purchased", "Kaufdatum", "file"),
-    ("merchant", "Händler", "file"),
+    ("date_purchased", "Kaufdatum", "purchase"),
+    ("merchant", "Händler", "purchase"),
     ("copies", "Exemplare (Composer, Sort Composer)", "special"),
 )
 # Felder des Rekordbox-Abgleichs (wie TAG_FIELDS; BPM, Tonart, Raster und Cues haben eigene Schalter)
@@ -788,32 +805,38 @@ def plan_itunes(records, result, modes=None, *, added=True, format_of=None, new_
     Format aus Composer/Sort Composer, wird es angelegt ("fill" und "replace"). Exemplare, die iTunes
     nicht mehr nennt, werden nie gelöscht, sondern nur in Hinweise["extras"] aufgeführt.
 
+    Kaufdatum und Händler (das früheste aus den datePurchased-Playlists) gehen an die Exemplare aus
+    purchase_copies (je Format aus Composer/Sort Composer); neu angelegte bekommen sie gleich mit.
+
     Gibt (Änderungen, Hinweise) zurück; Hinweise["diffs"] zählt je Feld alle Abweichungen,
     auch bei "off"."""
     modes = {**DEFAULT_MODES, **(modes or {})}
     changes = []
-    notes = {"no_purchase": 0, "no_file_copy": 0, "extras": [],
+    notes = {"no_purchase": 0, "no_copy": 0, "extras": [],
              "diffs": {name: 0 for name, _l, _t in TAG_FIELDS}}
     for track, hits in by_track(records, result).values():
         recs = [h[0] for h in sorted(hits, key=lambda h: h[0].rid)]
         if recs[0].ext_id and track.itunes_id != recs[0].ext_id:
             changes.append(Change("id", track, _setter(track, "itunes_id", recs[0].ext_id)))
 
-        fcopy = file_copy(track)
-        if not itunes_value(recs, "date_purchased"):
-            notes["no_purchase"] += 1
-        elif fcopy is None:
-            notes["no_file_copy"] += 1
+        purchase = [itunes_value(recs, n) for n in ("date_purchased", "merchant")]
+        before = len(changes)
         if format_of and new_copy:
-            _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, "iTunes")
-        _plan_fields(track, recs, TAG_FIELDS, modes, changes, notes)
+            _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, "iTunes", purchase)
+        targets = purchase_copies(track, recs, format_of)
+        if not purchase[0]:
+            notes["no_purchase"] += 1
+        elif not targets and not any(c.kind == "copies" for c in changes[before:]):
+            notes["no_copy"] += 1
+        _plan_fields(track, recs, TAG_FIELDS, modes, changes, notes, targets)
         if added:
             _plan_added(track, recs, changes)
     return changes, notes
 
 
-def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source):
-    """Fehlende Exemplare zu den Formaten aus Composer/Sort Composer anlegen (nie löschen)."""
+def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source, purchase=None):
+    """Fehlende Exemplare zu den Formaten aus Composer/Sort Composer anlegen (nie löschen).
+    purchase: (Kaufdatum, Händler) für die neuen Exemplare (iTunes), je nach Modus der Felder."""
     owned = [c for c in track.copies if c.status == "owned"]
     wanted = itunes_formats(recs, format_of)
     have = [c.format for c in track.copies]
@@ -825,6 +848,9 @@ def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source
             continue
         values = [itunes_value(recs, n) for n in ("label", "catalog_number")]
         copy = new_copy(fmt, *values)
+        for name, value in zip(("date_purchased", "merchant"), purchase or ()):
+            if value and modes.get(name, "fill") != "off":
+                setattr(copy, name, value)
         changes.append(Change("copies", track, _append_copy(track, copy), ", ".join(have), fmt))
     extra = [c.format for c in owned if wanted and c.format not in wanted]
     if extra:
@@ -832,15 +858,15 @@ def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source
                                f"({source}: {', '.join(wanted)})")
 
 
-def _plan_fields(track, recs, fields, modes, changes, notes):
-    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach den Modi in `modes`."""
+def _plan_fields(track, recs, fields, modes, changes, notes, purchase_targets=()):
+    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach den Modi in `modes`;
+    purchase_targets: die Exemplare für Kaufdatum und Händler (purchase_copies)."""
     owned = [c for c in track.copies if c.status == "owned"]
-    fcopy = file_copy(track)
     for name, _label, target in fields:
         if target == "special":
             continue
         new = itunes_value(recs, name)
-        targets = {"track": [track], "owned": owned, "file": [fcopy] if fcopy else []}[target]
+        targets = {"track": [track], "owned": owned, "purchase": list(purchase_targets)}[target]
         for obj in targets:
             current = getattr(obj, name)
             if not differs(name, current, new):
