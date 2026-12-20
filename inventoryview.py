@@ -29,34 +29,39 @@ def _text(unit, name):
     return "" if value is None else str(value)
 
 
-# Spalten: (Schlüssel, Titel, Text, Sortierwert, sichtbar, breit)
+# Spalten: (Schlüssel, Titel, Text, Sortierwert, anfangs sichtbar)
 COLUMNS = [
-    ("artist", "Interpret", lambda u: u.artist, lambda u: u.artist.casefold(), True, True),
-    ("album", "Album", lambda u: u.title, lambda u: u.title.casefold(), True, True),
+    ("artist", "Interpret", lambda u: u.artist, lambda u: u.artist.casefold(), True),
+    ("album", "Album", lambda u: u.title, lambda u: u.title.casefold(), True),
     ("format", "Format", lambda u: FORMAT_LABELS.get(u.format, u.format),
-     lambda u: inventory._FORMAT_ORDER.get(u.format, 99), True, False),
-    ("status", "Status", lambda u: STATUS_LABELS.get(u.status, u.status), lambda u: u.status, False, False),
-    ("label", "Label", lambda u: _text(u, "label"), lambda u: _text(u, "label").casefold(), True, False),
+     lambda u: inventory._FORMAT_ORDER.get(u.format, 99), True),
+    ("status", "Status", lambda u: STATUS_LABELS.get(u.status, u.status), lambda u: u.status, False),
+    ("label", "Label", lambda u: _text(u, "label"), lambda u: _text(u, "label").casefold(), True),
     ("catalog_number", "Kat.-Nr.", lambda u: _text(u, "catalog_number"),
-     lambda u: _text(u, "catalog_number").casefold(), True, False),
+     lambda u: _text(u, "catalog_number").casefold(), True),
     ("date_released", "Erschienen", lambda u: _text(u, "date_released"),
-     lambda u: _text(u, "date_released"), False, False),
-    ("tracks", "Tracks", lambda u: str(len(u.tracks)), lambda u: len(u.tracks), True, False),
+     lambda u: _text(u, "date_released"), False),
+    ("tracks", "Tracks", lambda u: str(len(u.tracks)), lambda u: len(u.tracks), True),
     ("date_purchased", "Kaufdatum", lambda u: _text(u, "date_purchased"),
-     lambda u: _text(u, "date_purchased"), True, False),
-    ("merchant", "Händler", lambda u: _text(u, "merchant"), lambda u: _text(u, "merchant").casefold(), True, False),
-    ("price", "Preis", lambda u: _money(u.value("price")), lambda u: u.value("price") or 0, True, False),
+     lambda u: _text(u, "date_purchased"), True),
+    ("merchant", "Händler", lambda u: _text(u, "merchant"), lambda u: _text(u, "merchant").casefold(), True),
+    ("price", "Preis", lambda u: _money(u.value("price")), lambda u: u.value("price") or 0, True),
     ("media_condition", "Medium", lambda u: _text(u, "media_condition"),
-     lambda u: _text(u, "media_condition"), False, False),
+     lambda u: _text(u, "media_condition"), False),
     ("sleeve_condition", "Hülle", lambda u: _text(u, "sleeve_condition"),
-     lambda u: _text(u, "sleeve_condition"), False, False),
-    ("location", "Standort", lambda u: _text(u, "location"), lambda u: _text(u, "location").casefold(), True, False),
+     lambda u: _text(u, "sleeve_condition"), False),
+    ("location", "Standort", lambda u: _text(u, "location"), lambda u: _text(u, "location").casefold(), True),
     ("sale_value", "Verkaufswert", lambda u: _money(u.value("sale_value")),
-     lambda u: u.value("sale_value") or 0, False, False),
-    ("date_gone", "Abgang", lambda u: _text(u, "date_gone"), lambda u: _text(u, "date_gone"), False, False),
-    ("note", "Notiz", lambda u: _text(u, "note"), lambda u: _text(u, "note").casefold(), False, True),
+     lambda u: u.value("sale_value") or 0, False),
+    ("date_gone", "Abgang", lambda u: _text(u, "date_gone"), lambda u: _text(u, "date_gone"), False),
+    ("note", "Notiz", lambda u: _text(u, "note"), lambda u: _text(u, "note").casefold(), False),
 ]
 RIGHT_ALIGNED = {"tracks", "price", "sale_value"}
+# Anfangsbreiten in Pixeln (wie in der Track-Tabelle feste Breiten; nur „Album“ füllt den Rest)
+WIDTHS = {"artist": 180, "album": None, "format": 70, "status": 90, "label": 120,
+          "catalog_number": 100, "date_released": 90, "tracks": 60, "date_purchased": 95,
+          "merchant": 110, "price": 70, "media_condition": 70, "sleeve_condition": 70,
+          "location": 130, "sale_value": 95, "date_gone": 95, "note": 160}
 # Felder, deren Einträge an den Tracks auseinanderlaufen können (dann „*“ in der Zelle)
 MIXED_FIELDS = {"label", "catalog_number", "date_released", "date_purchased", "merchant", "price",
                 "media_condition", "sleeve_condition", "location", "sale_value", "date_gone", "note"}
@@ -90,7 +95,7 @@ class InventoryView(Gtk.Box):
         self._fmt = state.get("format") if state.get("format") in dict(inventory.FORMAT_FILTERS) else "physical"
         self._status = state.get("status") if state.get("status") in dict(inventory.STATUS_FILTERS) else "owned"
         shown = state.get("columns")
-        self._shown = set(shown) if isinstance(shown, list) else {k for k, *_r, vis, _w in COLUMNS if vis}
+        self._shown = set(shown) if isinstance(shown, list) else {k for k, *_r, vis in COLUMNS if vis}
         self._shown.update(("artist", "album"))
 
         # ---- Leiste: Filter, Suche, Spalten ----
@@ -124,16 +129,33 @@ class InventoryView(Gtk.Box):
         self.selection = Gtk.MultiSelection(model=self._sorted)
         self.view.set_model(self.selection)
         self._columns = {}
-        for key, title, text, sort_key, _vis, wide in COLUMNS:
+        widths = state.get("widths") if isinstance(state.get("widths"), dict) else {}
+        for key, title, text, sort_key, _vis in COLUMNS:
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._setup_cell, key)
             factory.connect("bind", self._bind_cell, key, text)
-            column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True, expand=wide,
+            column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True,
                                           visible=key in self._shown)
+            width = widths.get(key)
+            width = width if isinstance(width, int) and width > 20 else WIDTHS.get(key)
+            if width:
+                column.set_fixed_width(width)
+            else:
+                column.set_expand(True)
             column.set_sorter(Gtk.CustomSorter.new(
                 lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
             self._columns[key] = column
             self.view.append_column(column)
+        order = state.get("order")
+        if isinstance(order, list):          # gespeicherte Reihenfolge, neue Spalten hinten
+            wanted = [k for k in order if k in self._columns]
+            wanted += [k for k in self._columns if k not in wanted]
+            for index, key in enumerate(wanted):
+                self.view.remove_column(self._columns[key])
+                self.view.insert_column(index, self._columns[key])
+        for column in self._columns.values():
+            column.connect("notify::fixed-width", lambda *_a: self._save_state())
+        self.view.get_columns().connect("items-changed", lambda *_a: self._save_state())
         self.view.connect("activate", lambda *_a: self._act(self._on_edit))
         self.selection.connect("selection-changed", lambda *_a: self._update_footer())
         self._sorted.connect("items-changed", lambda *_a: self._update_footer())
@@ -304,13 +326,19 @@ class InventoryView(Gtk.Box):
         column = sorter.get_primary_sort_column()
         key = next((k for k, c in self._columns.items() if c is column), None)
         sort = [key, sorter.get_primary_sort_order() == Gtk.SortType.DESCENDING] if key else None
+        keys = {c: k for k, c in self._columns.items()}
+        columns = self.view.get_columns()
+        order = [keys[columns.get_item(i)] for i in range(columns.get_n_items())
+                 if columns.get_item(i) in keys]
+        widths = {k: c.get_fixed_width() for k, c in self._columns.items() if c.get_fixed_width() > 0}
         self._settings[SETTING] = {"format": self._fmt, "status": self._status,
-                                   "columns": sorted(self._shown), "sort": sort}
+                                   "columns": sorted(self._shown), "sort": sort,
+                                   "order": order, "widths": widths}
         self._on_settings()
 
     # ---------- Zellen ----------
     def _setup_cell(self, _factory, list_item, key):
-        label = Gtk.Label(xalign=1 if key in RIGHT_ALIGNED else 0, ellipsize=3)
+        label = Gtk.Label(xalign=1 if key in RIGHT_ALIGNED else 0, ellipsize=3, hexpand=True)
         label._inv_list_item = list_item
         list_item.set_child(label)
         drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
