@@ -1,16 +1,21 @@
-"""Ansicht des Inventars (statt der Trackliste, wenn die Source „Inventar“ gewählt ist).
+"""Ansicht des Inventars (statt der Trackliste, wenn „Inventar“ oder ein Standort darunter
+gewählt ist).
 
-Eine Zeile je Album-Exemplar (siehe inventory.py), filterbar nach Format, Status und Suchtext,
-sortierbar nach jeder Spalte, Mehrfachauswahl. Aktionen (Knöpfe, Rechtsklick, Doppelklick =
-Bearbeiten) gehen an main: Bearbeiten, Abgeben, Exemplar hinzufügen, Auf den Stapel, Tracks zeigen.
+Eine Zeile je Album-Exemplar (siehe inventory.py), filterbar nach Standort, Format, Status und
+Suchtext, sortierbar nach jeder Spalte, Mehrfachauswahl. Zeilen lassen sich auf einen Standort in
+der Seitenleiste ziehen. Aktionen (Knöpfe, Rechtsklick, Doppelklick = Bearbeiten) gehen an main:
+Bearbeiten, Abgeben, Standort, Exemplar hinzufügen, Tracks zeigen.
 """
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 import inventory
-from dnd import make_popover, popup_at
+from dnd import make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
+from sourcelist import INVENTORY_DND_PREFIX
+
+NEW_LOCATION = "\x01neu"               # Ziel von „Standort ▸ Neuer Standort …“
 
 SETTING = "inventory_view"             # Einstellung: {"format", "status", "columns", "sort"}
 
@@ -45,7 +50,7 @@ COLUMNS = [
      lambda u: _text(u, "media_condition"), False, False),
     ("sleeve_condition", "Hülle", lambda u: _text(u, "sleeve_condition"),
      lambda u: _text(u, "sleeve_condition"), False, False),
-    ("location", "Standort", lambda u: _text(u, "location"), lambda u: _text(u, "location").casefold(), False, False),
+    ("location", "Standort", lambda u: _text(u, "location"), lambda u: _text(u, "location").casefold(), True, False),
     ("sale_value", "Verkaufswert", lambda u: _money(u.value("sale_value")),
      lambda u: u.value("sale_value") or 0, False, False),
     ("date_gone", "Abgang", lambda u: _text(u, "date_gone"), lambda u: _text(u, "date_gone"), False, False),
@@ -70,13 +75,17 @@ def _compare(a, b):
 class InventoryView(Gtk.Box):
     """settings: dict der Einstellungen (SETTING wird gelesen und geschrieben); on_settings():
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
-    on_edit(units), on_dispose(units), on_collect(units), on_show(units), on_add(units, Format)."""
+    on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
+    on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen)."""
 
-    def __init__(self, settings, on_settings, on_edit, on_dispose, on_collect, on_show, on_add):
+    def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
-        self._on_edit, self._on_dispose, self._on_collect = on_edit, on_dispose, on_collect
-        self._on_show, self._on_add = on_show, on_add
+        self._on_edit, self._on_dispose = on_edit, on_dispose
+        self._on_show, self._on_add, self._on_locate = on_show, on_add, on_locate
+        self._location = None                # None = alle, "" = ohne Standort, sonst Name
+        self.drag_units = []                 # die gerade gezogenen Zeilen (für main)
+        self._drag_text = ""
         state = settings.get(SETTING) if isinstance(settings.get(SETTING), dict) else {}
         self._fmt = state.get("format") if state.get("format") in dict(inventory.FORMAT_FILTERS) else "physical"
         self._status = state.get("status") if state.get("status") in dict(inventory.STATUS_FILTERS) else "owned"
@@ -86,6 +95,9 @@ class InventoryView(Gtk.Box):
 
         # ---- Leiste: Filter, Suche, Spalten ----
         bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        self._heading = Gtk.Label(visible=False, margin_start=4, margin_end=6)
+        self._heading.add_css_class("heading")
+        bar.append(self._heading)
         self._fmt_drop = Gtk.DropDown.new_from_strings([t for _k, t in inventory.FORMAT_FILTERS])
         self._fmt_drop.set_selected([k for k, _t in inventory.FORMAT_FILTERS].index(self._fmt))
         self._fmt_drop.set_tooltip_text("Format")
@@ -144,11 +156,16 @@ class InventoryView(Gtk.Box):
             add_menu.append(label, f"inv.add::{fmt}")
         self._add_button = Gtk.MenuButton(label="Exemplar hinzufügen", menu_model=add_menu,
                                           tooltip_text="Den Tracks der markierten Zeilen je ein neues Exemplar geben")
+        self._location_menus = [Gio.Menu(), Gio.Menu()]      # Knopf und Kontextmenü (set_locations)
+        self._location_button = Gtk.MenuButton(
+            label="Standort", menu_model=self._location_menus[0],
+            tooltip_text="Markierte Exemplare an einen Standort legen (Stapel, Kiste, Regal …); "
+                         "oder Zeilen auf einen Standort in der Seitenleiste ziehen")
         buttons = [("Tracks zeigen", "inv.show", "Die Tracks der markierten Zeilen in der Mediathek zeigen"),
-                   ("Auf den Stapel", "inv.collect", "Markierte Exemplare im Besitz auf den Stapel legen"),
                    ("Bearbeiten …", "inv.edit", "Felder der markierten Exemplare an allen ihren Tracks ändern"),
                    ("Abgeben …", "inv.dispose", "Als verkauft, verschenkt, verloren … markieren")]
         footer.append(self._add_button)
+        footer.append(self._location_button)
         for label, action, tip in buttons:
             button = Gtk.Button(label=label, action_name=action, tooltip_text=tip)
             if action == "inv.dispose":
@@ -170,7 +187,7 @@ class InventoryView(Gtk.Box):
         group = Gio.SimpleActionGroup()
         self._actions = {}
         for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
-                               ("collect", self._on_collect), ("show", self._on_show)):
+                               ("show", self._on_show)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
             group.add_action(action)
@@ -179,6 +196,10 @@ class InventoryView(Gtk.Box):
         add.connect("activate", lambda _a, p: self._act(lambda units: self._on_add(units, p.get_string())))
         group.add_action(add)
         self._actions["add"] = add
+        locate = Gio.SimpleAction.new("locate", GLib.VariantType.new("s"))
+        locate.connect("activate", lambda _a, p: self._act(lambda units: self._on_locate(units, p.get_string())))
+        group.add_action(locate)
+        self._actions["locate"] = locate
         for key, title, *_rest in COLUMNS:
             if key in ("artist", "album"):
                 continue
@@ -202,14 +223,43 @@ class InventoryView(Gtk.Box):
         add_menu = Gio.Menu()
         for fmt, label in FORMATS:
             add_menu.append(label, f"inv.add::{fmt}")
+        second.append_submenu("Standort", self._location_menus[1])
         second.append_submenu("Exemplar hinzufügen", add_menu)
-        second.append("Auf den Stapel", "inv.collect")
         second.append("Tracks zeigen", "inv.show")
         menu.append_section(None, second)
         self._popover = make_popover(self.view, menu)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click)
         self.view.add_controller(click)
+
+    def set_locations(self, names):
+        """Die Standorte für die Menüs „Standort ▸“."""
+        for menu in self._location_menus:
+            menu.remove_all()
+            places = Gio.Menu()
+            for name in names:
+                item = Gio.MenuItem.new(name, None)
+                item.set_action_and_target_value("inv.locate", GLib.Variant.new_string(name))
+                places.append_item(item)
+            menu.append_section(None, places)
+            other = Gio.Menu()
+            item = Gio.MenuItem.new("Neuer Standort …", None)
+            item.set_action_and_target_value("inv.locate", GLib.Variant.new_string(NEW_LOCATION))
+            other.append_item(item)
+            item = Gio.MenuItem.new("Ohne Standort", None)
+            item.set_action_and_target_value("inv.locate", GLib.Variant.new_string(""))
+            other.append_item(item)
+            menu.append_section(None, other)
+
+    def set_location(self, location):
+        """Nur Exemplare an diesem Standort zeigen (None = alle, "" = ohne Standort)."""
+        if location == self._location:
+            return
+        self._location = location
+        self._heading.set_label(location or "Ohne Standort")
+        self._heading.set_visible(location is not None)
+        self.selection.unselect_all()
+        self._filter.changed(Gtk.FilterChange.DIFFERENT)
 
     def shutdown(self):
         self._popover.popdown()
@@ -263,6 +313,47 @@ class InventoryView(Gtk.Box):
         label = Gtk.Label(xalign=1 if key in RIGHT_ALIGNED else 0, ellipsize=3)
         label._inv_list_item = list_item
         list_item.set_child(label)
+        drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
+        drag.set_button(Gdk.BUTTON_PRIMARY)
+        drag.connect("prepare", self._on_drag_prepare, list_item)
+        drag.connect("drag-begin", lambda _s, d: set_drag_card(d, self._drag_text, "media-optical-symbolic"))
+        label.add_controller(drag)
+
+    def _on_drag_prepare(self, _source, _x, _y, list_item):
+        item = list_item.get_item()
+        if item is None:
+            return None
+        if self.selection.is_selected(list_item.get_position()):
+            self.drag_units = self.selected_units()
+        else:
+            self.drag_units = [item.unit]
+        n = len(self.drag_units)
+        self._drag_text = (f"{item.unit.artist} – {item.unit.title}" if n == 1
+                           else f"{n} Album-Exemplare")
+        return Gdk.ContentProvider.new_for_value(
+            GObject.Value(GObject.TYPE_STRING, f"{INVENTORY_DND_PREFIX}{n}"))
+
+    def reveal_tracks(self, tracks):
+        """Die Album-Exemplare der Tracks markieren (alle, die zu den Filtern passen; passt
+        keins, werden Format und Status auf „Alle“ gestellt) und zum ersten scrollen."""
+        ids = {id(t) for t in tracks}
+
+        def select():
+            found = [pos for pos in range(self._sorted.get_n_items())
+                     if any(id(t) in ids for t in self._sorted.get_item(pos).unit.tracks)]
+            self.selection.unselect_all()
+            for pos in found:
+                self.selection.select_item(pos, False)
+            if found:
+                self.view.scroll_to(found[0], None, Gtk.ListScrollFlags.FOCUS, None)
+            return found
+
+        self.search.set_text("")
+        self._filter.changed(Gtk.FilterChange.DIFFERENT)
+        if not select():
+            self._fmt_drop.set_selected(len(inventory.FORMAT_FILTERS) - 1)
+            self._status_drop.set_selected(len(inventory.STATUS_FILTERS) - 1)
+            select()
 
     def _bind_cell(self, _factory, list_item, key, text):
         unit = list_item.get_item().unit
@@ -279,6 +370,8 @@ class InventoryView(Gtk.Box):
 
     # ---------- Inhalt ----------
     def _match(self, item):
+        if self._location is not None and not inventory.at_location(item.unit, self._location):
+            return False
         return inventory.matches(item.unit, self._fmt, self._status, self.search.get_text())
 
     def show_tracks(self, tracks):
@@ -316,10 +409,9 @@ class InventoryView(Gtk.Box):
         self._scroller.set_visible(bool(units))
         if not hasattr(self, "_actions"):
             return
-        for name in ("edit", "show", "add"):
+        for name in ("edit", "show", "add", "locate"):
             self._actions[name].set_enabled(bool(selected))
         self._add_button.set_sensitive(bool(selected))
+        self._location_button.set_sensitive(bool(selected))
         owned = [u for u in selected if u.status == "owned"]
         self._actions["dispose"].set_enabled(bool(owned) and len(owned) == len(selected))
-        physical = [u for u in selected if u.status == "owned" and u.format != "file"]
-        self._actions["collect"].set_enabled(bool(physical))

@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 
 import merge3
 from merge3 import MISSING, PULL, PUSH
-from collection import SETTING as COLLECTION_SETTING, SHARED_SETTING as COLLECTION_SHARED
 
 STATE_FILE = "back2back-netz.json"
 LOCK_FILE = "sperre.json"
@@ -42,7 +41,8 @@ FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "
 # Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
 SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
                    "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",
-                   "delete_files", "expert_mode", "export_copy", "export_sync", "hidden_sources", "key_format",
+                   "delete_files", "expert_mode", "export_copy", "export_sync", "hidden_sources",
+                   "inventory_locations", "key_format",
                    "mp3_offset_ms", "reorganize", "save_covers", "shortcuts",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
                    "sync_rekordbox", "sync_rekordbox_modes")
@@ -129,8 +129,6 @@ def local_state(library, playlist_nodes, settings, base, net_audio=""):
     """Der Stand dieses Geräts im Format des Austauschordners."""
     uid_of = {t.id: t.uid for t in library.values()}
     shared = {k: settings[k] for k in SHARED_SETTINGS if k in settings}
-    if settings.get(COLLECTION_SHARED):                 # Stapel nur, wenn eingeschaltet
-        shared[COLLECTION_SETTING] = settings.get(COLLECTION_SETTING) or []
     return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
             "settings": shared}
@@ -309,7 +307,7 @@ def plan(local, remote, base, prefer="ours"):
             continue
         if a is MISSING:
             merged["settings"][key] = b
-            if key in SHARED_SETTINGS:      # sonst (Stapel hier nicht geteilt): nur durchreichen
+            if key in SHARED_SETTINGS:      # sonst (hier nicht geteilt): nur durchreichen
                 result.settings_pull[key] = b
             continue
         action, _c = merge3.decide(base.get("settings", {}).get(key, MISSING), a, b, None, prefer)

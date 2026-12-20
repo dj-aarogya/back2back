@@ -13,9 +13,10 @@ GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exempl
 SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordbox, iTunes, Mixxx
 FAVORITES = "favorites"  # Source „Favoriten“: automatisch nach Datum und Genre
 TAGS = "tags"            # Source „Tags“: je Tag eine Liste
-COLLECTION = "collection"  # Source „Stapel“: Exemplare zum Abgeben/Bearbeiten (collection.py)
-INVENTORY = "inventory"    # Source „Inventar“: alle Album-Exemplare als Liste (inventory.py)
+INVENTORY = "inventory"    # Source „Inventar“: alle Album-Exemplare, darunter die Standorte
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
+INVENTORY_DND_PREFIX = "inventar-exemplare:"   # Präfix für Drags aus dem Inventar (Zeilen)
+NO_LOCATION = "Ohne Standort"            # letzte Liste unter „Inventar“
 
 # Feste Sources: (key, Titel, Icon-Name)
 SOURCES = [
@@ -28,7 +29,6 @@ SOURCES = [
     ("cassette",  "Tape",  "media-tape-symbolic"),
     (INVENTORY,   "Inventar",  "view-grid-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
-    (COLLECTION,  "Stapel",      "view-list-bullet-symbolic"),   # nur sichtbar, wenn nicht leer
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
     (SYNC,        "Abgleich",  "emblem-synchronizing-symbolic"),   # nur sichtbar, wenn nicht leer
 ]
@@ -41,10 +41,10 @@ SYNC_FOLDERS = {"files": "Dateien", **IMPORT_FOLDERS}
 
 SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
 # Sources, die nur erscheinen, wenn sie etwas enthalten; die Mediathek lässt sich nicht ausblenden
-AUTO_SOURCES = (FAVORITES, TAGS, COLLECTION, SYNC)
+AUTO_SOURCES = (FAVORITES, TAGS, SYNC)
 ALWAYS_SHOWN = (LIBRARY,)
 # Sources mit eigener Ansicht statt Trackliste (fehlen in Exporten und Abgleich-Auswahlen)
-VIEW_SOURCES = (COLLECTION, INVENTORY)
+VIEW_SOURCES = (INVENTORY,)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 
 # Gruppen unter "Abgegeben": (Status des Exemplars, Titel)
@@ -135,6 +135,10 @@ class SourceList(Gtk.ListView):
         "hidden-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),   # Source ausgeblendet
         # Rechtsklick auf eine Liste unter „Tags“: ("rename" oder "remove", Tag)
         "tag-requested":     (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
+        # Standort unter „Inventar“: (Aktion new/rename/remove, Name; bei new leer)
+        "location-requested": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
+        # Zeilen aus dem Inventar auf einen Standort gezogen (Name; "" = Ohne Standort)
+        "location-dropped":  (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
     def __init__(self, sources=SOURCES):
@@ -151,7 +155,6 @@ class SourceList(Gtk.ListView):
         self._order = [key for key, _t, _i in sources]
         self._hidden = set()                 # von Hand ausgeblendet (set_hidden_sources)
         self._batch = False                  # während rebuild_groups: Sichtbarkeit erst am Ende
-        self._collection_count = 0
         for key, title, icon in sources:
             src = Item(title, icon, key=key, kind="source")
             if key not in AUTO_SOURCES:      # erscheinen erst, wenn sie etwas enthalten
@@ -285,6 +288,7 @@ class SourceList(Gtk.ListView):
 
         # Drop 2: Tracks aus der Track-Tabelle (Text mit Präfix)
         drop_tracks = text_drop_target(Gdk.DragAction.COPY)
+        drop_tracks.set_preload(True)        # Wert schon beim Überfahren lesen (Tracks/Inventar)
         drop_tracks.connect("motion", self._on_motion_tracks, list_item)
         drop_tracks.connect("leave", self._on_drop_leave, list_item)
         drop_tracks.connect("drop", self._on_drop_tracks, list_item)
@@ -407,17 +411,7 @@ class SourceList(Gtk.ListView):
         return [self.sources[k] for k in self._order if self._has_content(k) and k not in VIEW_SOURCES]
 
     def _has_content(self, key):
-        if key == COLLECTION:
-            return self._collection_count > 0
         return key not in AUTO_SOURCES or bool(self.sources[key].children.get_n_items())
-
-    def set_collection_count(self, count):
-        """Anzahl der Exemplare auf dem Stapel: Titel „Stapel (n)“, leer = unsichtbar."""
-        self._collection_count = count
-        item = self.sources.get(COLLECTION)
-        if item is not None:
-            item.title = f"{SOURCE_LABELS[COLLECTION]} ({count})" if count else SOURCE_LABELS[COLLECTION]
-        self._update_visible()
 
     def hideable_sources(self):
         """[(Schlüssel, Titel)] aller Sources, die man ausblenden kann (für die Einstellungen)."""
@@ -467,6 +461,21 @@ class SourceList(Gtk.ListView):
             return False
         self.selection.set_selected(pos)
         return True
+
+    def select_location(self, name):
+        """Markiert den Standort name unter „Inventar“ (löst item-selected aus)."""
+        source = self.sources.get(INVENTORY)
+        if source is None:
+            return False
+        pos, row = self._find_row(source)
+        if row is not None:
+            row.set_expanded(True)
+        for pos in range(self.tree.get_n_items()):
+            item = self.tree.get_row(pos).get_item()
+            if self.location_of(item) is not None and item.location.casefold() == name.casefold():
+                self.selection.set_selected(pos)
+                return True
+        return False
 
     def _select_library(self):
         pos, _ = self._find_row(self.sources[LIBRARY])
@@ -528,6 +537,9 @@ class SourceList(Gtk.ListView):
             ("hide", lambda a, p: self._on_hide()),
             ("tag-rename", lambda a, p: self._on_tag("rename")),
             ("tag-remove", lambda a, p: self._on_tag("remove")),
+            ("loc-new", lambda a, p: self.emit("location-requested", "new", "")),
+            ("loc-rename", lambda a, p: self._on_location("rename")),
+            ("loc-remove", lambda a, p: self._on_location("remove")),
         )
         for name, cb in actions:
             action = Gio.SimpleAction.new(name, None)
@@ -557,11 +569,17 @@ class SourceList(Gtk.ListView):
         playlists = Gio.Menu()
         playlists.append_section(None, new)
         playlists.append_section(None, hide)
+        inventory = Gio.Menu()
+        inventory.append_section(None, section(("Neuer Standort …", "src.loc-new")))
+        inventory.append_section(None, hide)
+        location = section(("Neuer Standort …", "src.loc-new"), ("Umbenennen …", "src.loc-rename"),
+                           ("Entfernen …", "src.loc-remove"))
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover)
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", playlists), ("edit", edit), ("folder", folder),
                                             ("derived", derived), ("import", import_root),
-                                            ("source", hide), ("tag", tag))}
+                                            ("source", hide), ("tag", tag),
+                                            ("inventory", inventory), ("location", location))}
 
 
     def _menu_for(self, item):
@@ -569,6 +587,8 @@ class SourceList(Gtk.ListView):
         if item.kind == "source":
             if item.key == PLAYLISTS:
                 return "new"
+            if item.key == INVENTORY:
+                return "inventory"
             return None if item.key in ALWAYS_SHOWN else "source"
         if is_import_item(item):         # Abgleich-Playlists: nur sichern (den Ordner auch löschen)
             return "import" if is_import_root(item) else "derived"
@@ -578,6 +598,8 @@ class SourceList(Gtk.ListView):
             return "edit"
         if self.is_tag_item(item):
             return "tag"
+        if self.location_of(item) is not None:
+            return "location" if item.location else "inventory"
         return "derived"                 # automatisch verwaltete Gruppen und Listen
 
     def _on_list_right_click(self, gesture, n_press, x, y):
@@ -616,6 +638,17 @@ class SourceList(Gtk.ListView):
     def is_tag_item(self, item):
         """True für die Liste eines Tags (direkt unter der Source „Tags“)."""
         return item.parent_item is not None and item.parent_item is self.sources.get(TAGS)
+
+    def location_of(self, item):
+        """Name des Standorts einer Liste unter „Inventar“ ("" = Ohne Standort), sonst None."""
+        if item is None or item.parent_item is None or item.parent_item is not self.sources.get(INVENTORY):
+            return None
+        return getattr(item, "location", None)
+
+    def _on_location(self, action):
+        location = self.location_of(self._ctx_item)
+        if location:
+            self.emit("location-requested", action, location)
 
     def _on_tag(self, action):
         item = self._ctx_item
@@ -780,9 +813,16 @@ class SourceList(Gtk.ListView):
         return Gdk.DragAction.MOVE
 
     def _on_motion_tracks(self, target, x, y, list_item):
-        """Tracks lassen sich nur auf Playlists ablegen (nicht auf die aus einem Abgleich)."""
+        """Tracks lassen sich nur auf Playlists ablegen (nicht auf die aus einem Abgleich),
+        Zeilen aus dem Inventar nur auf Standorte."""
         row = list_item.get_item()
-        if row is None or row.get_item().kind != "playlist" or is_import_item(row.get_item()):
+        value = target.get_value()
+        item = row.get_item() if row is not None else None
+        if isinstance(value, str) and value.startswith(INVENTORY_DND_PREFIX):
+            ok = item is not None and self.location_of(item) is not None
+        else:
+            ok = item is not None and item.kind == "playlist" and not is_import_item(item)
+        if not ok:
             self._indicator.clear()
             return 0
         self._indicator.show(row_of(target.get_widget()), "drop-into")
@@ -834,6 +874,12 @@ class SourceList(Gtk.ListView):
         """Tracks aus der Tabelle auf eine Playlist ziehen."""
         self._indicator.clear()
         row = list_item.get_item()
+        if row is not None and isinstance(value, str) and value.startswith(INVENTORY_DND_PREFIX):
+            location = self.location_of(row.get_item())
+            if location is None:
+                return False
+            GLib.idle_add(lambda: self.emit("location-dropped", location) and False)
+            return True
         if row is None or not isinstance(value, str) or not value.startswith(TRACK_DND_PREFIX):
             return False
         tgt = row.get_item()
@@ -988,7 +1034,7 @@ class SourceList(Gtk.ListView):
                 self._add_specs(node, spec.children, leaf_icon)
 
     def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=(),
-                       undigitized=None, wanted=None, tag_specs=()):
+                       undigitized=None, wanted=None, tag_specs=(), locations=None):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
         owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
@@ -1001,6 +1047,7 @@ class SourceList(Gtk.ListView):
                       ganz oben in der Source
         wanted:       Track-ids mit gesuchtem Exemplar: Liste „Wunschliste“ ganz oben in der Mediathek
         tag_specs:    Inhalt der Source „Tags“: Listen je Tag (autolists.tag_nodes)
+        locations:    Standorte unter „Inventar“ (Namen); danach immer „Ohne Standort“
         Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum". Die Auswahl in der
         Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
@@ -1066,6 +1113,16 @@ class SourceList(Gtk.ListView):
                     self._add_node(library_src, "Wunschliste", "entry", "bookmark-new-symbolic",
                                    track_ids=list(wanted))
                 self._add_specs(library_src, library_specs)
+
+            inventory_src = self.sources.get(INVENTORY)
+            if inventory_src is not None and locations is not None:
+                inventory_src.children.remove_all()
+                for name in list(locations) + [""]:
+                    node = Item(name or NO_LOCATION, "view-list-symbolic" if name else "dialog-question-symbolic",
+                                key=INVENTORY)
+                    node.location = name
+                    node.parent_item = inventory_src
+                    inventory_src.children.append(node)
 
             for key, specs in ((FAVORITES, favorite_specs), (TAGS, tag_specs)):
                 src = self.sources.get(key)

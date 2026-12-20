@@ -21,15 +21,15 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Inventar: alle Album-Exemplare als Tabelle (eine Zeile je Album und Pressung, über alle
   Tracks des Albums zusammengefasst). Filter nach Format und Status, Suche, sortierbare und
   ein-/ausblendbare Spalten mit Summen für Kaufpreise und Verkaufswerte. Markierte Zeilen
-  bearbeiten, abgeben, auf den Stapel legen, ihnen ein weiteres Exemplar geben (z. B. das
-  Vinyl zum Download) oder ihre Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt:
-  die Einträge an den Tracks unterscheiden sich.
-- Stapel (wie ein Warenkorb) für Vinyl, CD und Tape: per Rechtsklick → „Auf den Stapel“
-  kommt je Album ein vorhandenes Exemplar darauf (eine Zeile je Album und Pressung).
-  Anzahl und Verkaufswert je Zeile anpassen, dann alle zusammen bearbeiten oder abgeben
-  (verkauft, verschenkt …). Das gilt für das Exemplar an allen Tracks des Albums; ein
-  Restbetrag wird auf die Album-Exemplare ohne eigenen Wert aufgeteilt. Auf Wunsch teilt der
-  Netzwerk-Abgleich den Stapel mit anderen Geräten.
+  bearbeiten, abgeben (ein Gesamtbetrag wird auf die Exemplare ohne eigenen Verkaufswert
+  aufgeteilt), ihnen ein weiteres Exemplar geben (z. B. das Vinyl zum Download) oder ihre
+  Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt: die Einträge an den Tracks
+  unterscheiden sich. Rechtsklick auf Tracks → „Im Inventar zeigen“ markiert ihre Exemplare.
+- Standorte: unter „Inventar“ steht je Standort eine Liste – Stapel, Kisten, Regale, Koffer,
+  Taschen … – plus „Ohne Standort“. Rechtsklick → „Neuer Standort …“, Umbenennen, Entfernen.
+  Zeilen aus dem Inventar auf einen Standort ziehen oder über „Standort ▸“ zuordnen. Wer
+  Exemplare abgibt, leert ihren Standort; ein Stapel zum Verkaufen ist danach leer. Die Liste
+  der Standorte teilt der Netzwerk-Abgleich mit den anderen Geräten.
 - Sidebar mit automatischen Listen, unter anderem:
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,

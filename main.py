@@ -14,9 +14,8 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import artistnames
 import busy
-import collection
-import collectionview
 import inventory
+import inventorydialogs
 import inventoryview
 import autolists
 import importer
@@ -49,7 +48,7 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, COLLECTION, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
 from trackbrowser import COPY_TAKEOVER, TrackBrowser
 from trackeditor import TrackEditor, _available_height
@@ -246,11 +245,15 @@ def on_activate(app):
             if track.favorite:
                 favorites.append((dates, track.genre_list(), track.id))
         gone.sort(key=lambda entry: entry[1] or "", reverse=True)   # innerhalb der Listen: neueste zuerst
+        # Standorte: benutzte und angelegte; jeder benutzte bleibt als Liste, bis man ihn entfernt
+        locations = inventory.locations(library.values(), settings.get(inventory.LOCATIONS_SETTING) or [])
+        if locations != settings.get(inventory.LOCATIONS_SETTING):
+            settings[inventory.LOCATIONS_SETTING] = locations
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
                           undigitized=undigitized, wanted=wanted,
-                          tag_specs=autolists.tag_nodes(tagged))
+                          tag_specs=autolists.tag_nodes(tagged), locations=locations)
 
     refresh_groups()
     hidden = settings.get(HIDDEN_SETTING)
@@ -321,13 +324,12 @@ def on_activate(app):
         refresh_groups()
         schedule_file_check()
         item = sl.selected_item() or browser.context
-        if item is not None and item.key in (COLLECTION, INVENTORY):
-            pass                                                # refresh_… zeigen sie neu
+        if item is not None and item.key == INVENTORY:
+            pass                                                # refresh_inventory zeigt es neu
         elif item is not None:
             browser.show_item(item, keep_selection=True)
         else:
             browser.clear()
-        refresh_collection()
         refresh_inventory()
         schedule_save()
 
@@ -1310,7 +1312,6 @@ def on_activate(app):
                 sl.remove_track_refs(gone)                      # auch „Abgleich → …“
             if plan.settings_pull:
                 settings.update(plan.settings_pull)
-                refresh_collection()
                 apply_shared_settings()
             save_now()                                          # erst die Mediathek, dann die Stände
             netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
@@ -1632,10 +1633,6 @@ def on_activate(app):
 
     # ---- Verbindungen ----
     def on_item_selected(_w, item):
-        if item is not None and item.key == COLLECTION:
-            main_stack.set_visible_child(collection_view)
-            refresh_collection()
-            return
         if item is not None and item.key == INVENTORY:
             main_stack.set_visible_child(inventory_view)
             refresh_inventory()
@@ -1805,97 +1802,14 @@ def on_activate(app):
 
     browser.connect("artists-requested", on_artists_requested)
 
-    # ---- Stapel (collection.py, collectionview.py) ----
     def all_tracks():
         return list(library.values())
 
-    def set_collection(items):
-        """Liste bereinigen, speichern, Seitenleiste und Ansicht aktualisieren."""
-        tracks = all_tracks()
-        items = collection.prune(items, tracks)
-        changed = items != collection.entries(settings)
-        settings[collection.SETTING] = items
-        sl.set_collection_count(collection.copy_count(items))
-        if main_stack.get_visible_child() is collection_view:
-            collection_view.show_items(items, tracks)
-        if changed:
-            schedule_save()
-
-    def refresh_collection():
-        set_collection(collection.entries(settings))
-
-    def on_collection_changed(items):
-        tracks = all_tracks()
-        items = collection.prune(items, tracks)
-        settings[collection.SETTING] = items
-        sl.set_collection_count(collection.copy_count(items))
-        if [collection.entry_key(e) for e in items] != \
-                [collection.entry_key(e) for e in collection_view._items]:
-            collection_view.show_items(items, tracks)        # Zeile entfernt oder geleert
-        schedule_save()
-
-    def on_collect_requested(_w, tracks, target):
-        items = collection.entries(settings)
-        fmt, signature = collection.parse_target(target)
-        if collection.add_tracks(items, tracks, fmt, all_tracks(), signature):
-            set_collection(items)
-        else:
-            show_info("Nichts hinzugefügt",
-                      f"Die passenden Exemplare ({models.FORMAT_LABELS.get(fmt, fmt)}) der markierten "
-                      "Tracks liegen schon auf dem Stapel.")
-
-    browser.connect("collect-requested", on_collect_requested)
-
-    def collection_resolved():
-        return collection.resolve(collection.entries(settings), all_tracks())
-
-    def touched(resolved):
-        for _entry, group, _units in resolved:
-            for track in group:
-                track.update_summary()
-
-    def on_collection_dispose():
-        resolved = collection_resolved()
-        if not resolved:
-            return
-
-        def done(plan):
-            for copy, change in plan:
-                copy.apply(change)
-            touched(resolved)
-            settings[collection.SETTING] = []
-            library_changed()
-
-        collectionview.DisposeDialog(win, resolved, done).present()
-
-    def on_collection_edit():
-        resolved = collection_resolved()
-        copies = [c for _e, _g, found in resolved for unit in found for c in unit]
-        if not copies:
-            return
-
-        def done(changes):
-            for copy in copies:
-                copy.apply(changes)
-            touched(resolved)
-            # Zeilen folgen geänderten Angaben (Format, Label, Kat.-Nr., Erscheinungsdatum)
-            items = []
-            for entry, _group, found in resolved:
-                fmt, label, catalog, released = collection.copy_signature(found[0][0])
-                items.append(dict(entry, format=fmt, label=label, catalog_number=catalog,
-                                  released=released))
-            settings[collection.SETTING] = collection.entries({collection.SETTING: items})
-            library_changed()                       # abgegebene Exemplare fallen aus der Liste
-
-        collectionview.CopiesEditor(win, copies, done,
-                                    albums=sum(len(f) for _e, _g, f in resolved)).present()
-
-    collection_view = collectionview.CollectionView(on_collection_changed, on_collection_dispose,
-                                                    on_collection_edit)
-
-    # ---- Inventar (inventory.py, inventoryview.py) ----
+    # ---- Inventar (inventory.py, inventoryview.py, inventorydialogs.py) ----
     def refresh_inventory():
+        inventory_view.set_locations(settings.get(inventory.LOCATIONS_SETTING) or [])
         if main_stack.get_visible_child() is inventory_view:
+            inventory_view.set_location(sl.location_of(sl.selected_item()))
             inventory_view.show_tracks(all_tracks())
 
     def units_touched(units):
@@ -1911,9 +1825,7 @@ def on_activate(app):
                 copy.apply(changes)
             units_touched(units)
 
-        collectionview.CopiesEditor(
-            win, copies, done, albums=len(units),
-            hint="Ein abgegebenes Exemplar bekommt ohne Abgangsdatum das von heute.").present()
+        inventorydialogs.CopiesEditor(win, copies, done, albums=len(units)).present()
 
     def on_inventory_dispose(units):
         resolved = inventory.resolved([u for u in units if u.status == "owned"])
@@ -1925,20 +1837,7 @@ def on_activate(app):
                 copy.apply(change)
             units_touched(units)
 
-        collectionview.DisposeDialog(win, resolved, done, from_stack=False).present()
-
-    def on_inventory_collect(units):
-        items = collection.entries(settings)
-        added = 0
-        for unit in units:
-            if unit.status == "owned" and unit.format != "file":
-                added += collection.add_tracks(items, unit.tracks[:1], unit.format, all_tracks(),
-                                               unit.signature())
-        if added:
-            set_collection(items)
-        else:
-            show_info("Nichts hinzugefügt", "Die markierten Exemplare liegen schon auf dem Stapel "
-                      "(oder es sind keine physischen Exemplare im Besitz).")
+        inventorydialogs.DisposeDialog(win, resolved, done).present()
 
     def on_inventory_show(units):
         tracks = inventory.tracks_of(units)
@@ -1955,9 +1854,143 @@ def on_activate(app):
                 track.copies.append(Copy(format=fmt, **values))
         units_touched(units)
 
+    def set_location(units, name):
+        for unit in units:
+            for copy in unit.copies:
+                copy.location = name
+        units_touched(units)
+
+    def on_inventory_locate(units, name):
+        if name == inventoryview.NEW_LOCATION:
+            ask_location_name("", lambda new: (add_location(new), set_location(units, new)))
+        else:
+            set_location(units, name)
+
+    def add_location(name):
+        names = settings.get(inventory.LOCATIONS_SETTING) or []
+        settings[inventory.LOCATIONS_SETTING] = inventory.locations([], names + [name])
+
+    def ask_location_name(old, on_name):
+        """Fragt nach dem Namen eines Standorts (neu: old ""); on_name(Name) nach OK."""
+        known = {inventory.location_key(n): n for n in settings.get(inventory.LOCATIONS_SETTING) or []}
+        dialog = Gtk.Window(title="Standort umbenennen" if old else "Neuer Standort", modal=True,
+                            resizable=False, transient_for=win)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14,
+                      margin_bottom=14, margin_start=14, margin_end=14)
+        box.append(Gtk.Label(xalign=0, label=f"„{old}“ umbenennen in:" if old else
+                             "Name des Standorts (z. B. Stapel Flohmarkt, Kiste 3, Regal A):"))
+        entry = Gtk.Entry(text=old, width_chars=32, activates_default=True)
+        box.append(entry)
+        hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=44, visible=False)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Abbrechen")
+        ok = Gtk.Button(label="Umbenennen" if old else "Anlegen", css_classes=["suggested-action"])
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+        dialog.set_default_widget(ok)
+
+        def update(*_a):
+            new = inventory.clean_location(entry.get_text())
+            other = known.get(inventory.location_key(new))
+            same = inventory.location_key(new) == inventory.location_key(old)
+            merge = bool(old) and other is not None and not same
+            hint.set_label(f"„{other}“ gibt es schon: beide Standorte werden zusammengeführt." if merge
+                           else "")
+            hint.set_visible(merge)
+            ok.set_label("Zusammenführen" if merge else ("Umbenennen" if old else "Anlegen"))
+            ok.set_sensitive(bool(new) and new != old)
+
+        def apply(*_a):
+            new = inventory.clean_location(entry.get_text())
+            if not new or new == old:
+                return
+            dialog.close()
+            if inventory.location_key(new) != inventory.location_key(old):
+                new = known.get(inventory.location_key(new), new)    # vorhandene Schreibweise
+            on_name(new)
+
+        entry.connect("changed", update)
+        ok.connect("clicked", apply)
+        cancel.connect("clicked", lambda *_a: dialog.close())
+        update()
+        dialog.present()
+        entry.grab_focus()
+        inst_location_dialog["window"] = dialog         # für Tests
+
+    inst_location_dialog = {}
+
+    def copies_at(name):
+        key = inventory.location_key(name)
+        return [c for t in library.values() for c in t.copies if inventory.location_key(c.location) == key]
+
+    def rename_location(old, new):
+        for copy in copies_at(old):
+            copy.location = new
+        names = [n for n in settings.get(inventory.LOCATIONS_SETTING) or []
+                 if inventory.location_key(n) != inventory.location_key(old)]
+        settings[inventory.LOCATIONS_SETTING] = inventory.locations([], names + [new])
+        library_changed()
+        sl.select_location(new)
+
+    def remove_location(name):
+        count = len({id(t) for t in library.values() for c in t.copies
+                     if inventory.location_key(c.location) == inventory.location_key(name)})
+
+        def apply():
+            for copy in copies_at(name):
+                copy.location = ""
+            settings[inventory.LOCATIONS_SETTING] = [
+                n for n in settings.get(inventory.LOCATIONS_SETTING) or []
+                if inventory.location_key(n) != inventory.location_key(name)]
+            library_changed()
+
+        if not count:
+            apply()
+            return
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"Standort „{name}“ entfernen?")
+        dialog.set_detail(f"Die Exemplare an {count} Track{'' if count == 1 else 's'} verlieren diesen "
+                          "Standort. Die Exemplare selbst bleiben.")
+        dialog.set_buttons(["Abbrechen", "Entfernen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                apply()
+
+        dialog.choose(win, None, done)
+
+    def on_location_requested(_sl, action, name):
+        if action == "new":
+            ask_location_name("", lambda new: (add_location(new), library_changed(), sl.select_location(new)))
+        elif action == "rename":
+            ask_location_name(name, lambda new: rename_location(name, new))
+        elif action == "remove":
+            remove_location(name)
+
+    sl.connect("location-requested", on_location_requested)
+    sl.connect("location-dropped", lambda _sl, name: inventory_view.drag_units
+               and set_location(inventory_view.drag_units, name))
+
+    def on_inventory_requested(_w, tracks):
+        """Track-Kontextmenü „Im Inventar zeigen“: die Album-Exemplare der Tracks markieren."""
+        if sl.select_source(INVENTORY):
+            inventory_view.reveal_tracks(tracks)
+
+    browser.connect("inventory-requested", on_inventory_requested)
+
     inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
-                                                 on_inventory_dispose, on_inventory_collect,
-                                                 on_inventory_show, on_inventory_add)
+                                                 on_inventory_dispose, on_inventory_show,
+                                                 on_inventory_add, on_inventory_locate)
 
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die
@@ -2131,10 +2164,11 @@ def on_activate(app):
     right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     main_stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.NONE)
     main_stack.add_child(browser)
-    main_stack.add_child(collection_view)
     main_stack.add_child(inventory_view)
     right.append(main_stack)
-    refresh_collection()                                        # Seitenleiste: „Stapel (n)“
+    for key in ("collection_list", "collection_shared"):          # vom früheren Stapel
+        settings.pop(key, None)
+    refresh_inventory()                                         # Standort-Menüs
     right.append(deck_revealer)
     paned = Gtk.Paned(start_child=sidebar, end_child=right)
     paned.set_position(as_int(settings.get("sidebar_width"), 240))

@@ -7,7 +7,6 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
 import keys
-from collection import collect_options
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
@@ -267,8 +266,8 @@ class TrackBrowser(Gtk.Paned):
         "deck-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, int)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will je ein Exemplar der Tracks im Format (str) auf den Stapel legen
-        "collect-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, str)),
+        # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
+        "inventory-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Labels für die Tracks drucken
@@ -1102,11 +1101,10 @@ class TrackBrowser(Gtk.Paned):
         tag.connect("activate", lambda a, p: self._toggle_tag(self._selected_tracks(),
                                                                p.get_string()))
         group.add_action(tag)
-        # Parameter: JSON [Format, Label, Kat.-Nr., Erscheinungsdatum] eines Exemplars oder [Format]
-        collect = Gio.SimpleAction.new("collect", GLib.VariantType.new("s"))
-        collect.connect("activate", lambda a, p: self._selected_tracks() and self.emit(
-            "collect-requested", self._selected_tracks(), p.get_string()))
-        group.add_action(collect)
+        inventory = Gio.SimpleAction.new("inventory", None)
+        inventory.connect("activate", lambda a, p: self._selected_tracks() and self.emit(
+            "inventory-requested", self._selected_tracks()))
+        group.add_action(inventory)
         add_copy = Gio.SimpleAction.new("add-copy", GLib.VariantType.new("s"))
         add_copy.connect("activate", lambda a, p: self._add_copies(self._selected_tracks(), p.get_string()))
         group.add_action(add_copy)
@@ -1118,16 +1116,15 @@ class TrackBrowser(Gtk.Paned):
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover); das
         # Untermenü "Tags" wird vor jedem Öffnen neu gefüllt (_fill_tag_menu)
         self._tag_menus = {True: Gio.Menu(), False: Gio.Menu()}
-        self._collect_menus = {True: Gio.Menu(), False: Gio.Menu()}     # ebenso „Auf den Stapel“
         self._popovers = {flag: make_popover(self.view, self._build_menu(
-            flag, self._tag_menus[flag], self._collect_menus[flag])) for flag in (True, False)}
+            flag, self._tag_menus[flag])) for flag in (True, False)}
         self._color_names = []          # (Schlüssel, Label im Menü) für refresh_color_names
         for popover in self._popovers.values():
             for key, _label, value in TRACK_COLORS:
                 popover.add_child(self._color_entry(popover, key, value), _color_id(key))
 
     @staticmethod
-    def _build_menu(in_playlist, tag_menu, collect_menu):
+    def _build_menu(in_playlist, tag_menu):
         menu = Gio.Menu()
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
@@ -1158,7 +1155,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
         menu.append_section(None, edit)
         output = Gio.Menu()
-        output.append_section(None, collect_menu)       # vor jedem Öffnen gefüllt (_fill_collect_menu)
+        output.append("Im Inventar zeigen", "tracks.inventory")
         output.append("Labels drucken …", "tracks.labels")
         menu.append_section(None, output)
         remove = Gio.Menu()
@@ -1276,7 +1273,6 @@ class TrackBrowser(Gtk.Paned):
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
-        self._fill_collect_menu(self._collect_menus[in_playlist], self._selected_tracks())
         popup_at(self._popovers[in_playlist], rect)
 
     # ---------- Exemplare ----------
@@ -1306,29 +1302,6 @@ class TrackBrowser(Gtk.Paned):
             dialog.set_detail(f"Die markierten Tracks haben schon ein Exemplar „{label}“ im Besitz." if skipped > 1
                               else f"Der Track hat schon ein Exemplar „{label}“ im Besitz.")
             dialog.show(self.get_root())
-
-    # ---------- Stapel ----------
-    @staticmethod
-    def _fill_collect_menu(menu, tracks):
-        """„Auf den Stapel“ nach den physischen Exemplaren im Besitz: keins -> kein Eintrag, eins ->
-        direkt, mehrere -> Untermenü. Bei einem Album je Exemplar (Label, Kat.-Nr.), bei mehreren
-        Alben je Format (je Album das erste passende Exemplar)."""
-        menu.remove_all()
-        options = collect_options(tracks)
-        if not options:
-            return
-        if len(options) == 1:
-            label, target = options[0]
-            item = Gio.MenuItem.new(f"Auf den Stapel: {label}", None)
-            item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(target))
-            menu.append_item(item)
-            return
-        sub = Gio.Menu()
-        for label, target in options:
-            item = Gio.MenuItem.new(label, None)
-            item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(target))
-            sub.append_item(item)
-        menu.append_submenu("Auf den Stapel", sub)
 
     # ---------- Tags ----------
     def all_tags(self):
