@@ -81,13 +81,15 @@ class InventoryView(Gtk.Box):
     """settings: dict der Einstellungen (SETTING wird gelesen und geschrieben); on_settings():
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
     on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
-    on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen)."""
+    on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units)."""
 
-    def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate):
+    def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate,
+                 on_labels):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
         self._on_edit, self._on_dispose = on_edit, on_dispose
         self._on_show, self._on_add, self._on_locate = on_show, on_add, on_locate
+        self._on_labels = on_labels
         self._location = None                # None = alle, "" = ohne Standort, sonst Name
         self.drag_units = []                 # die gerade gezogenen Zeilen (für main)
         self._drag_text = ""
@@ -209,7 +211,7 @@ class InventoryView(Gtk.Box):
         group = Gio.SimpleActionGroup()
         self._actions = {}
         for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
-                               ("show", self._on_show)):
+                               ("show", self._on_show), ("labels", self._on_labels)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
             group.add_action(action)
@@ -237,6 +239,9 @@ class InventoryView(Gtk.Box):
         second.append_submenu("Exemplar hinzufügen", add_menu)
         second.append("Tracks zeigen", "inv.show")
         menu.append_section(None, second)
+        third = Gio.Menu()
+        third.append("Labels drucken …", "inv.labels")
+        menu.append_section(None, third)
         self._popover = make_popover(self.view, menu)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click)
@@ -484,7 +489,7 @@ class InventoryView(Gtk.Box):
         self._scroller.set_visible(bool(units))
         if not hasattr(self, "_actions"):
             return
-        for name in ("edit", "show", "add", "locate"):
+        for name in ("edit", "show", "add", "locate", "labels"):
             self._actions[name].set_enabled(bool(selected))
         self._add_button.set_sensitive(bool(selected))
         self._location_button.set_sensitive(bool(selected))

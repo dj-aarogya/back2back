@@ -22,8 +22,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   Tracks des Albums zusammengefasst). Filter nach Format und Status, Suche, sortierbare und
   ein-/ausblendbare Spalten mit Summen für Kaufpreise und Verkaufswerte. Markierte Zeilen
   bearbeiten, abgeben (ein Gesamtbetrag wird auf die Exemplare ohne eigenen Verkaufswert
-  aufgeteilt), ihnen ein weiteres Exemplar geben (z. B. das Vinyl zum Download) oder ihre
-  Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt: die Einträge an den Tracks
+  aufgeteilt), ihnen ein weiteres Exemplar geben (z. B. das Vinyl zum Download), Labels
+  für genau diese Exemplare drucken oder ihre Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt: die Einträge an den Tracks
   unterscheiden sich. Rechtsklick auf Tracks → „Im Inventar zeigen“ markiert ihre Exemplare.
 - Standorte: unter „Inventar“ steht je Standort eine Liste – Stapel, Kisten, Regale, Koffer,
   Taschen … – plus „Ohne Standort“. Rechtsklick → „Neuer Standort …“, Umbenennen, Entfernen.

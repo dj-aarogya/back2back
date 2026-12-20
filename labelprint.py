@@ -32,7 +32,8 @@ def _texture(surface):
 
 
 class LabelPrintWindow(Gtk.Window):
-    def __init__(self, parent, tracks, settings, schedule_save):
+    def __init__(self, parent, tracks, settings, schedule_save, albums=None):
+        """albums: fertige AlbumItems (aus dem Inventar); dann startet „Inhalt“ mit Alben."""
         super().__init__(title="Labels drucken", transient_for=parent, modal=True)
         self.set_default_size(1000, 560)
         self.tracks, self.settings, self.schedule_save = list(tracks), settings, schedule_save
@@ -57,6 +58,9 @@ class LabelPrintWindow(Gtk.Window):
         self._mode_drop = Gtk.DropDown.new_from_strings([title for _key, title in lr.MODES])
         mode_keys = [key for key, _title in lr.MODES]
         self._mode = settings.get("label_mode") if settings.get("label_mode") in mode_keys else "tracks"
+        if albums is not None:
+            self._album_cache = list(albums)
+            self._mode = "albums"
         self._mode_drop.set_selected(mode_keys.index(self._mode))
         self._mode_drop.set_tooltip_text("Tracks: je Zeile ein Track. Alben: je Zeile ein Exemplar "
                                          "(Vinyl, CD, Tape im Besitz) der Alben der gewählten Tracks.")

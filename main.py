@@ -38,6 +38,7 @@ import navidromedialog
 import externalsync
 import keys
 import labelprint
+import labelrender
 import smoketest
 import theme
 from deck import Deck
@@ -1988,9 +1989,16 @@ def on_activate(app):
 
     browser.connect("inventory-requested", on_inventory_requested)
 
+    def on_inventory_labels(units):
+        """Labels für genau die markierten Album-Exemplare (Inhalt „Alben“)."""
+        albums = [labelrender.AlbumItem(u.tracks, u.copies[0]) for u in units]
+        labelprint.LabelPrintWindow(win, inventory.tracks_of(units), settings, schedule_save,
+                                    albums=albums).present()
+
     inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
                                                  on_inventory_dispose, on_inventory_show,
-                                                 on_inventory_add, on_inventory_locate)
+                                                 on_inventory_add, on_inventory_locate,
+                                                 on_inventory_labels)
 
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die
