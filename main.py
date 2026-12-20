@@ -48,7 +48,7 @@ from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
 from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, COLLECTION, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
-                        is_inside)
+                        is_inside, TRACK_DND_PREFIX)
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor, _available_height
 
@@ -171,6 +171,18 @@ def on_activate(app):
         settings["deck_tempo"] = values                         # nur auf diesem Gerät
         schedule_save()
 
+    def on_mix_drop(index, text):
+        """Tracks aus der Tabelle auf eine Deck-Spur gezogen: den ersten dort laden."""
+        if not isinstance(text, str) or not text.startswith(TRACK_DND_PREFIX):
+            return False
+        ids = [int(s) for s in text[len(TRACK_DND_PREFIX):].split(",") if s.isdigit()]
+        lib = browser.library
+        tracks = [lib[i] for i in ids if i in lib]
+        if not tracks:
+            return False
+        GLib.idle_add(lambda: on_deck_requested(None, tracks, index) and False)   # nach dem Drop
+        return True
+
     def on_mix_window(seconds):
         settings["deck_zoom"] = seconds                         # nur auf diesem Gerät
         schedule_save()
@@ -186,7 +198,8 @@ def on_activate(app):
                            two=settings.get("two_decks", True), details=deck_toggle,
                            volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
                            tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
-                           window=settings.get("deck_zoom", 8.0), on_window=on_mix_window)
+                           window=settings.get("deck_zoom", 8.0), on_window=on_mix_window,
+                           on_drop=on_mix_drop)
         mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
         mix_view.connect("mode-changed", on_mix_mode)
         deck_scroll = Gtk.ScrolledWindow(

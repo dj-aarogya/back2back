@@ -44,7 +44,7 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
   (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
-  „In Deck B öffnen“ oder Umschalt+B. Aktiv (für Tastenkürzel und Details) ist das zuletzt
+  „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
   bediente Deck, X wechselt es.
 - Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben, Schieben/Bremsen
   mit −/+. Die Tonhöhe bleibt dabei immer gleich (Keylock).

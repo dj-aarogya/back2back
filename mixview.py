@@ -22,6 +22,7 @@ import analysis
 import beatsync
 import covers
 from deckcontrols import DeckControls
+from dnd import text_drop_target
 from waveform import WaveformView
 
 NAMES = ("A", "B")
@@ -123,7 +124,7 @@ class DeckStrip(Gtk.Box):
     Änderungen daran (zum Speichern)."""
 
     def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None, on_zoom=None,
-                 on_pitch_user=None):
+                 on_pitch_user=None, on_drop=None):
         super().__init__(spacing=6)
         tempo = dict(tempo or {})
         self._on_tempo = on_tempo or (lambda i, t: None)
@@ -217,6 +218,15 @@ class DeckStrip(Gtk.Box):
             content.append(widget)
         self.append(content)
         self.append(self.pitch)
+
+        # Tracks aus der Tabelle oder den Suchtreffern auf die Spur ziehen = in dieses Deck laden.
+        # text_drop_target lässt Dateien aus dem Dateimanager durch (die importiert das Fenster).
+        if on_drop is not None:
+            drop = text_drop_target(Gdk.DragAction.COPY)
+            drop.connect("enter", lambda *_a: self.add_css_class("drop-into") or Gdk.DragAction.COPY)
+            drop.connect("leave", lambda *_a: self.remove_css_class("drop-into"))
+            drop.connect("drop", self._on_drop, on_drop)
+            self.add_controller(drop)
 
         # Für die rechte Spalte (setzt MixView): Details-Taste, Tempo, Abbremsen/Sync/Anschieben;
         # bei B in umgekehrter Reihenfolge
@@ -343,6 +353,10 @@ class DeckStrip(Gtk.Box):
         if rate != self._window_rate:
             self._window_rate = rate
             self.view.set_window(self._window_seconds * rate)
+
+    def _on_drop(self, _target, value, _x, _y, on_drop):
+        self.remove_css_class("drop-into")
+        return bool(on_drop(self.index, value))
 
     def set_details_button(self, button):
         """Details-Taste über (bei B unter) Tempo und Anschieben setzen."""
@@ -562,12 +576,13 @@ class MixView(Gtk.Box):
     „Details“-Taste davor, die das Deck aktiviert und den Bereich öffnet); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
     Änderungen am Regler; tempo: Liste je Deck {"range", "keylock"}, on_tempo(index, tempo) meldet
     Änderungen daran; window: Länge des Ausschnitts (Sekunden), on_window(Sekunden) meldet
-    Änderungen (Zoom). Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
+    Änderungen (Zoom); on_drop(index, text) lädt auf eine Spur gezogene Tracks (Text des Drags,
+    True wenn übernommen). Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
                     "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
     def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None,
-                 tempo=(), on_tempo=None, window=WINDOW, on_window=None):
+                 tempo=(), on_tempo=None, window=WINDOW, on_window=None, on_drop=None):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
@@ -575,7 +590,7 @@ class MixView(Gtk.Box):
         self._on_volume = on_volume or (lambda v, m: None)
         tempo = list(tempo) + [None] * len(decks)
         self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo, self.zoom,
-                                 self._on_pitch_user)
+                                 self._on_pitch_user, on_drop)
                        for i, (deck, player) in enumerate(decks)]
         self.sync = None                         # Index des Decks, das dem anderen folgt, oder None
         self._sync_k = 1.0                       # Beats des folgenden Decks je Beat des Masters
