@@ -1,0 +1,325 @@
+"""Ansicht des Inventars (statt der Trackliste, wenn die Source „Inventar“ gewählt ist).
+
+Eine Zeile je Album-Exemplar (siehe inventory.py), filterbar nach Format, Status und Suchtext,
+sortierbar nach jeder Spalte, Mehrfachauswahl. Aktionen (Knöpfe, Rechtsklick, Doppelklick =
+Bearbeiten) gehen an main: Bearbeiten, Abgeben, Exemplar hinzufügen, Auf den Stapel, Tracks zeigen.
+"""
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk
+
+import inventory
+from dnd import make_popover, popup_at
+from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
+
+SETTING = "inventory_view"             # Einstellung: {"format", "status", "columns", "sort"}
+
+
+def _money(value):
+    return "" if value is None else f"{value:.2f}".replace(".", ",")
+
+
+def _text(unit, name):
+    value = unit.value(name)
+    return "" if value is None else str(value)
+
+
+# Spalten: (Schlüssel, Titel, Text, Sortierwert, sichtbar, breit)
+COLUMNS = [
+    ("artist", "Interpret", lambda u: u.artist, lambda u: u.artist.casefold(), True, True),
+    ("album", "Album", lambda u: u.title, lambda u: u.title.casefold(), True, True),
+    ("format", "Format", lambda u: FORMAT_LABELS.get(u.format, u.format),
+     lambda u: inventory._FORMAT_ORDER.get(u.format, 99), True, False),
+    ("status", "Status", lambda u: STATUS_LABELS.get(u.status, u.status), lambda u: u.status, False, False),
+    ("label", "Label", lambda u: _text(u, "label"), lambda u: _text(u, "label").casefold(), True, False),
+    ("catalog_number", "Kat.-Nr.", lambda u: _text(u, "catalog_number"),
+     lambda u: _text(u, "catalog_number").casefold(), True, False),
+    ("date_released", "Erschienen", lambda u: _text(u, "date_released"),
+     lambda u: _text(u, "date_released"), False, False),
+    ("tracks", "Tracks", lambda u: str(len(u.tracks)), lambda u: len(u.tracks), True, False),
+    ("date_purchased", "Kaufdatum", lambda u: _text(u, "date_purchased"),
+     lambda u: _text(u, "date_purchased"), True, False),
+    ("merchant", "Händler", lambda u: _text(u, "merchant"), lambda u: _text(u, "merchant").casefold(), True, False),
+    ("price", "Preis", lambda u: _money(u.value("price")), lambda u: u.value("price") or 0, True, False),
+    ("media_condition", "Medium", lambda u: _text(u, "media_condition"),
+     lambda u: _text(u, "media_condition"), False, False),
+    ("sleeve_condition", "Hülle", lambda u: _text(u, "sleeve_condition"),
+     lambda u: _text(u, "sleeve_condition"), False, False),
+    ("location", "Standort", lambda u: _text(u, "location"), lambda u: _text(u, "location").casefold(), False, False),
+    ("sale_value", "Verkaufswert", lambda u: _money(u.value("sale_value")),
+     lambda u: u.value("sale_value") or 0, False, False),
+    ("date_gone", "Abgang", lambda u: _text(u, "date_gone"), lambda u: _text(u, "date_gone"), False, False),
+    ("note", "Notiz", lambda u: _text(u, "note"), lambda u: _text(u, "note").casefold(), False, True),
+]
+RIGHT_ALIGNED = {"tracks", "price", "sale_value"}
+# Felder, deren Einträge an den Tracks auseinanderlaufen können (dann „*“ in der Zelle)
+MIXED_FIELDS = {"label", "catalog_number", "date_released", "date_purchased", "merchant", "price",
+                "media_condition", "sleeve_condition", "location", "sale_value", "date_gone", "note"}
+
+
+class UnitItem(GObject.Object):
+    def __init__(self, unit):
+        super().__init__()
+        self.unit = unit
+
+
+def _compare(a, b):
+    return (a > b) - (a < b)
+
+
+class InventoryView(Gtk.Box):
+    """settings: dict der Einstellungen (SETTING wird gelesen und geschrieben); on_settings():
+    Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
+    on_edit(units), on_dispose(units), on_collect(units), on_show(units), on_add(units, Format)."""
+
+    def __init__(self, settings, on_settings, on_edit, on_dispose, on_collect, on_show, on_add):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self._settings, self._on_settings = settings, on_settings
+        self._on_edit, self._on_dispose, self._on_collect = on_edit, on_dispose, on_collect
+        self._on_show, self._on_add = on_show, on_add
+        state = settings.get(SETTING) if isinstance(settings.get(SETTING), dict) else {}
+        self._fmt = state.get("format") if state.get("format") in dict(inventory.FORMAT_FILTERS) else "physical"
+        self._status = state.get("status") if state.get("status") in dict(inventory.STATUS_FILTERS) else "owned"
+        shown = state.get("columns")
+        self._shown = set(shown) if isinstance(shown, list) else {k for k, *_r, vis, _w in COLUMNS if vis}
+        self._shown.update(("artist", "album"))
+
+        # ---- Leiste: Filter, Suche, Spalten ----
+        bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        self._fmt_drop = Gtk.DropDown.new_from_strings([t for _k, t in inventory.FORMAT_FILTERS])
+        self._fmt_drop.set_selected([k for k, _t in inventory.FORMAT_FILTERS].index(self._fmt))
+        self._fmt_drop.set_tooltip_text("Format")
+        self._status_drop = Gtk.DropDown.new_from_strings([t for _k, t in inventory.STATUS_FILTERS])
+        self._status_drop.set_selected([k for k, _t in inventory.STATUS_FILTERS].index(self._status))
+        self._status_drop.set_tooltip_text("Status")
+        self.search = Gtk.SearchEntry(hexpand=True,
+                                      placeholder_text="Suchen: Interpret, Album, Label, Kat.-Nr., Händler, Standort …")
+        columns_button = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text="Spalten")
+        for widget in (self._fmt_drop, self._status_drop, self.search, columns_button):
+            bar.append(widget)
+        self._fmt_drop.connect("notify::selected", self._on_filter_changed)
+        self._status_drop.connect("notify::selected", self._on_filter_changed)
+        self.search.connect("search-changed", lambda *_a: self._filter.changed(Gtk.FilterChange.DIFFERENT))
+
+        # ---- Tabelle ----
+        self._store = Gio.ListStore(item_type=UnitItem)
+        self._filter = Gtk.CustomFilter.new(self._match)
+        filtered = Gtk.FilterListModel(model=self._store, filter=self._filter)
+        self.view = Gtk.ColumnView(show_column_separators=True, show_row_separators=False,
+                                   reorderable=True, hexpand=True, vexpand=True)
+        self.view.add_css_class("data-table")
+        self._sorted = Gtk.SortListModel(model=filtered, sorter=self.view.get_sorter())
+        self.selection = Gtk.MultiSelection(model=self._sorted)
+        self.view.set_model(self.selection)
+        self._columns = {}
+        for key, title, text, sort_key, _vis, wide in COLUMNS:
+            factory = Gtk.SignalListItemFactory()
+            factory.connect("setup", self._setup_cell, key)
+            factory.connect("bind", self._bind_cell, key, text)
+            column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True, expand=wide,
+                                          visible=key in self._shown)
+            column.set_sorter(Gtk.CustomSorter.new(
+                lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
+            self._columns[key] = column
+            self.view.append_column(column)
+        self.view.connect("activate", lambda *_a: self._act(self._on_edit))
+        self.selection.connect("selection-changed", lambda *_a: self._update_footer())
+        self._sorted.connect("items-changed", lambda *_a: self._update_footer())
+        self._scroller = scroller = Gtk.ScrolledWindow(child=self.view, vexpand=True)
+        self._empty = Gtk.Label(label="Keine Exemplare zu diesen Filtern.", vexpand=True, visible=False)
+        self._empty.add_css_class("dim-label")
+        sort = state.get("sort")
+        if isinstance(sort, list) and len(sort) == 2 and sort[0] in self._columns:
+            self.view.sort_by_column(self._columns[sort[0]],
+                                     Gtk.SortType.DESCENDING if sort[1] else Gtk.SortType.ASCENDING)
+        self.view.get_sorter().connect("changed", lambda *_a: self._save_state())
+
+        # ---- Fußzeile: Summen und Knöpfe ----
+        footer = Gtk.Box(spacing=8, margin_top=6, margin_bottom=6, margin_start=8, margin_end=8)
+        self._summary = Gtk.Label(xalign=0, hexpand=True, ellipsize=3)
+        self._summary.add_css_class("dim-label")
+        footer.append(self._summary)
+        add_menu = Gio.Menu()
+        for fmt, label in FORMATS:
+            add_menu.append(label, f"inv.add::{fmt}")
+        self._add_button = Gtk.MenuButton(label="Exemplar hinzufügen", menu_model=add_menu,
+                                          tooltip_text="Den Tracks der markierten Zeilen je ein neues Exemplar geben")
+        buttons = [("Tracks zeigen", "inv.show", "Die Tracks der markierten Zeilen in der Mediathek zeigen"),
+                   ("Auf den Stapel", "inv.collect", "Markierte Exemplare im Besitz auf den Stapel legen"),
+                   ("Bearbeiten …", "inv.edit", "Felder der markierten Exemplare an allen ihren Tracks ändern"),
+                   ("Abgeben …", "inv.dispose", "Als verkauft, verschenkt, verloren … markieren")]
+        footer.append(self._add_button)
+        for label, action, tip in buttons:
+            button = Gtk.Button(label=label, action_name=action, tooltip_text=tip)
+            if action == "inv.dispose":
+                button.add_css_class("suggested-action")
+            footer.append(button)
+
+        self.append(bar)
+        self.append(Gtk.Separator(css_classes=["b2b-line"]))
+        self.append(scroller)
+        self.append(self._empty)
+        self.append(Gtk.Separator(css_classes=["b2b-line"]))
+        self.append(footer)
+
+        self._setup_actions(columns_button)
+        self._update_footer()
+
+    # ---------- Aktionen und Menüs ----------
+    def _setup_actions(self, columns_button):
+        group = Gio.SimpleActionGroup()
+        self._actions = {}
+        for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
+                               ("collect", self._on_collect), ("show", self._on_show)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
+            group.add_action(action)
+            self._actions[name] = action
+        add = Gio.SimpleAction.new("add", GLib.VariantType.new("s"))
+        add.connect("activate", lambda _a, p: self._act(lambda units: self._on_add(units, p.get_string())))
+        group.add_action(add)
+        self._actions["add"] = add
+        for key, title, *_rest in COLUMNS:
+            if key in ("artist", "album"):
+                continue
+            action = Gio.SimpleAction.new_stateful(f"col-{key}", None, GLib.Variant.new_boolean(key in self._shown))
+            action.connect("change-state", self._on_column_toggled, key)
+            group.add_action(action)
+        self.insert_action_group("inv", group)
+
+        columns = Gio.Menu()
+        for key, title, *_rest in COLUMNS:
+            if key not in ("artist", "album"):
+                columns.append(title, f"inv.col-{key}")
+        columns_button.set_menu_model(columns)
+
+        menu = Gio.Menu()
+        first = Gio.Menu()
+        first.append("Bearbeiten …", "inv.edit")
+        first.append("Abgeben …", "inv.dispose")
+        menu.append_section(None, first)
+        second = Gio.Menu()
+        add_menu = Gio.Menu()
+        for fmt, label in FORMATS:
+            add_menu.append(label, f"inv.add::{fmt}")
+        second.append_submenu("Exemplar hinzufügen", add_menu)
+        second.append("Auf den Stapel", "inv.collect")
+        second.append("Tracks zeigen", "inv.show")
+        menu.append_section(None, second)
+        self._popover = make_popover(self.view, menu)
+        click = Gtk.GestureClick(button=3)
+        click.connect("pressed", self._on_right_click)
+        self.view.add_controller(click)
+
+    def shutdown(self):
+        self._popover.popdown()
+        self._popover.unparent()
+
+    def _on_right_click(self, gesture, _n, x, y):
+        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not self.view:
+            list_item = getattr(widget, "_inv_list_item", None)
+            if list_item is not None and list_item.get_item() is not None:
+                pos = list_item.get_position()
+                if not self.selection.is_selected(pos):
+                    self.selection.select_item(pos, True)
+                break
+            widget = widget.get_parent()
+        if not self.selected_units():
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popup_at(self._popover, rect)
+
+    def _act(self, callback):
+        units = self.selected_units()
+        if units:
+            callback(units)
+
+    def _on_column_toggled(self, action, value, key):
+        action.set_state(value)
+        self._columns[key].set_visible(value.get_boolean())
+        (self._shown.add if value.get_boolean() else self._shown.discard)(key)
+        self._save_state()
+
+    def _on_filter_changed(self, *_a):
+        self._fmt = inventory.FORMAT_FILTERS[self._fmt_drop.get_selected()][0]
+        self._status = inventory.STATUS_FILTERS[self._status_drop.get_selected()][0]
+        self._filter.changed(Gtk.FilterChange.DIFFERENT)
+        self._save_state()
+
+    def _save_state(self):
+        sorter = self.view.get_sorter()
+        column = sorter.get_primary_sort_column()
+        key = next((k for k, c in self._columns.items() if c is column), None)
+        sort = [key, sorter.get_primary_sort_order() == Gtk.SortType.DESCENDING] if key else None
+        self._settings[SETTING] = {"format": self._fmt, "status": self._status,
+                                   "columns": sorted(self._shown), "sort": sort}
+        self._on_settings()
+
+    # ---------- Zellen ----------
+    def _setup_cell(self, _factory, list_item, key):
+        label = Gtk.Label(xalign=1 if key in RIGHT_ALIGNED else 0, ellipsize=3)
+        label._inv_list_item = list_item
+        list_item.set_child(label)
+
+    def _bind_cell(self, _factory, list_item, key, text):
+        unit = list_item.get_item().unit
+        label = list_item.get_child()
+        value = text(unit)
+        if key in MIXED_FIELDS and unit.mixed(key):
+            value += " *"
+            label.set_tooltip_text("Die Exemplar-Einträge an den Tracks unterscheiden sich")
+        elif key == "tracks":
+            label.set_tooltip_text("\n".join(f"{t.artist} – {t.title}" for t in unit.tracks))
+        else:
+            label.set_tooltip_text(value if len(value) > 20 else None)
+        label.set_label(value)
+
+    # ---------- Inhalt ----------
+    def _match(self, item):
+        return inventory.matches(item.unit, self._fmt, self._status, self.search.get_text())
+
+    def show_tracks(self, tracks):
+        """Neu aufbauen; die Auswahl bleibt erhalten, soweit die Exemplare noch da sind."""
+        selected = {id(c) for u in self.selected_units() for c in u.copies}
+        units = inventory.build_units(tracks)
+        self._store.splice(0, self._store.get_n_items(), [UnitItem(u) for u in units])
+        if selected:
+            self.selection.unselect_all()
+            for pos in range(self._sorted.get_n_items()):
+                if any(id(c) in selected for c in self._sorted.get_item(pos).unit.copies):
+                    self.selection.select_item(pos, False)
+        self._update_footer()
+
+    def selected_units(self):
+        bitset = self.selection.get_selection()
+        return [self._sorted.get_item(bitset.get_nth(i)).unit for i in range(bitset.get_size())]
+
+    def visible_units(self):
+        return [self._sorted.get_item(i).unit for i in range(self._sorted.get_n_items())]
+
+    def _update_footer(self):
+        units = self.visible_units()
+        count, price, sale = inventory.totals(units)
+        text = f"{count} Album-Exemplar{'' if count == 1 else 'e'}"
+        if price:
+            text += f" · Kaufpreise {_money(price)} €"
+        if sale:
+            text += f" · Verkaufswerte {_money(sale)} €"
+        selected = self.selected_units()
+        if len(selected) > 1:
+            text += f" · {len(selected)} markiert"
+        self._summary.set_label(text)
+        self._empty.set_visible(not units)
+        self._scroller.set_visible(bool(units))
+        if not hasattr(self, "_actions"):
+            return
+        for name in ("edit", "show", "add"):
+            self._actions[name].set_enabled(bool(selected))
+        self._add_button.set_sensitive(bool(selected))
+        owned = [u for u in selected if u.status == "owned"]
+        self._actions["dispose"].set_enabled(bool(owned) and len(owned) == len(selected))
+        physical = [u for u in selected if u.status == "owned" and u.format != "file"]
+        self._actions["collect"].set_enabled(bool(physical))

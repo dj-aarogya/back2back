@@ -18,6 +18,12 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   „Exemplare“ die Exemplare eines Formats und Status in allen markierten Tracks.
   Rechtsklick → „Exemplar hinzufügen“ gibt allen markierten Tracks ein Exemplar in einem
   Format (z. B. das Vinyl zum Download); Label, Kat.-Nr. und Kaufdaten kommen vom vorhandenen.
+- Inventar: alle Album-Exemplare als Tabelle (eine Zeile je Album und Pressung, über alle
+  Tracks des Albums zusammengefasst). Filter nach Format und Status, Suche, sortierbare und
+  ein-/ausblendbare Spalten mit Summen für Kaufpreise und Verkaufswerte. Markierte Zeilen
+  bearbeiten, abgeben, auf den Stapel legen, ihnen ein weiteres Exemplar geben (z. B. das
+  Vinyl zum Download) oder ihre Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt:
+  die Einträge an den Tracks unterscheiden sich.
 - Stapel (wie ein Warenkorb) für Vinyl, CD und Tape: per Rechtsklick → „Auf den Stapel“
   kommt je Album ein vorhandenes Exemplar darauf (eine Zeile je Album und Pressung).
   Anzahl und Verkaufswert je Zeile anpassen, dann alle zusammen bearbeiten oder abgeben

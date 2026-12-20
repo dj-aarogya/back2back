@@ -143,8 +143,9 @@ class DisposeDialog(Gtk.Window):
     """Abgeben: Status, Abgangsdatum, Restbetrag (verteilt auf Zeilen ohne eigenen Wert), Notiz.
     on_done(plan) bekommt [(Exemplar, Werte)] (siehe collection.dispose_plan)."""
 
-    def __init__(self, parent, resolved, on_done):
+    def __init__(self, parent, resolved, on_done, from_stack=True):
         super().__init__(title="Exemplare abgeben", transient_for=parent, modal=True, resizable=False)
+        self._from_stack = from_stack
         self._resolved, self._on_done = resolved, on_done
         self._status_choices = [(s, STATUS_LABELS[s]) for s in GONE_STATUSES]
         self._status = Gtk.DropDown.new_from_strings([lbl for _k, lbl in self._status_choices])
@@ -201,7 +202,8 @@ class DisposeDialog(Gtk.Window):
             elif without:
                 text += f" {without} ohne Wert" + (" (Restbetrag wird auf sie aufgeteilt)." if copies - without
                                                    else " (ein Gesamtbetrag wird aufgeteilt).")
-        text += " Danach ist der Stapel leer."
+        if self._from_stack:
+            text += " Danach ist der Stapel leer."
         self._info.set_label(text)
 
     def _on_ok(self):
@@ -226,7 +228,7 @@ class DisposeDialog(Gtk.Window):
 class CopiesEditor(Gtk.Window):
     """Bearbeiten: ein Formular für alle Exemplare des Stapels; on_done(Änderungen)."""
 
-    def __init__(self, parent, copies, on_done, albums=0):
+    def __init__(self, parent, copies, on_done, albums=0, hint=None):
         super().__init__(title=f"{albums} Album-Exemplar{'' if albums == 1 else 'e'} bearbeiten",
                          transient_for=parent, modal=True)
         self.set_default_size(640, -1)
@@ -234,9 +236,10 @@ class CopiesEditor(Gtk.Window):
         self._form = FieldForm(COPY_FIELDS, copies, self)
         hint = Gtk.Label(xalign=0, wrap=True, label=(
             f"Gilt für alle {len(copies)} Exemplar-Einträge an den Tracks. Geändert werden nur die "
-            "Felder, die du anfasst. Ändern sich Label, Katalognummer oder Erscheinungsdatum, "
+            "Felder, die du anfasst. " + (hint if hint is not None else
+            "Ändern sich Label, Katalognummer oder Erscheinungsdatum, "
             "bleibt die Zeile trotzdem auf dem Stapel; wird ein Exemplar abgegeben, fällt es heraus "
-            "(ohne Abgangsdatum gilt heute)."))
+            "(ohne Abgangsdatum gilt heute).")))
         hint.add_css_class("dim-label")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.append(hint)

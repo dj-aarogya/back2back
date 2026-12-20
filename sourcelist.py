@@ -14,6 +14,7 @@ SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordb
 FAVORITES = "favorites"  # Source „Favoriten“: automatisch nach Datum und Genre
 TAGS = "tags"            # Source „Tags“: je Tag eine Liste
 COLLECTION = "collection"  # Source „Stapel“: Exemplare zum Abgeben/Bearbeiten (collection.py)
+INVENTORY = "inventory"    # Source „Inventar“: alle Album-Exemplare als Liste (inventory.py)
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
 
 # Feste Sources: (key, Titel, Icon-Name)
@@ -25,6 +26,7 @@ SOURCES = [
     ("file",      "File",      "audio-x-generic-symbolic"),
     ("cd",        "CD",        "media-optical-cd-audio-symbolic"),
     ("cassette",  "Tape",  "media-tape-symbolic"),
+    (INVENTORY,   "Inventar",  "view-grid-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
     (COLLECTION,  "Stapel",      "view-list-bullet-symbolic"),   # nur sichtbar, wenn nicht leer
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
@@ -41,6 +43,8 @@ SOURCE_LABELS = {key: title for key, title, _icon in SOURCES}
 # Sources, die nur erscheinen, wenn sie etwas enthalten; die Mediathek lässt sich nicht ausblenden
 AUTO_SOURCES = (FAVORITES, TAGS, COLLECTION, SYNC)
 ALWAYS_SHOWN = (LIBRARY,)
+# Sources mit eigener Ansicht statt Trackliste (fehlen in Exporten und Abgleich-Auswahlen)
+VIEW_SOURCES = (COLLECTION, INVENTORY)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 
 # Gruppen unter "Abgegeben": (Status des Exemplars, Titel)
@@ -400,7 +404,7 @@ class SourceList(Gtk.ListView):
         ausgeblendeten (für Exporte; leere automatische Sources fehlen trotzdem)."""
         if not include_hidden:
             return [self.root.get_item(i) for i in range(self.root.get_n_items())]
-        return [self.sources[k] for k in self._order if self._has_content(k)]
+        return [self.sources[k] for k in self._order if self._has_content(k) and k not in VIEW_SOURCES]
 
     def _has_content(self, key):
         if key == COLLECTION:
@@ -454,6 +458,15 @@ class SourceList(Gtk.ListView):
                     row.set_expanded(src.key not in self._collapsed_keys())
         if lost and LIBRARY in self.sources:
             GLib.idle_add(self._select_library)       # nicht im Neuaufbau (dort ist es „still“)
+
+    def select_source(self, key):
+        """Markiert eine feste Source (löst item-selected aus). False, wenn sie nicht sichtbar ist."""
+        source = self.sources.get(key)
+        pos, _ = self._find_row(source) if source is not None else (None, None)
+        if pos is None:
+            return False
+        self.selection.set_selected(pos)
+        return True
 
     def _select_library(self):
         pos, _ = self._find_row(self.sources[LIBRARY])

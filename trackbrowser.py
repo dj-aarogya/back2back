@@ -835,6 +835,22 @@ class TrackBrowser(Gtk.Paned):
         if attr == "color":
             label.set_tooltip_text(color_label(value) if value else None)
 
+    def select_tracks(self, tracks):
+        """Markiert die Tracks in der Tabelle (ohne Suchbegriff) und scrollt zum ersten.
+        Gibt die Zahl der markierten zurück."""
+        if self.search.get_text():
+            self.search.set_text("")
+            self._on_search_changed(self.search)
+        ids = {id(t) for t in tracks}
+        self.selection.unselect_all()
+        found = [pos for pos in range(self.selection.get_n_items())
+                 if id(self.selection.get_item(pos)) in ids]
+        for pos in found:
+            self.selection.select_item(pos, False)
+        if found and hasattr(self.view, "scroll_to"):                  # GTK ab 4.12
+            self.view.scroll_to(found[0], None, Gtk.ListScrollFlags.FOCUS, None)
+        return len(found)
+
     def _selected_tracks(self):
         bits = self.selection.get_selection()
         return [self.selection.get_item(bits.get_nth(i)) for i in range(bits.get_size())]

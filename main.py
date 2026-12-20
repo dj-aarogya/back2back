@@ -16,6 +16,8 @@ import artistnames
 import busy
 import collection
 import collectionview
+import inventory
+import inventoryview
 import autolists
 import importer
 import shortcuts
@@ -47,9 +49,9 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, COLLECTION, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, COLLECTION, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
-from trackbrowser import TrackBrowser
+from trackbrowser import COPY_TAKEOVER, TrackBrowser
 from trackeditor import TrackEditor, _available_height
 
 DATA_FILE = storage.default_path()
@@ -304,6 +306,7 @@ def on_activate(app):
             p.shutdown()
         sl.shutdown()
         browser.shutdown()
+        inventory_view.shutdown()
         remember_window_state()
         if pending["id"]:
             GLib.source_remove(pending["id"])
@@ -318,13 +321,14 @@ def on_activate(app):
         refresh_groups()
         schedule_file_check()
         item = sl.selected_item() or browser.context
-        if item is not None and item.key == COLLECTION:
-            pass                                                # refresh_collection zeigt sie neu
+        if item is not None and item.key in (COLLECTION, INVENTORY):
+            pass                                                # refresh_… zeigen sie neu
         elif item is not None:
             browser.show_item(item, keep_selection=True)
         else:
             browser.clear()
         refresh_collection()
+        refresh_inventory()
         schedule_save()
 
     def show_info(message, detail=""):
@@ -1632,6 +1636,10 @@ def on_activate(app):
             main_stack.set_visible_child(collection_view)
             refresh_collection()
             return
+        if item is not None and item.key == INVENTORY:
+            main_stack.set_visible_child(inventory_view)
+            refresh_inventory()
+            return
         main_stack.set_visible_child(browser)
         browser.show_item(item)
 
@@ -1885,6 +1893,72 @@ def on_activate(app):
     collection_view = collectionview.CollectionView(on_collection_changed, on_collection_dispose,
                                                     on_collection_edit)
 
+    # ---- Inventar (inventory.py, inventoryview.py) ----
+    def refresh_inventory():
+        if main_stack.get_visible_child() is inventory_view:
+            inventory_view.show_tracks(all_tracks())
+
+    def units_touched(units):
+        for track in inventory.tracks_of(units):
+            track.update_summary()
+        library_changed()
+
+    def on_inventory_edit(units):
+        copies = [c for u in units for c in u.copies]
+
+        def done(changes):
+            for copy in copies:
+                copy.apply(changes)
+            units_touched(units)
+
+        collectionview.CopiesEditor(
+            win, copies, done, albums=len(units),
+            hint="Ein abgegebenes Exemplar bekommt ohne Abgangsdatum das von heute.").present()
+
+    def on_inventory_dispose(units):
+        resolved = inventory.resolved([u for u in units if u.status == "owned"])
+        if not resolved:
+            return
+
+        def done(plan):
+            for copy, change in plan:
+                copy.apply(change)
+            units_touched(units)
+
+        collectionview.DisposeDialog(win, resolved, done, from_stack=False).present()
+
+    def on_inventory_collect(units):
+        items = collection.entries(settings)
+        added = 0
+        for unit in units:
+            if unit.status == "owned" and unit.format != "file":
+                added += collection.add_tracks(items, unit.tracks[:1], unit.format, all_tracks(),
+                                               unit.signature())
+        if added:
+            set_collection(items)
+        else:
+            show_info("Nichts hinzugefügt", "Die markierten Exemplare liegen schon auf dem Stapel "
+                      "(oder es sind keine physischen Exemplare im Besitz).")
+
+    def on_inventory_show(units):
+        tracks = inventory.tracks_of(units)
+        if sl.select_source(LIBRARY) and not browser.select_tracks(tracks):
+            show_info("Tracks nicht in der Mediathek",
+                      "Die Tracks stehen nur auf der Wunschliste (Source „Mediathek“ zeigt sie nicht).")
+
+    def on_inventory_add(units, fmt):
+        """Den Tracks jeder Zeile ein neues Exemplar im Format fmt geben; Label, Kat.-Nr.,
+        Erscheinungsdatum, Kaufdatum und Händler kommen vom Exemplar der Zeile."""
+        for unit in units:
+            for track, copy in zip(unit.tracks, unit.copies):
+                values = {name: getattr(copy, name) for name in COPY_TAKEOVER}
+                track.copies.append(Copy(format=fmt, **values))
+        units_touched(units)
+
+    inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
+                                                 on_inventory_dispose, on_inventory_collect,
+                                                 on_inventory_show, on_inventory_add)
+
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die
         Deck-Leiste (numpy/Cairo fehlen) gibt es nur Deck A, dann klappt der Editor auf."""
@@ -2058,6 +2132,7 @@ def on_activate(app):
     main_stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.NONE)
     main_stack.add_child(browser)
     main_stack.add_child(collection_view)
+    main_stack.add_child(inventory_view)
     right.append(main_stack)
     refresh_collection()                                        # Seitenleiste: „Stapel (n)“
     right.append(deck_revealer)
