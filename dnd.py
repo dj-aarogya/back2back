@@ -23,6 +23,11 @@ CSS = f"""
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}
 
+/* Trennlinien zwischen Seitenleiste, Tabelle, Details und Decks: im dunklen Theme sind die des
+   Themes (dunkler als die Flächen) kaum zu sehen; hier aus der Textfarbe abgeleitet */
+paned.b2b-main > separator, separator.b2b-line {{ background-image: none;
+                                                  background-color: alpha(currentColor, 0.15); }}
+
 /* Platzhalter-Karte am Mauszeiger während eines Drags */
 .drag-card   {{ padding: 4px 10px; border-radius: 6px; }}
 

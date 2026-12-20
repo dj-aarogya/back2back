@@ -7,11 +7,12 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
 import keys
+from collection import collect_options
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
-from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
-                    GENRE_SEPARATOR, Track, color_label, format_bpm, format_rating, normalize_genres,
+from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMAT_LABELS, FORMATS, RATING_MAX, TRACK_COLORS,
+                    GENRE_SEPARATOR, Copy, Track, color_label, format_bpm, format_rating, normalize_genres,
                     parse_genres)
 from sourcelist import (TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, FAVORITES, TAGS, collect_ids,
                         is_import_item)
@@ -29,6 +30,28 @@ BROWSER_COLUMNS = [
 
 def _fmt_number(n):
     return str(n) if n else ""
+
+
+# „Exemplar hinzufügen“: diese Felder übernimmt das neue Exemplar vom vorhandenen
+COPY_TAKEOVER = ("label", "catalog_number", "date_released", "date_purchased", "merchant")
+
+
+def total_time(seconds):
+    """Gesamtdauer für die Statuszeile: „42:05“, „3:02:10“ oder „2 T 3:02:10“."""
+    seconds = int(seconds)
+    days, rest = divmod(seconds, 86400)
+    h, rest = divmod(rest, 3600)
+    m, s = divmod(rest, 60)
+    text = f"{h}:{m:02d}:{s:02d}" if h or days else f"{m}:{s:02d}"
+    return f"{days} T {text}" if days else text
+
+
+def status_text(count, seconds, selected=0, selected_seconds=0):
+    """„120 Tracks · 8:23:10“, bei mehreren markierten dazu „· 5 markiert (24:10)“."""
+    text = f"{count} Track{'' if count == 1 else 's'} · {total_time(seconds)}"
+    if selected > 1:
+        text += f" · {selected} markiert ({total_time(selected_seconds)})"
+    return text
 
 
 def _fmt_duration(sec):
@@ -244,7 +267,7 @@ class TrackBrowser(Gtk.Paned):
         "deck-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, int)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will je ein Exemplar der Tracks im Format (str) auf die Sammelliste setzen
+        # Nutzer will je ein Exemplar der Tracks im Format (str) auf den Stapel legen
         "collect-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, str)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -352,6 +375,16 @@ class TrackBrowser(Gtk.Paned):
         table_box.append(bar)
         table_box.append(self._results_revealer)
         table_box.append(scroll)
+        # Statuszeile: Anzahl und Gesamtdauer der angezeigten (und markierten) Tracks
+        self._status = Gtk.Label(xalign=0, margin_start=8, margin_end=8, margin_top=2, margin_bottom=2,
+                                 css_classes=["dim-label", "caption", "numeric"])
+        self._status_sep = Gtk.Separator(css_classes=["b2b-line"])
+        table_box.append(self._status_sep)
+        table_box.append(self._status)
+        self._total_seconds = 0
+        self.track_store.connect("items-changed", lambda *_a: self._update_status(True))
+        self.selection.connect("selection-changed", lambda *_a: self._update_status())
+        self._update_status(True)
         self._filters = top
         self.set_start_child(top)
         self.set_end_child(table_box)
@@ -458,6 +491,10 @@ class TrackBrowser(Gtk.Paned):
         show_all = Gtk.Button(label="Alle einblenden")
         show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
                                                for attr in self._column_checks])
+        box.append(Gtk.Separator(margin_top=6, margin_bottom=4))
+        self._status_check = Gtk.CheckButton(label="Anzahl und Dauer unter der Tabelle", active=True)
+        self._status_check.connect("toggled", lambda c: self.set_status_visible(c.get_active()))
+        box.append(self._status_check)
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
         for attr in HIDDEN_BY_DEFAULT:
             self.set_column_visible(attr, False)
@@ -578,6 +615,30 @@ class TrackBrowser(Gtk.Paned):
         self.track_store.splice(0, self.track_store.get_n_items(), tracks)
         self._update_filter_hint()
 
+    # ---------- Statuszeile ----------
+    def set_status_visible(self, visible, save=True):
+        """Statuszeile (Anzahl und Dauer) unter der Tabelle ein-/ausblenden."""
+        visible = bool(visible)
+        self._status.set_visible(visible)
+        self._status_sep.set_visible(visible)
+        if self._status_check.get_active() != visible:
+            self._status_check.set_active(visible)
+        if visible:
+            self._update_status(True)
+        if save:
+            self.emit("table-changed")
+
+    def _update_status(self, total=False):
+        if not self._status.get_visible():
+            return
+        if total:
+            store = self.track_store
+            self._total_seconds = sum(store.get_item(i).duration for i in range(store.get_n_items()))
+        bits = self.selection.get_selection()
+        n = bits.get_size()
+        seconds = sum(self.selection.get_item(bits.get_nth(i)).duration for i in range(n)) if n > 1 else 0
+        self._status.set_label(status_text(self.track_store.get_n_items(), self._total_seconds, n, seconds))
+
     def _on_browser_changed(self, col, index):
         self._refresh(index + 1)
 
@@ -592,7 +653,8 @@ class TrackBrowser(Gtk.Paned):
         hidden = [attr for attr, check in self._column_checks.items() if not check.get_active()]
         columns = self.view.get_columns()
         order = [self._column_attrs.get(columns.get_item(i)) for i in range(columns.get_n_items())]
-        state = {"widths": widths, "hidden": hidden, "order": [a for a in order if a]}
+        state = {"widths": widths, "hidden": hidden, "order": [a for a in order if a],
+                 "status": self._status.get_visible()}
         sorter = self.view.get_sorter()
         sorts = []                          # alle Sortierstufen, die primäre zuerst
         if sorter is not None:
@@ -626,6 +688,8 @@ class TrackBrowser(Gtk.Paned):
             for attr in self._column_checks:
                 new = attr in HIDDEN_BY_DEFAULT and attr not in known and attr not in hidden
                 self.set_column_visible(attr, attr not in hidden and not new)
+        if isinstance(state.get("status"), bool):
+            self.set_status_visible(state["status"], save=False)
         for attr, width in (state.get("widths") or {}).items():
             if attr in by_attr and isinstance(width, int) and width > 0:
                 by_attr[attr].set_fixed_width(width)
@@ -1022,10 +1086,14 @@ class TrackBrowser(Gtk.Paned):
         tag.connect("activate", lambda a, p: self._toggle_tag(self._selected_tracks(),
                                                                p.get_string()))
         group.add_action(tag)
+        # Parameter: JSON [Format, Label, Kat.-Nr., Erscheinungsdatum] eines Exemplars oder [Format]
         collect = Gio.SimpleAction.new("collect", GLib.VariantType.new("s"))
         collect.connect("activate", lambda a, p: self._selected_tracks() and self.emit(
             "collect-requested", self._selected_tracks(), p.get_string()))
         group.add_action(collect)
+        add_copy = Gio.SimpleAction.new("add-copy", GLib.VariantType.new("s"))
+        add_copy.connect("activate", lambda a, p: self._add_copies(self._selected_tracks(), p.get_string()))
+        group.add_action(add_copy)
         add_tag = Gio.SimpleAction.new("add-tag", None)
         add_tag.connect("activate", lambda a, p: self._prompt_tag(self._selected_tracks()))
         group.add_action(add_tag)
@@ -1034,18 +1102,25 @@ class TrackBrowser(Gtk.Paned):
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover); das
         # Untermenü "Tags" wird vor jedem Öffnen neu gefüllt (_fill_tag_menu)
         self._tag_menus = {True: Gio.Menu(), False: Gio.Menu()}
-        self._popovers = {flag: make_popover(self.view, self._build_menu(flag, self._tag_menus[flag]))
-                          for flag in (True, False)}
+        self._collect_menus = {True: Gio.Menu(), False: Gio.Menu()}     # ebenso „Auf den Stapel“
+        self._popovers = {flag: make_popover(self.view, self._build_menu(
+            flag, self._tag_menus[flag], self._collect_menus[flag])) for flag in (True, False)}
         self._color_names = []          # (Schlüssel, Label im Menü) für refresh_color_names
         for popover in self._popovers.values():
             for key, _label, value in TRACK_COLORS:
                 popover.add_child(self._color_entry(popover, key, value), _color_id(key))
 
     @staticmethod
-    def _build_menu(in_playlist, tag_menu):
+    def _build_menu(in_playlist, tag_menu, collect_menu):
         menu = Gio.Menu()
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
+        copies = Gio.Menu()
+        for key, label in FORMATS:
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("tracks.add-copy", GLib.Variant.new_string(key))
+            copies.append_item(item)
+        edit.append_submenu("Exemplar hinzufügen", copies)
         edit.append("In Deck A öffnen", "tracks.analyze")
         edit.append("In Deck B öffnen", "tracks.deck_b")
         edit.append("Favorit ein/aus", "tracks.favorite")
@@ -1062,19 +1137,12 @@ class TrackBrowser(Gtk.Paned):
             colors.append_item(item)
         edit.append_submenu("Farbe", colors)
         edit.append_submenu("Tags", tag_menu)
-        collect = Gio.Menu()
-        for key, label in FORMATS:
-            if key == "file":            # Files lassen sich nicht abgeben
-                continue
-            item = Gio.MenuItem.new(label, None)
-            item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(key))
-            collect.append_item(item)
-        edit.append_submenu("Zur Sammelliste", collect)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
         edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
         menu.append_section(None, edit)
         output = Gio.Menu()
+        output.append_section(None, collect_menu)       # vor jedem Öffnen gefüllt (_fill_collect_menu)
         output.append("Labels drucken …", "tracks.labels")
         menu.append_section(None, output)
         remove = Gio.Menu()
@@ -1192,7 +1260,59 @@ class TrackBrowser(Gtk.Paned):
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
+        self._fill_collect_menu(self._collect_menus[in_playlist], self._selected_tracks())
         popup_at(self._popovers[in_playlist], rect)
+
+    # ---------- Exemplare ----------
+    def _add_copies(self, tracks, fmt):
+        """Jedem markierten Track ein Exemplar im Format fmt geben (z. B. das Vinyl zu einem Download).
+        Label, Kat.-Nr., Erscheinungsdatum, Kaufdatum und Händler kommen vom ersten Exemplar im
+        Besitz des Tracks. Tracks, die schon eins in dem Format besitzen, bleiben, wie sie sind."""
+        changed, skipped = [], 0
+        for track in tracks:
+            owned = [c for c in track.copies if c.status == "owned"]
+            if any(c.format == fmt for c in owned):
+                skipped += 1
+                continue
+            source = owned[0] if owned else None
+            values = {name: getattr(source, name) for name in COPY_TAKEOVER} if source else {}
+            track.copies.append(Copy(format=fmt, **values))
+            track.update_summary()
+            changed.append(track)
+        if changed:
+            if self.context is not None:
+                self.show_item(self.context, keep_selection=True)
+            self.emit("tracks-edited", changed)
+        elif skipped:
+            dialog = Gtk.AlertDialog()
+            dialog.set_message("Nichts hinzugefügt")
+            label = FORMAT_LABELS.get(fmt, fmt)
+            dialog.set_detail(f"Die markierten Tracks haben schon ein Exemplar „{label}“ im Besitz." if skipped > 1
+                              else f"Der Track hat schon ein Exemplar „{label}“ im Besitz.")
+            dialog.show(self.get_root())
+
+    # ---------- Stapel ----------
+    @staticmethod
+    def _fill_collect_menu(menu, tracks):
+        """„Auf den Stapel“ nach den physischen Exemplaren im Besitz: keins -> kein Eintrag, eins ->
+        direkt, mehrere -> Untermenü. Bei einem Album je Exemplar (Label, Kat.-Nr.), bei mehreren
+        Alben je Format (je Album das erste passende Exemplar)."""
+        menu.remove_all()
+        options = collect_options(tracks)
+        if not options:
+            return
+        if len(options) == 1:
+            label, target = options[0]
+            item = Gio.MenuItem.new(f"Auf den Stapel: {label}", None)
+            item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(target))
+            menu.append_item(item)
+            return
+        sub = Gio.Menu()
+        for label, target in options:
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(target))
+            sub.append_item(item)
+        menu.append_submenu("Auf den Stapel", sub)
 
     # ---------- Tags ----------
     def all_tags(self):

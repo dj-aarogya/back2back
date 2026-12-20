@@ -578,9 +578,9 @@ class PreferencesWindow(Gtk.Window):
                                      "verwalten“): Audiodateien werden immer dort abgelegt.")
         self._update_net_audio()
         self._net_collection = Gtk.CheckButton(
-            label="Sammelliste beim Netzwerk-Abgleich teilen",
+            label="Stapel beim Netzwerk-Abgleich teilen",
             active=bool(settings.get(collection.SHARED_SETTING, False)),
-            tooltip_text="Alle Geräte, bei denen das eingeschaltet ist, arbeiten an derselben Sammelliste")
+            tooltip_text="Alle Geräte, bei denen das eingeschaltet ist, arbeiten am selben Stapel")
         x.only(self._net_collection, "network", lambda: self._net_collection.get_active())
         x.watch(self._net_collection, "toggled")
         return _page(

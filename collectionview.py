@@ -1,4 +1,4 @@
-"""Ansicht der Sammelliste (statt der Trackliste, wenn die Source „Sammelliste“ gewählt ist)
+"""Ansicht des Stapels (statt der Trackliste, wenn die Source „Stapel“ gewählt ist)
 und die Dialoge „Abgeben …“ und „Bearbeiten …“. Die Logik steht in collection.py.
 
 Eine Zeile je Album-Exemplar (siehe collection.py): Interpret – Album, Format, Label/Kat.-Nr.,
@@ -41,10 +41,10 @@ class CollectionView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10,
                          margin_bottom=10, margin_start=12, margin_end=12)
         self._on_change, self._items = on_change, []
-        title = Gtk.Label(label="Sammelliste", xalign=0)
+        title = Gtk.Label(label="Stapel", xalign=0)
         title.add_css_class("title-4")
         hint = Gtk.Label(xalign=0, wrap=True, label=(
-            "Rechtsklick auf Tracks → „Zur Sammelliste“ setzt je Album ein Exemplar auf die Liste. "
+            "Rechtsklick auf Tracks → „Auf den Stapel“ legt je Album ein Exemplar darauf. "
             "Abgeben und Bearbeiten ändern das Exemplar an allen Tracks des Albums; ein "
             "Verkaufswert steht dann an jedem Track und zählt einmal."))
         hint.add_css_class("dim-label")
@@ -53,10 +53,10 @@ class CollectionView(Gtk.Box):
         self._summary = Gtk.Label(xalign=0, hexpand=True)
         clear = Gtk.Button(label="Leeren")
         clear.connect("clicked", lambda _b: self._set([]))
-        edit = Gtk.Button(label="Bearbeiten …", tooltip_text="Felder aller Exemplare der Liste ändern")
+        edit = Gtk.Button(label="Bearbeiten …", tooltip_text="Felder aller Exemplare auf dem Stapel ändern")
         edit.connect("clicked", lambda _b: on_edit())
         dispose = Gtk.Button(label="Abgeben …", css_classes=["suggested-action"],
-                             tooltip_text="Als verkauft, verschenkt, verloren … markieren; danach ist die Liste leer")
+                             tooltip_text="Als verkauft, verschenkt, verloren … markieren; danach ist der Stapel leer")
         dispose.connect("clicked", lambda _b: on_dispose())
         self._buttons = (clear, edit, dispose)
         footer = Gtk.Box(spacing=8)
@@ -101,7 +101,7 @@ class CollectionView(Gtk.Box):
         value = Gtk.Entry(width_chars=9, placeholder_text="Wert je Ex.",
                           text="" if entry["value"] is None else _money(entry["value"]),
                           tooltip_text="Verkaufswert je Exemplar (€), optional")
-        remove = Gtk.Button(icon_name="list-remove-symbolic", tooltip_text="Aus der Sammelliste entfernen",
+        remove = Gtk.Button(icon_name="list-remove-symbolic", tooltip_text="Vom Stapel nehmen",
                             css_classes=["flat"])
         count.connect("value-changed", lambda w: self._change(entry, count=int(w.get_value())))
         value.connect("changed", lambda w: self._value_changed(entry, w))
@@ -201,7 +201,7 @@ class DisposeDialog(Gtk.Window):
             elif without:
                 text += f" {without} ohne Wert" + (" (Restbetrag wird auf sie aufgeteilt)." if copies - without
                                                    else " (ein Gesamtbetrag wird aufgeteilt).")
-        text += " Danach ist die Sammelliste leer."
+        text += " Danach ist der Stapel leer."
         self._info.set_label(text)
 
     def _on_ok(self):
@@ -224,7 +224,7 @@ class DisposeDialog(Gtk.Window):
 
 
 class CopiesEditor(Gtk.Window):
-    """Bearbeiten: ein Formular für alle Exemplare der Sammelliste; on_done(Änderungen)."""
+    """Bearbeiten: ein Formular für alle Exemplare des Stapels; on_done(Änderungen)."""
 
     def __init__(self, parent, copies, on_done, albums=0):
         super().__init__(title=f"{albums} Album-Exemplar{'' if albums == 1 else 'e'} bearbeiten",
@@ -235,7 +235,7 @@ class CopiesEditor(Gtk.Window):
         hint = Gtk.Label(xalign=0, wrap=True, label=(
             f"Gilt für alle {len(copies)} Exemplar-Einträge an den Tracks. Geändert werden nur die "
             "Felder, die du anfasst. Ändern sich Label, Katalognummer oder Erscheinungsdatum, "
-            "bleibt die Zeile trotzdem auf der Liste; wird ein Exemplar abgegeben, fällt es heraus "
+            "bleibt die Zeile trotzdem auf dem Stapel; wird ein Exemplar abgegeben, fällt es heraus "
             "(ohne Abgangsdatum gilt heute)."))
         hint.add_css_class("dim-label")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
