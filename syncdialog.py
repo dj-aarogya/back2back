@@ -63,7 +63,9 @@ class SyncWindow(Gtk.Window):
                 "(„Ersetzen“ löscht auch Werte, die in iTunes leer sind; Titel, Kaufdatum "
                 "und Händler werden nie geleert; bei den Exemplaren entspricht „Ersetzen“ "
                 "„Leere füllen“, es wird nie ein Exemplar gelöscht). Kaufdatum und Händler kommen aus den "
-                "datePurchased-Playlists, bei mehreren gilt das früheste.",
+                "datePurchased-Playlists (bei mehreren gilt das früheste) und gelten für die Exemplare "
+                "der Formate aus Composer/Sort Composer; ohne Format für das einzige Exemplar, "
+                "bei mehreren für Vinyl, sonst File.",
                 ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
         else:
             self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
@@ -224,7 +226,7 @@ class SyncWindow(Gtk.Window):
             self._show_mode_counts(ex.TAG_FIELDS, notes, counts)
             lines = [f"Hinzufügedatum: {counts.get('added', 0)} · Kennungen: {counts.get('id', 0)}",
                      f"Ohne datePurchased-Playlist: {notes['no_purchase']} · "
-                     f"ohne File-Exemplar (Kaufdatum nicht setzbar): {notes['no_file_copy']}"]
+                     f"ohne passendes Exemplar (Kaufdatum nicht setzbar): {notes['no_copy']}"]
             self._change_lines = change_lines(self._changes)
             self._add_playlist_diff(opts, lines)
             if notes["extras"]:
