@@ -1,8 +1,8 @@
-"""Sammelliste: physische Exemplare zusammentragen (wie ein Warenkorb), dann gemeinsam abgeben
+"""Stapel: physische Exemplare zusammentragen (aus dem Regal ziehen, wie ein Warenkorb), dann gemeinsam abgeben
 oder bearbeiten.
 
 Ein physisches Exemplar (eine LP, eine CD …) steht als eigener Exemplar-Eintrag an jedem Track
-des Albums. Eine Zeile der Sammelliste ist deshalb ein Album-Exemplar:
+des Albums. Eine Zeile des Stapels ist deshalb ein Album-Exemplar:
 - Album: Album-Interpret (sonst, ohne Albumnamen, der Interpret) und Albumname; ein Track ohne
   Album ist sein eigenes Album (wie bei den Album-Etiketten).
 - Exemplar: Format plus Label, Katalognummer und Erscheinungsdatum. Hat ein Track mehrere
@@ -78,7 +78,7 @@ def units(group, entry):
 
 # ---------- Einträge ----------
 def entries(settings):
-    """Die gültigen Einträge der Sammelliste (Kopie)."""
+    """Die gültigen Einträge des Stapels (Kopie)."""
     out = []
     for raw in settings.get(SETTING) or []:
         if not isinstance(raw, dict) or raw.get("format") not in _PHYSICAL \
@@ -137,7 +137,7 @@ def add_tracks(items, tracks, fmt, library_tracks, signature=None):
 
 
 def collect_options(tracks):
-    """Auswahl für „Zur Sammelliste“ zu markierten Tracks: [(Beschriftung, Ziel)], Ziel ist JSON
+    """Auswahl für „Auf den Stapel“ zu markierten Tracks: [(Beschriftung, Ziel)], Ziel ist JSON
     für parse_target. Gehören alle zu einem Album: je physischem Exemplar im Besitz (Label und
     Kat.-Nr. nur, wenn ein Format mehrfach vorkommt); bei mehreren Alben je Format. Leer: keins."""
     order = {k: i for i, (k, _l) in enumerate(FORMATS)}

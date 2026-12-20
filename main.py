@@ -1797,7 +1797,7 @@ def on_activate(app):
 
     browser.connect("artists-requested", on_artists_requested)
 
-    # ---- Sammelliste (collection.py, collectionview.py) ----
+    # ---- Stapel (collection.py, collectionview.py) ----
     def all_tracks():
         return list(library.values())
 
@@ -1833,8 +1833,8 @@ def on_activate(app):
             set_collection(items)
         else:
             show_info("Nichts hinzugefügt",
-                      f"Die Alben der markierten Tracks haben kein weiteres Exemplar im Besitz im "
-                      f"Format {models.FORMAT_LABELS.get(fmt, fmt)}.")
+                      f"Die passenden Exemplare ({models.FORMAT_LABELS.get(fmt, fmt)}) der markierten "
+                      "Tracks liegen schon auf dem Stapel.")
 
     browser.connect("collect-requested", on_collect_requested)
 
@@ -2059,7 +2059,7 @@ def on_activate(app):
     main_stack.add_child(browser)
     main_stack.add_child(collection_view)
     right.append(main_stack)
-    refresh_collection()                                        # Seitenleiste: „Sammelliste (n)“
+    refresh_collection()                                        # Seitenleiste: „Stapel (n)“
     right.append(deck_revealer)
     paned = Gtk.Paned(start_child=sidebar, end_child=right)
     paned.set_position(as_int(settings.get("sidebar_width"), 240))

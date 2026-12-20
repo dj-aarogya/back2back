@@ -13,7 +13,7 @@ GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exempl
 SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordbox, iTunes, Mixxx
 FAVORITES = "favorites"  # Source „Favoriten“: automatisch nach Datum und Genre
 TAGS = "tags"            # Source „Tags“: je Tag eine Liste
-COLLECTION = "collection"  # Source „Sammelliste“: Exemplare zum Abgeben/Bearbeiten (collection.py)
+COLLECTION = "collection"  # Source „Stapel“: Exemplare zum Abgeben/Bearbeiten (collection.py)
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
 
 # Feste Sources: (key, Titel, Icon-Name)
@@ -26,7 +26,7 @@ SOURCES = [
     ("cd",        "CD",        "media-optical-cd-audio-symbolic"),
     ("cassette",  "Tape",  "media-tape-symbolic"),
     (GONE,        "Abgegeben", "emblem-shared-symbolic"),
-    (COLLECTION,  "Sammelliste", "view-list-bullet-symbolic"),   # nur sichtbar, wenn nicht leer
+    (COLLECTION,  "Stapel",      "view-list-bullet-symbolic"),   # nur sichtbar, wenn nicht leer
     (PLAYLISTS,   "Playlists", "view-list-symbolic"),
     (SYNC,        "Abgleich",  "emblem-synchronizing-symbolic"),   # nur sichtbar, wenn nicht leer
 ]
@@ -408,7 +408,7 @@ class SourceList(Gtk.ListView):
         return key not in AUTO_SOURCES or bool(self.sources[key].children.get_n_items())
 
     def set_collection_count(self, count):
-        """Anzahl der Exemplare in der Sammelliste: Titel „Sammelliste (n)“, leer = unsichtbar."""
+        """Anzahl der Exemplare auf dem Stapel: Titel „Stapel (n)“, leer = unsichtbar."""
         self._collection_count = count
         item = self.sources.get(COLLECTION)
         if item is not None:

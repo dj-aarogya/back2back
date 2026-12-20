@@ -11,8 +11,8 @@ from collection import collect_options
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
-from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMATS, RATING_MAX, TRACK_COLORS,
-                    GENRE_SEPARATOR, Track, color_label, format_bpm, format_rating, normalize_genres,
+from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMAT_LABELS, FORMATS, RATING_MAX, TRACK_COLORS,
+                    GENRE_SEPARATOR, Copy, Track, color_label, format_bpm, format_rating, normalize_genres,
                     parse_genres)
 from sourcelist import (TRACK_DND_PREFIX, PLAYLISTS, LIBRARY, GONE, SYNC, FAVORITES, TAGS, collect_ids,
                         is_import_item)
@@ -30,6 +30,10 @@ BROWSER_COLUMNS = [
 
 def _fmt_number(n):
     return str(n) if n else ""
+
+
+# „Exemplar hinzufügen“: diese Felder übernimmt das neue Exemplar vom vorhandenen
+COPY_TAKEOVER = ("label", "catalog_number", "date_released", "date_purchased", "merchant")
 
 
 def total_time(seconds):
@@ -263,7 +267,7 @@ class TrackBrowser(Gtk.Paned):
         "deck-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, int)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will je ein Exemplar der Tracks im Format (str) auf die Sammelliste setzen
+        # Nutzer will je ein Exemplar der Tracks im Format (str) auf den Stapel legen
         "collect-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, str)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -1087,6 +1091,9 @@ class TrackBrowser(Gtk.Paned):
         collect.connect("activate", lambda a, p: self._selected_tracks() and self.emit(
             "collect-requested", self._selected_tracks(), p.get_string()))
         group.add_action(collect)
+        add_copy = Gio.SimpleAction.new("add-copy", GLib.VariantType.new("s"))
+        add_copy.connect("activate", lambda a, p: self._add_copies(self._selected_tracks(), p.get_string()))
+        group.add_action(add_copy)
         add_tag = Gio.SimpleAction.new("add-tag", None)
         add_tag.connect("activate", lambda a, p: self._prompt_tag(self._selected_tracks()))
         group.add_action(add_tag)
@@ -1095,7 +1102,7 @@ class TrackBrowser(Gtk.Paned):
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover); das
         # Untermenü "Tags" wird vor jedem Öffnen neu gefüllt (_fill_tag_menu)
         self._tag_menus = {True: Gio.Menu(), False: Gio.Menu()}
-        self._collect_menus = {True: Gio.Menu(), False: Gio.Menu()}     # ebenso „Zur Sammelliste“
+        self._collect_menus = {True: Gio.Menu(), False: Gio.Menu()}     # ebenso „Auf den Stapel“
         self._popovers = {flag: make_popover(self.view, self._build_menu(
             flag, self._tag_menus[flag], self._collect_menus[flag])) for flag in (True, False)}
         self._color_names = []          # (Schlüssel, Label im Menü) für refresh_color_names
@@ -1108,6 +1115,12 @@ class TrackBrowser(Gtk.Paned):
         menu = Gio.Menu()
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
+        copies = Gio.Menu()
+        for key, label in FORMATS:
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("tracks.add-copy", GLib.Variant.new_string(key))
+            copies.append_item(item)
+        edit.append_submenu("Exemplar hinzufügen", copies)
         edit.append("In Deck A öffnen", "tracks.analyze")
         edit.append("In Deck B öffnen", "tracks.deck_b")
         edit.append("Favorit ein/aus", "tracks.favorite")
@@ -1250,10 +1263,38 @@ class TrackBrowser(Gtk.Paned):
         self._fill_collect_menu(self._collect_menus[in_playlist], self._selected_tracks())
         popup_at(self._popovers[in_playlist], rect)
 
-    # ---------- Sammelliste ----------
+    # ---------- Exemplare ----------
+    def _add_copies(self, tracks, fmt):
+        """Jedem markierten Track ein Exemplar im Format fmt geben (z. B. das Vinyl zu einem Download).
+        Label, Kat.-Nr., Erscheinungsdatum, Kaufdatum und Händler kommen vom ersten Exemplar im
+        Besitz des Tracks. Tracks, die schon eins in dem Format besitzen, bleiben, wie sie sind."""
+        changed, skipped = [], 0
+        for track in tracks:
+            owned = [c for c in track.copies if c.status == "owned"]
+            if any(c.format == fmt for c in owned):
+                skipped += 1
+                continue
+            source = owned[0] if owned else None
+            values = {name: getattr(source, name) for name in COPY_TAKEOVER} if source else {}
+            track.copies.append(Copy(format=fmt, **values))
+            track.update_summary()
+            changed.append(track)
+        if changed:
+            if self.context is not None:
+                self.show_item(self.context, keep_selection=True)
+            self.emit("tracks-edited", changed)
+        elif skipped:
+            dialog = Gtk.AlertDialog()
+            dialog.set_message("Nichts hinzugefügt")
+            label = FORMAT_LABELS.get(fmt, fmt)
+            dialog.set_detail(f"Die markierten Tracks haben schon ein Exemplar „{label}“ im Besitz." if skipped > 1
+                              else f"Der Track hat schon ein Exemplar „{label}“ im Besitz.")
+            dialog.show(self.get_root())
+
+    # ---------- Stapel ----------
     @staticmethod
     def _fill_collect_menu(menu, tracks):
-        """„Zur Sammelliste“ nach den physischen Exemplaren im Besitz: keins -> kein Eintrag, eins ->
+        """„Auf den Stapel“ nach den physischen Exemplaren im Besitz: keins -> kein Eintrag, eins ->
         direkt, mehrere -> Untermenü. Bei einem Album je Exemplar (Label, Kat.-Nr.), bei mehreren
         Alben je Format (je Album das erste passende Exemplar)."""
         menu.remove_all()
@@ -1262,7 +1303,7 @@ class TrackBrowser(Gtk.Paned):
             return
         if len(options) == 1:
             label, target = options[0]
-            item = Gio.MenuItem.new(f"Zur Sammelliste: {label}", None)
+            item = Gio.MenuItem.new(f"Auf den Stapel: {label}", None)
             item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(target))
             menu.append_item(item)
             return
@@ -1271,7 +1312,7 @@ class TrackBrowser(Gtk.Paned):
             item = Gio.MenuItem.new(label, None)
             item.set_action_and_target_value("tracks.collect", GLib.Variant.new_string(target))
             sub.append_item(item)
-        menu.append_submenu("Zur Sammelliste", sub)
+        menu.append_submenu("Auf den Stapel", sub)
 
     # ---------- Tags ----------
     def all_tags(self):
