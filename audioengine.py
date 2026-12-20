@@ -32,6 +32,10 @@ RATE = 48000                     # Abtastrate der Mischung
 MARGIN = 80                      # ms: so weit voraus wird ein Zweig nach einem Sprung eingeplant
 LATENCY = 20                     # ms Spielraum am Mixer
 HEADROOM = 60                    # ms: so weit vor der Zeit bekommt das Ausgabegerät die Daten
+PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
+                                 # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
+                                 # Vorlauf, der am Ausgang verworfen wird – ein Cue auf der Kick
+                                 # bleibt hörbar)
 REQUIRED = ("audiomixer", "uridecodebin", "audioconvert", "audioresample", "volume")
 
 
@@ -49,6 +53,17 @@ def tempo_available():
 
 _COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.BufferCopyFlags.META
              | Gst.BufferCopyFlags.MEMORY) if Gst is not None else 0
+
+
+def _device_clock(element):
+    """Uhr, die das Ausgabegerät bereitstellt (auch in Bins wie autoaudiosink), sonst None."""
+    if isinstance(element, Gst.Bin):
+        for child in element.children:
+            clock = _device_clock(child)
+            if clock is not None:
+                return clock
+        return None
+    return element.provide_clock()
 
 
 def _stretch_rate(rate):
@@ -120,6 +135,13 @@ class Engine:
         self._bus_ids = [bus.connect("message::error", self._on_error),
                          bus.connect("message::latency", self._on_latency)]
         self.pipeline, self.mixer, self._bus = pipeline, mixer, bus
+        # Uhr des Audiogeräts verwenden: autoaudiosink legt das eigentliche Gerät erst beim
+        # Hochfahren an, die Pipeline nähme sonst die Systemuhr – das Gerät würde dann ständig
+        # nachgeführt (verschlucktes Anlaufen, Sprünge, falsche Verzögerung)
+        pipeline.set_state(Gst.State.READY)
+        clock = _device_clock(sink)
+        if clock is not None:
+            pipeline.use_clock(clock)
         pipeline.set_state(Gst.State.PLAYING)
         self._query_latency()
 
@@ -262,6 +284,10 @@ class Channel:
         self._loop = None                        # (Anfang, Ende) in ns
         self._rate = 1.0
         self._clipping = False                   # eigener, gekürzter Puffer wird weitergegeben
+        self._preroll = 0.0                      # Vorlauf (Sekunden Track) des laufenden Sprungs
+        self._skip = 0                           # so viele Samples am Ausgang noch verwerfen
+        self._audible_from = 0                   # Laufzeit, ab der der Sprung zu hören ist
+        self._trimming = False
 
         self.bin = Gst.Bin.new(None)
         decode = Gst.ElementFactory.make("uridecodebin", None)
@@ -344,6 +370,7 @@ class Channel:
                 self._flushed = True
                 self._out_start, self._out_samples = None, 0
                 self._out_segment = self._out_end = None
+                self._skip = 0
         elif kind == Gst.EventType.SEGMENT:
             segment = event.parse_segment().copy()
             with self._lock:
@@ -352,6 +379,12 @@ class Channel:
                     self._flushed = False
                     now = self.engine.running_time() or 0
                     start = now + MARGIN * Gst.MSECOND
+                    # der Vorlauf wird am Ausgang verworfen: die Zielstelle kommt um „start“
+                    rate = abs(segment.applied_rate * segment.rate) or 1.0
+                    lead = int(self._preroll / rate * Gst.SECOND)
+                    self._skip = lead * RATE // Gst.SECOND
+                    self._audible_from = start           # vorher: Vorlauf, nicht zu hören
+                    start -= lead
                     self._mixpad.set_offset(start - segment.to_running_time(Gst.Format.TIME, segment.position))
                     self._segments = [(start, segment)]
                     self._out_start, self._out_samples = None, 0
@@ -383,6 +416,28 @@ class Channel:
         buffer = info.get_buffer()
         if buffer is None:
             return Gst.PadProbeReturn.OK
+        if self._skip and not self._trimming:      # Vorlauf eines Sprungs verwerfen
+            samples = buffer.get_size() // 8
+            if samples <= self._skip:
+                self._skip -= samples
+                if self._out_start is None and buffer.pts not in (-1, Gst.CLOCK_TIME_NONE):
+                    self._out_start = buffer.pts
+                if self._out_start is not None:
+                    self._out_samples += samples   # die Zeit läuft weiter, nur ohne Ton
+                return Gst.PadProbeReturn.DROP
+            rest = buffer.copy_region(_COPY_ALL, self._skip * 8, (samples - self._skip) * 8)
+            rest.pts = buffer.pts
+            if self._out_start is None and buffer.pts not in (-1, Gst.CLOCK_TIME_NONE):
+                self._out_start = buffer.pts
+            if self._out_start is not None:
+                self._out_samples += self._skip
+            self._skip = 0
+            self._trimming = True
+            try:
+                _pad.push(rest)
+            finally:
+                self._trimming = False
+            return Gst.PadProbeReturn.DROP
         if self._out_start is None:
             self._out_start = buffer.pts
         if self._out_start in (-1, Gst.CLOCK_TIME_NONE):
@@ -490,11 +545,13 @@ class Channel:
             return True
         if play:
             self._unblock()
+            self._preroll = min(PREROLL / 1000.0, position)
         else:
             self._block()
+            self._preroll = 0.0                  # angehalten: es wird ohnehin neu gesprungen
         return self._volume.send_event(Gst.Event.new_seek(
             _stretch_rate(rate), Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-            Gst.SeekType.SET, int(position * Gst.SECOND), Gst.SeekType.NONE, -1))
+            Gst.SeekType.SET, int((position - self._preroll) * Gst.SECOND), Gst.SeekType.NONE, -1))
 
     def set_rate(self, rate):
         """Tempo ohne Unterbrechung ändern (greift, sobald das schon Dekodierte gespielt ist).
@@ -554,11 +611,20 @@ class Channel:
         position = None if audible is None else self.position_at(audible)
         return self._hold if position is None else position
 
+    def starting(self):
+        """True, solange ein Sprung noch nicht zu hören ist (die Position steht dann still)."""
+        if self.blocked or not self._ready:
+            return False
+        audible = self.engine.audible_time()
+        return audible is None or self.position_at(audible) is None
+
     def position_at(self, running):
         """Position (Sekunden), die zur Laufzeit `running` (ns, Pipeline) zu hören ist bzw. sein
         wird – über das jeweilige Segment hochgerechnet. None, solange nichts geplant ist."""
         with self._lock:
             segments = list(self._segments)
+            if running < self._audible_from:
+                return None
         current = None
         for start, segment in segments:
             if start <= running:

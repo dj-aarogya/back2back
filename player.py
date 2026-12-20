@@ -329,7 +329,10 @@ class PlayerBar(Gtk.Box):
         Meldung angeglichen. Sprünge (Seek, Loop) werden sofort übernommen."""
         raw = self.position()
         now = time.monotonic()
-        if self._mode != "playing" or self._shown is None:
+        if self._mode != "playing" or self._shown is None or (
+                self._channel is not None and self._channel.starting()):
+            # vor dem Hörbarwerden nicht hochrechnen: sonst liefe die Anzeige vor und würde
+            # zurückgezogen (wirkt wie verschlepptes Anlaufen)
             self._shown = (raw, now)
             return raw
         last, then = self._shown
