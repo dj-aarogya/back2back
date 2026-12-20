@@ -16,7 +16,9 @@ ihn einmal je Album-Exemplar.
 Gespeichert in der Einstellung SETTING als Liste von dicts (siehe entries). Mit SHARED_SETTING
 teilt der Netzwerk-Abgleich die Liste mit den anderen Geräten (netsync).
 """
-from models import FORMATS, split_amount
+import json
+
+from models import FORMAT_LABELS, FORMATS, split_amount
 
 SETTING = "collection_list"
 SHARED_SETTING = "collection_shared"      # Experteneinstellung: im Netzwerk teilen
@@ -98,15 +100,18 @@ def find(items, key):
     return next((e for e in items if entry_key(e) == key), None)
 
 
-def add(items, track, fmt, groups):
+def add(items, track, fmt, groups, signature=None):
     """Ein Album-Exemplar des Albums von track im Format fmt mehr: das erste Exemplar des Tracks,
-    von dem noch nicht alle auf der Liste stehen. True, wenn sich etwas änderte."""
+    von dem noch nicht alle auf der Liste stehen (mit signature nur Exemplare mit genau dieser
+    copy_signature). True, wenn sich etwas änderte."""
     akey = album_key(track)
     group = groups.get(akey, [track])
     for copy in track.copies:
         if copy.status != "owned" or copy.format != fmt:
             continue
         sig = copy_signature(copy)
+        if signature is not None and sig != tuple(signature):
+            continue
         entry = find(items, akey + sig)
         if entry is None:
             items.append(dict(zip(KEY_FIELDS, akey + sig), count=1, value=None))
@@ -117,17 +122,56 @@ def add(items, track, fmt, groups):
     return False
 
 
-def add_tracks(items, tracks, fmt, library_tracks):
-    """Für markierte Tracks: je Album höchstens ein Album-Exemplar mehr. Gibt die Zahl zurück."""
+def add_tracks(items, tracks, fmt, library_tracks, signature=None):
+    """Für markierte Tracks: je Album höchstens ein Album-Exemplar mehr (signature: siehe add).
+    Gibt die Zahl zurück."""
     groups = album_groups(library_tracks)
     done, added = set(), 0
     for track in tracks:
         if album_key(track) in done:
             continue
-        if add(items, track, fmt, groups):
+        if add(items, track, fmt, groups, signature):
             done.add(album_key(track))
             added += 1
     return added
+
+
+def collect_options(tracks):
+    """Auswahl für „Zur Sammelliste“ zu markierten Tracks: [(Beschriftung, Ziel)], Ziel ist JSON
+    für parse_target. Gehören alle zu einem Album: je physischem Exemplar im Besitz (Label und
+    Kat.-Nr. nur, wenn ein Format mehrfach vorkommt); bei mehreren Alben je Format. Leer: keins."""
+    order = {k: i for i, (k, _l) in enumerate(FORMATS)}
+    copies = [c for t in tracks for c in t.copies if c.status == "owned" and c.format in _PHYSICAL]
+    if len({album_key(t) for t in tracks}) > 1:
+        formats = sorted({c.format for c in copies}, key=lambda f: order.get(f, 99))
+        return [(FORMAT_LABELS.get(f, f), json.dumps([f])) for f in formats]
+    sigs = []
+    for copy in copies:
+        sig = copy_signature(copy)
+        if sig not in [s for s, _c in sigs]:
+            sigs.append((sig, copy))
+    sigs.sort(key=lambda sc: order.get(sc[0][0], 99))
+    formats = [sig[0] for sig, _c in sigs]
+    out = []
+    for sig, copy in sigs:
+        label = FORMAT_LABELS.get(sig[0], sig[0])
+        if formats.count(sig[0]) > 1:
+            details = [x for x in (copy.label.strip(), copy.catalog_number.strip(),
+                                   (copy.date_released or "")[:4]) if x]
+            label += f" ({', '.join(details)})" if details else f" ({sigs.index((sig, copy)) + 1})"
+        out.append((label, json.dumps(list(sig))))
+    return out
+
+
+def parse_target(text):
+    """Ziel aus collect_options -> (Format, Signatur oder None)."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return text, None                      # altes Format: nur der Formatschlüssel
+    if isinstance(data, list) and data:
+        return str(data[0]), (tuple(data) if len(data) == 4 else None)       # wie copy_signature
+    return "", None
 
 
 def prune(items, library_tracks):

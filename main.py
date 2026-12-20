@@ -205,7 +205,10 @@ def on_activate(app):
         deck_scroll = Gtk.ScrolledWindow(
             child=mix_view.editors, min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
             propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        deck_revealer.set_child(deck_scroll)
+        deck_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        deck_box.append(Gtk.Separator(css_classes=["b2b-line"]))   # Trennlinie zur Tabelle
+        deck_box.append(deck_scroll)
+        deck_revealer.set_child(deck_box)
         bottom_bar = mix_view                                   # die Decks statt einer Player-Leiste
     except ImportError as err:
         deck_error = str(err)
@@ -1823,9 +1826,10 @@ def on_activate(app):
             collection_view.show_items(items, tracks)        # Zeile entfernt oder geleert
         schedule_save()
 
-    def on_collect_requested(_w, tracks, fmt):
+    def on_collect_requested(_w, tracks, target):
         items = collection.entries(settings)
-        if collection.add_tracks(items, tracks, fmt, all_tracks()):
+        fmt, signature = collection.parse_target(target)
+        if collection.add_tracks(items, tracks, fmt, all_tracks(), signature):
             set_collection(items)
         else:
             show_info("Nichts hinzugefügt",
@@ -2062,6 +2066,7 @@ def on_activate(app):
     paned.set_resize_start_child(False)
     paned.set_shrink_start_child(False)
     paned.set_vexpand(True)
+    paned.add_css_class("b2b-main")                             # Trennlinie (dnd.CSS)
     browser.set_position(as_int(settings.get("browser_height"), 200))   # Höhe der Filtertabellen
     browser.set_filters_visible(settings.get("browser_filters", True))  # ein- oder ausgeklappt
     browser.apply_table_state(settings.get("table"))                    # Spaltenbreiten, Sortierung
@@ -2075,7 +2080,7 @@ def on_activate(app):
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     root.append(paned)
-    root.append(Gtk.Separator())
+    root.append(Gtk.Separator(css_classes=["b2b-line"]))
     root.append(bottom_bar)
     win.set_child(root)
 

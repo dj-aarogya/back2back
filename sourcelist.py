@@ -164,6 +164,12 @@ class SourceList(Gtk.ListView):
         list_click.connect("pressed", self._on_list_right_click)
         self.add_controller(list_click)
 
+        # Pfeil rechts klappt den markierten Eintrag auf, links zu (bzw. springt zum Elternknoten)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+
         self.tree = Gtk.TreeListModel.new(
             self.root, False, False,         # passthrough=False, autoexpand=False
             lambda item: item.children,      # None bei Playlists/Blättern -> keine Kinder
@@ -187,6 +193,32 @@ class SourceList(Gtk.ListView):
         self.add_css_class("navigation-sidebar")
 
         self._setup_context_menu()
+
+    def _on_key(self, _controller, keyval, _code, state):
+        if keyval not in (Gdk.KEY_Right, Gdk.KEY_Left, Gdk.KEY_KP_Right, Gdk.KEY_KP_Left):
+            return False
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return False
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        if isinstance(focus, Gtk.Text):                 # beim Umbenennen bewegen Pfeile den Cursor
+            return False
+        row = self.selection.get_selected_item()
+        if row is None:
+            return False
+        if keyval in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+            if row.is_expandable() and not row.get_expanded():
+                row.set_expanded(True)
+            return True
+        if row.is_expandable() and row.get_expanded():
+            row.set_expanded(False)
+            return True
+        parent = row.get_parent()
+        if parent is not None:                          # schon zu: zum Elternknoten
+            pos = parent.get_position()
+            self.selection.set_selected(pos)
+            self.scroll_to(pos, Gtk.ListScrollFlags.FOCUS, None)
+        return True
 
     # ---------- Zeilen-Widgets ----------
     def _on_setup(self, factory, list_item):
