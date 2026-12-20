@@ -169,7 +169,9 @@ class DeckStrip(Gtk.Box):
 
         # Für die rechte Spalte (setzt MixView): Details-Taste, Tempo, Abbremsen/Sync/Anschieben;
         # bei B in umgekehrter Reihenfolge
-        nudge = Gtk.Box(spacing=4)
+        # hexpand der Sync-Taste nur innerhalb der Reihe: ausdrücklich gesetzt, gibt die Reihe es nicht
+        # nach oben weiter (sonst wüchse die ganze rechte Spalte mit dem Fenster in die Breite)
+        nudge = Gtk.Box(spacing=4, hexpand=False)
         self.sync = Gtk.ToggleButton(label="Sync", hexpand=True)
         self.sync.add_css_class("deck-nudge")
         for label, factor, tip in (("−", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
@@ -184,7 +186,7 @@ class DeckStrip(Gtk.Box):
             nudge.append(button)
             if factor < 0:
                 nudge.append(self.sync)               # zwischen − und +
-        self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=False)
         for widget in ((nudge, self._tempo) if index else (self._tempo, nudge)):
             self.controls.append(widget)
         self._scrub_resume = False
@@ -632,6 +634,11 @@ class MixView(Gtk.Box):
         self._show_mode()
         self._show_sync()
         self.add_tick_callback(lambda _w, _clock: self._tick())     # mit der Bildwiederholung
+        # aktives Deck beim Drücken merken, bevor die Spuren es umstellen (Capture: von außen nach innen)
+        self._active_at_press = None
+        press = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        press.connect("pressed", lambda *_a: setattr(self, "_active_at_press", self.active))
+        self.add_controller(press)
 
     # ---------- Decks ----------
     def set_active(self, index):
@@ -668,17 +675,21 @@ class MixView(Gtk.Box):
         self.set_window(self.window * factor)
 
     def _on_detail_toggled(self, button, index):
-        """Details eines Decks: aktiviert das Deck und öffnet den Bereich; nochmal klicken schließt."""
+        """Details eines Decks. Geschlossen: aktiviert das Deck und öffnet den Bereich. Offen: die Taste
+        des aktiven Decks schließt ihn, die des anderen macht nur dieses Deck aktiv. Maßgeblich ist das
+        aktive Deck beim Drücken (der Druck selbst aktiviert das Deck schon, siehe DeckStrip)."""
         if self._syncing:
             return
-        if button.get_active():
+        was = self.active if self._active_at_press is None else self._active_at_press
+        self._active_at_press = None
+        if not self._details.get_active():
             self.set_active(index)
-            if self._details.get_active():
-                self._sync_details()                 # nur das Deck gewechselt
-            else:
-                self._details.set_active(True)
-        else:
+            self._details.set_active(True)
+        elif index == was:
             self._details.set_active(False)
+        else:
+            self.set_active(index)
+        self._sync_details()                     # Tasten zeigen den Zustand, nicht den Klick
 
     def _sync_details(self):
         """Gedrückt ist die Details-Taste des aktiven Decks, solange der Bereich offen ist."""
