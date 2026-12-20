@@ -753,14 +753,25 @@ class Channel:
             self._active = False
         if not self._ready:
             return
-        segment = self._src.get_sticky_event(Gst.EventType.SEGMENT, 0)
-        self._src.push_event(Gst.Event.new_flush_start())
-        self._src.push_event(Gst.Event.new_flush_stop(True))
-        # Der Flush nimmt dem Ausgang auch das Segment, der Dekoder davor liefert aber noch einen
-        # Puffer nach (bis zur Sperre) – ohne Segment warnte GStreamer („Got data flow before
-        # segment event“). Das Segment allein macht den Mixer-Eingang nicht wieder aktiv
-        if segment is not None:
-            self._src.push_event(segment)
+        # Erst wenn gerade kein Puffer zum Mixer unterwegs ist (die Sperre steht schon): Ein
+        # Puffer, der danach am Mixer ankäme, fände dort kein Segment mehr („Got data flow before
+        # segment event“). Geleert wird nur der Mixer-Eingang; der Ausgang des Zweigs behält sein
+        # Segment, das danach auch wieder an den Mixer geht – ein Segment allein macht den
+        # Eingang nicht wieder aktiv
+        self._src.add_probe(Gst.PadProbeType.IDLE, self._flush_mixpad)
+
+    def _flush_mixpad(self, _pad, _info):
+        with self._lock:
+            skip = self._active or self._released     # inzwischen neu gestartet oder abgebaut
+            segment = self._out_segment              # das Segment, das der Mixer zuletzt bekam
+        if not skip:
+            event = Gst.Event.new_segment(segment) if segment is not None else \
+                self._src.get_sticky_event(Gst.EventType.SEGMENT, 0)
+            self._mixpad.send_event(Gst.Event.new_flush_start())
+            self._mixpad.send_event(Gst.Event.new_flush_stop(True))
+            if event is not None:
+                self._mixpad.send_event(event)
+        return Gst.PadProbeReturn.REMOVE
 
     def position(self):
         """Abspielposition in Sekunden, wie sie gerade zu hören ist."""
