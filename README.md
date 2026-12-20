@@ -41,7 +41,23 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.
 - Bis zu 8 Hot Cues und 8 Memory Cues.
-- Deck unter der Track-Tabelle zum Vorhören und Setzen von Cues.
+- Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
+  (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
+- Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
+  „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
+  bediente Deck, X wechselt es.
+- Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben (bis ±50 %, der
+  Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Die Tonhöhe bleibt dabei immer gleich (Keylock).
+- Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
+  bleiben synchron, Loops laufen lückenlos.
+- Sync (Taste zwischen ◀ und ▶ oder S): Das Deck übernimmt über das Beatgrid das Tempo des anderen
+  Decks (bei Bedarf doppelt oder halb so schnell); beide Pitch-Fader steuern dann das gemeinsame
+  Tempo. Bei einem dynamischen Beatgrid (schwankendes Tempo) folgt es dem Tempo an der jeweiligen
+  Stelle; die BPM-Anzeige zeigt das Tempo an der Abspielposition. Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. Mit
+  ◀/▶ lässt sich der Versatz von Hand korrigieren, er bleibt dann. Hält das andere Deck an, geht
+  Sync aus.
+- Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
+  unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät).
 
 **Käufe**
 - Download-Ordner für Beatport, Bandcamp und Tidal festlegen.

@@ -1,0 +1,857 @@
+"""Gemeinsame Audio-Engine für alle Decks: eine GStreamer-Pipeline, ein Mixer, eine Ausgabe.
+
+Jedes Deck ist ein Zweig (Datei → Dekoder → scaletempo → Lautstärke) am selben Mixer
+(audiomixer). Es gibt nur eine Ausgabe und damit nur eine Uhr: Die Decks laufen sampelgenau
+gleich schnell, ohne dass eine Ausgabe einer fremden Uhr nachgeführt werden muss (das knackt
+oder leiert). Die Audio-Verarbeitung läuft in GStreamers eigenen Threads, nicht in Python.
+
+Der Mixer arbeitet „live“: Er gibt im Takt der Uhr aus und wartet nicht auf Zweige, die gerade
+keine Daten liefern (pausierte Decks). Ein Zweig, der springt (Flush-Seek), bekommt am Mixer
+einen Versatz (Pad-Offset), sodass seine neuen Daten „ab jetzt“ eingeplant werden.
+
+Die Abspielposition eines Decks ergibt sich aus der Uhr der Pipeline, der Latenz der Ausgabe und
+den Segmenten, die der Zweig in den Mixer geschickt hat; so sind die Positionen beider Decks
+direkt vergleichbar.
+"""
+import os
+import threading
+
+import gi
+from gi.repository import GLib
+
+try:
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+    Gst.init(None)
+    HAVE_GST = True
+except (ValueError, ImportError):
+    Gst = None
+    HAVE_GST = False
+
+RATE = 48000                     # Abtastrate der Mischung
+# Latenz-Stufen (Experteneinstellung): ms Vorlauf beim Einplanen eines Sprungs (so weit voraus
+# muss der Dekoder liefern), ms Vorrat für das Ausgabegerät (clocksync), die Puffergröße, die
+# beim Gerät angefragt wird (None: dessen Standard, bei PulseAudio 200 ms), und ms Spielraum am
+# Mixer: so lange wartet er auf ein Deck, das unter Last (Rechner beschäftigt) zu spät liefert –
+# danach mischt er ohne dessen Ton weiter (Aussetzer)
+LATENCY_MODES = {"low": (40, 30, 40, 20), "normal": (80, 60, None, 40), "high": (120, 150, None, 80)}
+DEFAULT_LATENCY = "normal"
+PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
+                                 # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
+                                 # Vorlauf, der am Ausgang verworfen wird – ein Cue auf der Kick
+                                 # bleibt hörbar)
+REQUIRED = ("audiomixer", "uridecodebin", "audioconvert", "audioresample", "volume")
+
+
+def missing_elements():
+    """Namen fehlender GStreamer-Elemente (leer = alles da)."""
+    if not HAVE_GST:
+        return list(REQUIRED)
+    return [name for name in REQUIRED if Gst.ElementFactory.find(name) is None]
+
+
+def tempo_available():
+    """Tempo ändern geht nur mit scaletempo (hält dabei die Tonhöhe)."""
+    return HAVE_GST and Gst.ElementFactory.find("scaletempo") is not None
+
+
+_COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.BufferCopyFlags.META
+             | Gst.BufferCopyFlags.MEMORY) if Gst is not None else 0
+
+
+DRIFT_TOLERANCE = 200                    # ms, siehe _configure_device
+MAP_KEEP = 1.5                          # s: so lange nach ihrem Ende bleiben Einträge im Plan (> Latenz)
+MAP_LIMIT = 64                          # höchstens so viele Einträge im Plan der Positionen (Channel._map)
+
+
+def _configure_device(element, ms=None):
+    """Audiogerät einstellen (auch in Bins wie autoaudiosink): Puffergröße `ms` (None = Standard)
+    und Toleranz beim Nachführen. Das Gerät wird der Systemuhr nachgeführt; ab der halben Toleranz
+    Abweichung springt es (hörbar). Der Standard (40 ms) ist zu knapp: Die Zeitangabe von
+    PulseAudio, vor allem über PipeWire, schwankt sägezahnartig um 10–20 ms und mehr – das Gerät
+    sprang alle paar Sekunden, die Wiedergabe klang zerhackt. Echte Abweichung der Uhren
+    (typisch < 0,1 ‰) erreicht 100 ms erst nach einer guten Viertelstunde."""
+    if isinstance(element, Gst.Bin):
+        for child in element.children:
+            _configure_device(child, ms)
+        return
+    if element.find_property("drift-tolerance") is not None:
+        element.set_property("drift-tolerance", DRIFT_TOLERANCE * 1000)
+    if ms and element.find_property("buffer-time") is not None:
+        element.set_property("buffer-time", ms * 1000)
+        if element.find_property("latency-time") is not None:
+            element.set_property("latency-time", min(10, ms // 4) * 1000)
+
+
+def _stretch_rate(rate):
+    """Tempo für scaletempo, nie genau 1: bei 1 schaltet es auf Durchreichen, und jeder Wechsel
+    zwischen den Betriebsarten verschiebt das Deck um einige 10 ms (Puffer wird verworfen bzw.
+    neu gefüllt) – beim Loslassen von Anschieben/Bremsen, an Schleifen. So läuft es immer mit
+    derselben Verzögerung. Abweichung: 0,4 ms pro Stunde."""
+    return 1.0 + 1e-7 if rate == 1.0 else rate
+
+
+_stretching = None                       # scaletempo vorhanden (einmal nachgesehen)
+
+
+def stretch_delay(rate):
+    """Wie viel später (ns) der Ton durch scaletempo kommt, als die Zeitstempel sagen – im Mittel:
+    Das Verfahren (WSOLA) verschiebt jedes Stück um bis zu einige ms, damit die Übergänge passen.
+    Gemessen mit Klicktracks (GStreamer 1.24, Standardwerte von scaletempo): 39 ms bei Tempo 0.84,
+    37 ms bei 1.0, 34 ms bei 1.16, je Start bis zu ±10 ms gestreut. Ohne Ausgleich lägen zwei Decks
+    mit verschiedenem Tempo nach Sync um einige ms auseinander, und die Anzeige liefe dem Ton voraus."""
+    global _stretching
+    if _stretching is None:
+        _stretching = tempo_available()
+    if not _stretching:
+        return 0
+    return int((0.0345 - 0.017 * (abs(rate) - 1.0)) * Gst.SECOND)
+
+
+def _caps():
+    return Gst.Caps.from_string(f"audio/x-raw,format=F32LE,layout=interleaved,channels=2,rate={RATE}")
+
+
+class Engine:
+    """Die eine Pipeline. Über get() erreichbar; wird beim ersten Deck aufgebaut."""
+
+    def __init__(self, make_sink):
+        self._make_sink = make_sink              # Funktion: Gerätename -> Element oder None
+        self._device = ""
+        self._channels = set()
+        self._players = []                       # Besitzer der Zweige (für Gerätewechsel)
+        self._latency = 0
+        self.pipeline = None
+        self.margin, self.headroom, self._buffer, self._wait = LATENCY_MODES[_latency_mode]
+        self._build()
+
+    # ---------- Aufbau ----------
+    def _build(self):
+        pipeline = Gst.Pipeline.new("decks")
+        # force-live: im Takt der Uhr mischen, ohne auf pausierte Zweige zu warten
+        mixer = Gst.ElementFactory.make("audiomixer", "mixer")
+        if mixer.find_property("force-live") is not None:
+            mixer = Gst.parse_launch("audiomixer name=mixer force-live=true")
+            silence = None
+        else:                                    # ältere GStreamer: eine stille Live-Quelle
+            silence = Gst.parse_launch("audiotestsrc is-live=true wave=silence")
+        if mixer.find_property("ignore-inactive-pads") is not None:
+            mixer.set_property("ignore-inactive-pads", True)
+        # Spielraum: wartet der Mixer kurz auf ein Deck (Pause, Sprung), kommt die Ausgabe
+        # trotzdem rechtzeitig – sonst ruckt das andere Deck
+        mixer.set_property("latency", self._wait * Gst.MSECOND)
+        capsfilter = Gst.ElementFactory.make("capsfilter", None)
+        capsfilter.set_property("caps", _caps())
+        convert = Gst.ElementFactory.make("audioconvert", None)
+        resample = Gst.ElementFactory.make("audioresample", None)
+        sink = self._make_sink(self._device) or Gst.ElementFactory.make("autoaudiosink", None)
+        # Takt vor dem Ausgang: Audiogeräte nehmen Daten auf Vorrat an (Ringpuffer, oft 200 ms
+        # und mehr). Ohne Takt mischte der Mixer so weit voraus – Pause, Cue und Tempo griffen
+        # erst nach diesem Vorrat. clocksync gibt nur „headroom“ ms vor der Zeit weiter
+        pace = Gst.ElementFactory.make("clocksync", None)
+        if pace is not None:
+            pace.set_property("ts-offset", -self.headroom * Gst.MSECOND)
+        else:
+            pace = Gst.ElementFactory.make("identity", None)
+        for element in (mixer, capsfilter, convert, resample, pace, sink):
+            pipeline.add(element)
+        mixer.link(capsfilter)
+        capsfilter.link(convert)
+        convert.link(resample)
+        resample.link(pace)
+        pace.link(sink)
+        if silence is not None:
+            pipeline.add(silence)
+            silence.link(mixer)
+        bus = pipeline.get_bus()
+        bus.add_signal_watch()
+        # „Segment fertig“ (Ende einer Schleife) kommt nicht über den Bus: die Pipeline fasst diese
+        # Meldungen aller Zweige zusammen; Channel liest stattdessen das Ereignis im eigenen Zweig
+        self._bus_ids = [bus.connect("message::error", self._on_error),
+                         bus.connect("message::latency", self._on_latency)]
+        self.pipeline, self.mixer, self._bus = pipeline, mixer, bus
+        # Immer die Systemuhr: clocksync hält die Daten bis kurz vor ihrer Zeit zurück. Eine Uhr,
+        # die erst mit den Daten im Gerät läuft (pipewiresink u. a.), stünde dann still – die
+        # Ausgabe hinge oder liefe stockend und verzerrt. Das Gerät wird der Systemuhr nachgeführt
+        pipeline.use_clock(Gst.SystemClock.obtain())
+        pipeline.set_state(Gst.State.READY)
+        _configure_device(sink, self._buffer)
+        pipeline.set_state(Gst.State.PLAYING)
+        self._query_latency()
+
+    def _teardown(self):
+        if self.pipeline is None:
+            return
+        self.pipeline.set_state(Gst.State.NULL)
+        for handler in self._bus_ids:
+            self._bus.disconnect(handler)
+        self._bus.remove_signal_watch()
+        self.pipeline = None
+
+    def shutdown(self):
+        self._teardown()
+
+    # ---------- Ausgabegerät ----------
+    def add_player(self, player):
+        if player not in self._players:
+            self._players.append(player)
+
+    def set_device(self, name):
+        """Ausgabegerät wechseln: Pipeline neu aufbauen; die Decks spielen an derselben Stelle weiter."""
+        name = name or ""
+        if name == self._device:
+            return
+        self._device = name
+        self._rebuild()
+
+    def set_latency_mode(self, mode):
+        """Latenz-Stufe wechseln (siehe LATENCY_MODES); baut die Pipeline neu auf."""
+        values = LATENCY_MODES.get(mode, LATENCY_MODES[DEFAULT_LATENCY])
+        if values == (self.margin, self.headroom, self._buffer, self._wait):
+            return
+        self.margin, self.headroom, self._buffer, self._wait = values
+        self._rebuild()
+
+    def _rebuild(self):
+        """Pipeline neu aufbauen; die Decks spielen an derselben Stelle weiter."""
+        states = [(player, player._engine_snapshot()) for player in self._players]
+        for player, _state in states:
+            player._engine_drop()
+        self._teardown()
+        self._channels.clear()
+        self._latency = 0
+        self._build()
+        for player, state in states:
+            player._engine_restore(state)
+
+    # ---------- Zeit ----------
+    def running_time(self):
+        """Laufzeit der Pipeline in ns (gleiche Basis für alle Zweige); None vor dem Start."""
+        clock = self.pipeline.get_clock() if self.pipeline is not None else None
+        if clock is None:
+            return None
+        return clock.get_time() - self.pipeline.get_base_time()
+
+    def audible_time(self):
+        """Laufzeit, die gerade zu hören ist (Laufzeit minus Latenz der Ausgabe)."""
+        now = self.running_time()
+        if now is None:
+            return None
+        if not self._latency:
+            self._query_latency()
+        return now - self._latency
+
+    def _query_latency(self):
+        """Latenz der Ausgabe bestimmen und der Pipeline fest vorgeben. Der Mixer meldet seine
+        (Spielraum + Pufferlänge) als „nicht live“, weil kein Zweig live ist – die Pipeline
+        rechnete sonst mit 0, und jedes kurze Warten des Mixers käme zu spät beim Ausgang an."""
+        latency = 0
+        for pad_or_bin in (self.mixer.get_static_pad("src"), self.pipeline):
+            query = Gst.Query.new_latency()
+            if pad_or_bin.query(query):
+                latency = max(latency, query.parse_latency()[1])
+        if latency and self.pipeline.get_latency() != latency:
+            self.pipeline.set_latency(latency)
+            self.pipeline.recalculate_latency()
+        self._latency = latency
+
+    def _on_latency(self, _bus, message):
+        self.pipeline.recalculate_latency()
+        self._query_latency()
+
+    # ---------- Zweige ----------
+    def add_channel(self, channel):
+        self._channels.add(channel)
+
+    def remove_channel(self, channel):
+        self._channels.discard(channel)
+
+    def _channel_of(self, message):
+        for channel in self._channels:
+            if message.src is channel.bin or message.src.has_ancestor(channel.bin):
+                return channel
+        return None
+
+    def _on_error(self, _bus, message):
+        err, _debug = message.parse_error()
+        channel = self._channel_of(message)
+        if channel is not None:
+            channel.failed(err.message)
+        else:                                    # Ausgabe oder Mixer: betrifft alle
+            for player in self._players:
+                player._engine_failed(err.message)
+
+
+_engine = None
+_latency_mode = DEFAULT_LATENCY
+
+
+def set_latency_mode(mode):
+    """Latenz-Stufe für die Engine (gilt sofort oder beim Aufbau)."""
+    global _latency_mode
+    _latency_mode = mode if mode in LATENCY_MODES else DEFAULT_LATENCY
+    if _engine is not None:
+        _engine.set_latency_mode(_latency_mode)
+
+
+def get(make_sink):
+    global _engine
+    if _engine is None:
+        _engine = Engine(make_sink)
+    return _engine
+
+
+def shutdown():
+    global _engine
+    if _engine is not None:
+        _engine.shutdown()
+        _engine = None
+
+
+class Channel:
+    """Ein Zweig der Engine für eine Datei. Angehalten (pausiert, gestoppt, eben geladen) ist der
+    Zweig blockiert: Er dekodiert nichts weiter, der Mixer spielt für ihn Stille. Abspielen ist
+    immer ein Sprung an die gewünschte Stelle (mit Flush), damit die Daten neu eingeplant werden.
+
+    Schleifen schneidet der Zweig selbst: Der Dekoder läuft ohne Ende; erreicht er das Schleifenende,
+    wird dort abgeschnitten und ohne Flush zum Anfang gesprungen. Bis das neue Segment kommt, wird
+    verworfen, was der Dekoder noch liefert (MP3-Dekoder geben nach einem Seek erst noch alte
+    Frames aus). Ende verschieben oder Schleife beenden braucht so gar keinen Seek.
+
+    Rückrufe (im GTK-Thread): on_eos(), on_error(Text)."""
+
+    def __init__(self, engine, path, on_eos, on_error):
+        self.engine = engine
+        self._on_eos, self._on_error = on_eos, on_error
+        self._lock = threading.Lock()
+        # Was wann zu hören ist: [(Laufzeit inkl. Versatz, Position in ns, Tempo)] – ab der Laufzeit
+        # läuft die Position mit dem Tempo weiter
+        self._map = []
+        self._last_segment = None                # zuletzt gesehenes Segment am Ausgang
+        self._wrap_from = {}                     # Seek ohne Flush (seqnum) -> Position, bis zu der vorher dekodiert war
+        self._flushed = True                     # nächstes Segment bekommt einen neuen Versatz
+        self._hold = 0.0                         # Position, solange blockiert / bis es losgeht
+        self._block_id = None
+        self._ready = False                      # erster Puffer ist da: Sprünge möglich
+        self._active = False                     # der letzte Sprung soll spielen (nicht angehalten)
+        self._pending = None                     # (Position, Tempo, abspielen)
+        self._released = False
+        self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
+        self._out_segment = None                 # Segment am Mixer (das nach dem Sprung)
+        self._out_end = None                     # Laufzeit (inkl. Versatz) bis zu der dekodiert ist
+        self._in_end = None                      # Position (ns), bis zu der der Dekoder geliefert hat
+        self._waiting = False                    # Seek ohne Flush unterwegs: bis zum Segment verwerfen
+        self._loop = None                        # (Anfang, Ende) in ns
+        self._rate = 1.0
+        self._clipping = False                   # eigener, gekürzter Puffer wird weitergegeben
+        self._preroll = 0.0                      # Vorlauf (Sekunden Track) des laufenden Sprungs
+        self._skip = 0                           # so viele Samples am Ausgang noch verwerfen
+        self._audible_from = 0                   # Laufzeit, ab der der Sprung zu hören ist
+        self._start_at = None                    # gewünschte Laufzeit der Zielstelle (Sync) oder None
+        self._trimming = False
+
+        self.bin = Gst.Bin.new(None)
+        decode = Gst.ElementFactory.make("uridecodebin", None)
+        decode.set_property("uri", GLib.filename_to_uri(os.path.abspath(path), None))
+        convert = Gst.ElementFactory.make("audioconvert", None)
+        resample = Gst.ElementFactory.make("audioresample", None)
+        incaps = Gst.ElementFactory.make("capsfilter", None)     # festes Format: Schneiden geht
+        incaps.set_property("caps", _caps())                     # nach Samples
+        tempo = Gst.ElementFactory.make("scaletempo", None) or Gst.ElementFactory.make("identity", None)
+        convert2 = Gst.ElementFactory.make("audioconvert", None)
+        resample2 = Gst.ElementFactory.make("audioresample", None)
+        capsfilter = Gst.ElementFactory.make("capsfilter", None)
+        capsfilter.set_property("caps", _caps())
+        self._volume = Gst.ElementFactory.make("volume", None)
+        chain = (convert, resample, incaps, tempo, convert2, resample2, capsfilter, self._volume)
+        self.bin.add(decode)
+        for element in chain:
+            self.bin.add(element)
+        for left, right in zip(chain, chain[1:]):
+            left.link(right)
+        decode.connect("pad-added", self._on_pad_added, convert.get_static_pad("sink"))
+        self._src = Gst.GhostPad.new("src", self._volume.get_static_pad("src"))
+        self.bin.add_pad(self._src)
+        self._src.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM | Gst.PadProbeType.EVENT_FLUSH,
+                            self._on_event)
+        self._src.add_probe(Gst.PadProbeType.BUFFER, self._on_buffer)
+        # Vorrat von scaletempo mitzählen: Es leert ihn bei einem Sprung (Flush) nicht, gibt danach
+        # also erst alten Ton aus. Hinein gehen Samples, heraus Samples mal Tempo
+        self._held = 0.0                         # Samples (Eingang), die scaletempo gerade hält
+        self._held_rate = 1.0                    # Tempo, mit dem scaletempo gerade ausgibt
+        self._held_start = 0                     # Anfang des Eingangssegments (scaletempo schneidet davor ab)
+        self._full = self._stride = float("inf")
+        if tempo.get_factory() is not None and tempo.get_factory().get_name() == "scaletempo":
+            # voller Vorrat (Suchfenster + Schritt + Überlappung) und Schritt, in Samples
+            self._stride = tempo.get_property("stride") * RATE / 1000.0
+            self._full = (tempo.get_property("search") * RATE / 1000.0 + self._stride
+                          + int(self._stride * tempo.get_property("overlap")))
+            tempo.get_static_pad("sink").add_probe(
+                Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_stretch_in)
+            tempo.get_static_pad("src").add_probe(
+                Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_stretch_out)
+        self._in = incaps.get_static_pad("src")
+        self._in.add_probe(Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM
+                           | Gst.PadProbeType.EVENT_FLUSH, self._on_decoded)
+        self._block()                            # bis abgespielt wird: nur den ersten Puffer holen
+
+        engine.pipeline.add(self.bin)
+        self._mixpad = engine.mixer.request_pad_simple("sink_%u")
+        self._src.link(self._mixpad)
+        engine.add_channel(self)
+        self.bin.sync_state_with_parent()
+
+    @staticmethod
+    def _on_pad_added(_decode, pad, target):
+        caps = pad.get_current_caps() or pad.query_caps(None)
+        if caps is not None and caps.get_size() and caps.get_structure(0).get_name().startswith("audio/"):
+            if not target.is_linked():
+                pad.link(target)
+
+    # ---------- Blockieren ----------
+    def _block(self):
+        if self._block_id is None:
+            self._block_id = self._src.add_probe(
+                Gst.PadProbeType.BLOCK | Gst.PadProbeType.BUFFER | Gst.PadProbeType.BUFFER_LIST,
+                self._on_blocked)
+
+    def _unblock(self):
+        if self._block_id is not None:
+            self._src.remove_probe(self._block_id)
+            self._block_id = None
+
+    @property
+    def blocked(self):
+        return self._block_id is not None
+
+    def _on_blocked(self, _pad, _info):
+        if not self._ready:
+            self._ready = True
+            GLib.idle_add(self._run_pending)
+        return Gst.PadProbeReturn.OK             # bleibt blockiert, bis der Probe entfernt wird
+
+    def _run_pending(self):
+        pending, self._pending = self._pending, None
+        if pending is not None and not self._released:
+            self.seek(*pending)
+        return GLib.SOURCE_REMOVE
+
+    # ---------- Ereignisse aus dem Zweig (Streaming-Thread) ----------
+    def _on_event(self, _pad, info):
+        event = info.get_event()
+        kind = event.type
+        if kind == Gst.EventType.FLUSH_STOP:
+            with self._lock:
+                self._map = []
+                self._last_segment = None
+                self._flushed = True
+                self._out_start, self._out_samples = None, 0
+                self._out_segment = self._out_end = None
+                self._skip = 0
+        elif kind == Gst.EventType.SEGMENT:
+            segment = event.parse_segment().copy()
+            with self._lock:
+                if self._flushed and self._active:
+                    # nach einem Sprung: Segmentanfang „jetzt + Rand“ spielen
+                    self._flushed = False
+                    now = self.engine.running_time() or 0
+                    earliest = now + self.engine.margin * Gst.MSECOND
+                    # Die Zielstelle kommt um „target“: frühestens jetzt + Rand, oder zu der Laufzeit,
+                    # die seek(at=…) verlangt hat (Sync). Der Vorlauf davor wird am Ausgang verworfen;
+                    # kommt der Sprung zu spät für „at“, wird entsprechend mehr verworfen – die
+                    # Stelle liegt dann trotzdem genau dort, wo sie zu dieser Zeit sein soll
+                    target = self._start_at
+                    if target is None or not earliest - 5 * Gst.SECOND < target < earliest + 5 * Gst.SECOND:
+                        target = earliest
+                    rate = abs(segment.applied_rate * segment.rate) or 1.0
+                    lead = int(self._preroll / rate * Gst.SECOND)
+                    # vor dem neuen Ton kommt, was scaletempo noch vom alten hält (mit dem neuen Tempo)
+                    # Mehr als den vollen Vorrat hält scaletempo nie: Kam kurz vor dem Flush noch
+                    # ein Puffer hinein, hat es dafür schon einen Schritt gerechnet (und den Vorrat
+                    # verkürzt); die Ausgabe ging im Flush verloren und wurde nicht mitgezählt
+                    held = max(0.0, self._held)
+                    while held >= self._full:
+                        held -= self._stride * self._held_rate
+                    self._held = held
+                    stale = int(held / RATE / rate * Gst.SECOND)
+                    first = max(target, earliest)        # ab hier zu hören
+                    start = target - lead - stale        # hier käme das erste Sample nach dem Sprung
+                    self._skip = (first - start) * RATE // Gst.SECOND     # alter Ton und Vorlauf
+                    self._audible_from = first
+                    self._mixpad.set_offset(start - segment.to_running_time(Gst.Format.TIME, segment.position))
+                    # zu hören ist der Segmentanfang nach dem alten Ton, um die Verzögerung von
+                    # scaletempo später
+                    self._map = [(start + stale + stretch_delay(rate), segment.position, rate)]
+                    self._last_segment = segment
+                    # Bezug ist der Segmentanfang, nicht der Zeitstempel des ersten Puffers: den rechnet
+                    # scaletempo aus dem Eingangspuffer, der seinen Vorrat gefüllt hat – je nach dessen
+                    # Größe liegt er bis zu einer Pufferlänge (oft 10,7 ms) hinter dem Anfang
+                    self._out_start, self._out_samples = segment.position, 0
+                    self._out_segment = segment
+                elif self._last_segment is not None and self._last_segment.is_equal(segment):
+                    # dasselbe Segment noch einmal: verworfene „sticky“ Ereignisse schickt das Pad
+                    # vor jedem Puffer erneut
+                    return Gst.PadProbeReturn.DROP
+                elif not self._flushed:          # Fortsetzung (Schleife, Tempo): nahtlos dahinter
+                    # Start = Ende dessen, was schon am Mixer ist (die Puffer werden lückenlos
+                    # dahinter gestempelt); die Basis des Segments ist nicht bei jedem Dekoder
+                    # fortlaufend (MP3 beginnt nach Seeks ohne Flush wieder bei 0)
+                    # scaletempo spielt danach erst seinen Vorrat an bisherigem Ton aus, schon mit dem
+                    # neuen Tempo; die neue Stelle kommt, wenn er leer ist. Der Vorrat ist der Abstand
+                    # zwischen dem, was hier am Ausgang zu hören ist, und dem, wie weit vorher dekodiert
+                    # war. Bei einem Tempowechsel geht der Ton so nahtlos weiter, bei einer Schleife
+                    # springt er, wenn der Vorrat aufgebraucht ist
+                    rate = abs(segment.applied_rate * segment.rate) or 1.0
+                    start = self._out_end
+                    if start is None:
+                        start = segment.to_running_time(Gst.Format.TIME, segment.position) \
+                            + self._mixpad.get_offset()
+                    here = self._map_at(start)
+                    until = self._wrap_from.pop(event.get_seqnum(), None)
+                    entries = []
+                    if here is not None and until is not None and until > here:
+                        entries.append((start, here, rate))
+                        start += int((until - here) / rate)
+                    entries.append((start, segment.position, rate))
+                    self._map = self._prune(self._map + entries)
+                    self._last_segment = segment
+                    # nicht weitergeben: der Mixer bleibt im Segment nach dem Sprung, die Puffer
+                    # werden fortlaufend gestempelt (siehe _on_buffer)
+                    return Gst.PadProbeReturn.DROP
+        elif kind == Gst.EventType.EOS:
+            GLib.idle_add(self._emit_eos)
+        return Gst.PadProbeReturn.OK
+
+    def _on_buffer(self, _pad, info):
+        """Stempelt die Puffer seit dem letzten Sprung lückenlos hintereinander. scaletempo gibt
+        den Ton durchgehend aus, setzt aber an jeder Segmentgrenze (Schleife, Tempowechsel) die
+        Zeitstempel neu an – der Mixer sähe Überlappungen und Lücken (hörbare Aussetzer)."""
+        buffer = info.get_buffer()
+        if buffer is None:
+            return Gst.PadProbeReturn.OK
+        if self._skip and not self._trimming:      # Vorlauf eines Sprungs verwerfen
+            samples = buffer.get_size() // 8
+            if samples <= self._skip:
+                self._skip -= samples
+                if self._out_start is None and buffer.pts not in (-1, Gst.CLOCK_TIME_NONE):
+                    self._out_start = buffer.pts
+                if self._out_start is not None:
+                    self._out_samples += samples   # die Zeit läuft weiter, nur ohne Ton
+                return Gst.PadProbeReturn.DROP
+            rest = buffer.copy_region(_COPY_ALL, self._skip * 8, (samples - self._skip) * 8)
+            rest.pts = buffer.pts
+            if self._out_start is None and buffer.pts not in (-1, Gst.CLOCK_TIME_NONE):
+                self._out_start = buffer.pts
+            if self._out_start is not None:
+                self._out_samples += self._skip
+            self._skip = 0
+            self._trimming = True
+            try:
+                _pad.push(rest)
+            finally:
+                self._trimming = False
+            return Gst.PadProbeReturn.DROP
+        if self._out_start is None:
+            self._out_start = buffer.pts
+        if self._out_start in (-1, Gst.CLOCK_TIME_NONE):
+            return Gst.PadProbeReturn.OK
+        samples = buffer.get_size() // 8           # F32LE, 2 Kanäle
+        buffer.pts = self._out_start + self._out_samples * Gst.SECOND // RATE
+        buffer.duration = (self._out_samples + samples) * Gst.SECOND // RATE \
+            - self._out_samples * Gst.SECOND // RATE
+        self._out_samples += samples
+        if self._out_segment is not None:
+            end = self._out_segment.to_running_time(Gst.Format.TIME, buffer.pts + buffer.duration)
+            if end not in (-1, Gst.CLOCK_TIME_NONE):
+                self._out_end = end + self._mixpad.get_offset()
+        return Gst.PadProbeReturn.OK
+
+    def _on_stretch_in(self, _pad, info):
+        if info.type & Gst.PadProbeType.BUFFER:
+            buffer = info.get_buffer()
+            if buffer is not None:
+                samples = buffer.get_size() // 8
+                if buffer.pts not in (-1, Gst.CLOCK_TIME_NONE) and buffer.pts < self._held_start:
+                    samples -= (self._held_start - buffer.pts) * RATE // Gst.SECOND   # wird abgeschnitten
+                with self._lock:
+                    self._held += max(0, samples)
+        elif info.get_event().type == Gst.EventType.SEGMENT:
+            self._held_start = info.get_event().parse_segment().start
+        return Gst.PadProbeReturn.OK
+
+    def _on_stretch_out(self, _pad, info):
+        if info.type & Gst.PadProbeType.BUFFER:
+            buffer = info.get_buffer()
+            if buffer is not None:
+                # Nach jeder Ausgabe hält scaletempo weniger als seinen vollen Vorrat (Suchfenster +
+                # Schritt + Überlappung), aber höchstens einen Schritt weniger: Zählfehler (etwa ein
+                # MP3-Frame, den scaletempo abschneidet) bleiben so begrenzt
+                with self._lock:
+                    self._held -= buffer.get_size() // 8 * self._held_rate
+                    self._held = min(self._full, max(self._full - self._stride * self._held_rate,
+                                                     self._held))
+        elif info.get_event().type == Gst.EventType.SEGMENT:
+            segment = info.get_event().parse_segment()
+            self._held_rate = abs(segment.applied_rate * segment.rate) or 1.0
+        return Gst.PadProbeReturn.OK
+
+    def _on_decoded(self, pad, info):
+        """Vor scaletempo (Streaming-Thread): merkt, wie weit der Dekoder ist, schneidet am
+        Schleifenende und verwirft nach Seeks ohne Flush bis zum neuen Segment."""
+        if info.type & Gst.PadProbeType.BUFFER:
+            if self._clipping:
+                return Gst.PadProbeReturn.OK
+            buffer = info.get_buffer()
+            if buffer is None or buffer.pts in (-1, Gst.CLOCK_TIME_NONE):
+                return Gst.PadProbeReturn.OK
+            pts = buffer.pts
+            end = pts + buffer.get_size() // 8 * Gst.SECOND // RATE
+            clipped = None
+            with self._lock:
+                if self._waiting:
+                    return Gst.PadProbeReturn.DROP
+                loop = self._loop
+                if loop is not None and end > loop[1] and pts < loop[1] + Gst.MSECOND:
+                    keep = (loop[1] - pts) * RATE // Gst.SECOND if loop[1] > pts else 0
+                    if keep > 0:
+                        clipped = buffer.copy_region(_COPY_ALL, 0, keep * 8)
+                        clipped.pts = pts
+                        clipped.duration = keep * Gst.SECOND // RATE
+                    self._in_end = loop[1]
+                    self._wrap(loop[0])
+                elif loop is not None and pts >= loop[1]:
+                    # schon hinter dem Ende (Schleife später gesetzt): an die passende Stelle
+                    self._in_end = pts
+                    self._wrap(loop[0] + (pts - loop[0]) % (loop[1] - loop[0]))
+                    return Gst.PadProbeReturn.DROP
+                else:
+                    self._in_end = end
+                    return Gst.PadProbeReturn.OK
+            if clipped is not None:
+                self._clipping = True
+                try:
+                    pad.push(clipped)
+                finally:
+                    self._clipping = False
+            return Gst.PadProbeReturn.DROP
+        event = info.get_event()
+        if event.type == Gst.EventType.FLUSH_STOP:
+            with self._lock:
+                self._in_end = None
+                self._waiting = False
+        elif event.type == Gst.EventType.SEGMENT:
+            segment = event.parse_segment()
+            with self._lock:
+                if self._waiting:
+                    self._waiting = False
+                if self._in_end is not None:     # Seek ohne Flush: bis hierher war dekodiert
+                    self._wrap_from[event.get_seqnum()] = self._in_end
+                    if len(self._wrap_from) > 16:
+                        self._wrap_from.pop(next(iter(self._wrap_from)))
+                self._in_end = segment.position
+                if abs(segment.rate - _stretch_rate(self._rate)) > 1e-9:
+                    # Tempo wurde geändert, während ein Seek unterwegs war: gleich nachholen
+                    self._wrap(segment.position)
+        return Gst.PadProbeReturn.OK
+
+    def _wrap(self, target):
+        """Seek ohne Flush nach `target` (ns) mit dem aktuellen Tempo, aus einem eigenen Thread
+        (im Streaming-Thread selbst ginge es nicht). Aufruf mit gehaltenem Lock."""
+        self._waiting = True
+        rate = _stretch_rate(self._rate)
+        threading.Thread(target=self._send_wrap, args=(target, rate), daemon=True).start()
+
+    def _send_wrap(self, target, rate):
+        ok = self._volume.send_event(Gst.Event.new_seek(
+            rate, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
+            Gst.SeekType.SET, int(target), Gst.SeekType.NONE, -1))
+        if not ok:
+            with self._lock:
+                self._waiting = False
+
+    def _emit_eos(self):
+        if not self._released:
+            self._on_eos()
+        return GLib.SOURCE_REMOVE
+
+    def failed(self, message):
+        if not self._released:
+            self._on_error(message)
+
+    # ---------- Steuerung (GTK-Thread) ----------
+    def seek(self, position, rate=1.0, play=True, at=None):
+        """Springt (mit Flush) nach `position` (Sekunden) mit Tempo `rate`. play=False: an der
+        Stelle angehalten bleiben. at: Laufzeit der Pipeline (ns, siehe Engine.running_time), zu der
+        `position` am Mixer sein soll (für einen Start im Takt eines anderen Decks); None = sofort."""
+        position = max(0.0, position)
+        self._hold = position
+        with self._lock:
+            self._rate = rate
+            # at gilt für den Ton; geplant wird um die Verzögerung von scaletempo früher
+            self._start_at = at - stretch_delay(rate) if play and at is not None else None
+        if not self._ready:
+            self._pending = (position, rate, play, at)
+            return True
+        self._block()
+        with self._lock:
+            self._active = play
+        self._preroll = min(PREROLL / 1000.0, position) if play else 0.0   # angehalten: wird
+        # ohnehin neu gesprungen. Erst springen, dann freigeben: Der Flush verwirft einen noch
+        # blockierten alten Puffer – freigegeben davor, käme er ohne Segment am Mixer an
+        # („Got data flow before segment event“, kurzer Aussetzer)
+        done = self._volume.send_event(Gst.Event.new_seek(
+            _stretch_rate(rate), Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+            Gst.SeekType.SET, int((position - self._preroll) * Gst.SECOND), Gst.SeekType.NONE, -1))
+        if play:
+            self._unblock()
+        return done
+
+    def set_rate(self, rate):
+        """Tempo ohne Unterbrechung ändern (greift, sobald das schon Dekodierte gespielt ist).
+        Gibt False zurück, wenn der Zweig nicht läuft (dann gilt es beim nächsten seek)."""
+        with self._lock:
+            self._rate = rate
+            if not self._ready or self.blocked:
+                return False
+            if self._waiting:                    # das Segment danach holt es nach
+                return True
+            if self._in_end is None:
+                return False
+            self._wrap(self._in_end)
+        return True
+
+    def set_loop(self, start=None, end=None):
+        """Schleife start..end (Sekunden) oder keine (None). Ist der Dekoder schon hinter dem
+        Ende, geht es an der Stelle weiter, an der die Schleife jetzt wäre (im Takt)."""
+        with self._lock:
+            if start is None or end is None or end <= start:
+                self._loop = None
+                return
+            loop = (int(start * Gst.SECOND), int(end * Gst.SECOND))
+            self._loop = loop
+            if (self._ready and not self.blocked and not self._waiting
+                    and self._in_end is not None and self._in_end >= loop[1]):
+                self._wrap(loop[0] + (self._in_end - loop[0]) % (loop[1] - loop[0]))
+
+    def pause(self):
+        """Anhalten an der Stelle, die gerade zu hören ist."""
+        self._hold = self.position()
+        self._pending = None if self._pending is None else self._pending[:2] + (False, None)
+        self._block()                            # erst blockieren, dann leeren (siehe seek)
+        self._deactivate()
+
+    def stop(self):
+        self._hold = 0.0
+        self._pending = None
+        self._block()
+        self._deactivate()
+
+    def _deactivate(self):
+        """Den Zweig am Mixer leeren. Ein Pad, das seit dem Flush keine Daten bekommen hat, gilt
+        als inaktiv (ignore-inactive-pads): der Mixer wartet dann nicht bei jedem Durchgang auf
+        dieses Deck, was die Ausgabe sonst um eine Puffer-Länge verspätet (Ruck im anderen Deck).
+        Weiter geht es ohnehin mit einem Sprung (Flush-Seek), der den Dekoder neu startet."""
+        with self._lock:
+            self._active = False
+        if not self._ready:
+            return
+        # Erst wenn gerade kein Puffer zum Mixer unterwegs ist (die Sperre steht schon): Ein
+        # Puffer, der danach am Mixer ankäme, fände dort kein Segment mehr („Got data flow before
+        # segment event“). Geleert wird nur der Mixer-Eingang; der Ausgang des Zweigs behält sein
+        # Segment, das danach auch wieder an den Mixer geht – ein Segment allein macht den
+        # Eingang nicht wieder aktiv
+        self._src.add_probe(Gst.PadProbeType.IDLE, self._flush_mixpad)
+
+    def _flush_mixpad(self, _pad, _info):
+        with self._lock:
+            skip = self._active or self._released     # inzwischen neu gestartet oder abgebaut
+            segment = self._out_segment              # das Segment, das der Mixer zuletzt bekam
+        if not skip:
+            event = Gst.Event.new_segment(segment) if segment is not None else \
+                self._src.get_sticky_event(Gst.EventType.SEGMENT, 0)
+            self._mixpad.send_event(Gst.Event.new_flush_start())
+            self._mixpad.send_event(Gst.Event.new_flush_stop(True))
+            if event is not None:
+                self._mixpad.send_event(event)
+        return Gst.PadProbeReturn.REMOVE
+
+    def position(self):
+        """Abspielposition in Sekunden, wie sie gerade zu hören ist."""
+        if self.blocked or not self._ready:
+            return self._hold
+        audible = self.engine.audible_time()
+        position = None if audible is None else self.position_at(audible)
+        return self._hold if position is None else position
+
+    def starting(self):
+        """True, solange ein Sprung noch nicht zu hören ist (die Position steht dann still)."""
+        if self.blocked or not self._ready:
+            return False
+        audible = self.engine.audible_time()
+        return audible is None or self.position_at(audible) is None
+
+    def position_at(self, running):
+        """Position (Sekunden), die zur Laufzeit `running` (ns, Pipeline) zu hören ist bzw. sein
+        wird – über das jeweilige Segment hochgerechnet. None, solange nichts geplant ist."""
+        with self._lock:
+            entries = list(self._map)
+            audible_from = self._audible_from
+        if running < audible_from:               # Sprung noch nicht zu hören
+            return None
+        current = self._entry(entries, running)
+        if current is None:
+            return None
+        start, position, rate = current
+        return max(0, position + (running - start) * rate) / Gst.SECOND
+
+    def _prune(self, entries):
+        """Einträge des Plans ohne die schon vergangenen (bis auf den, der gerade gilt). Nicht
+        einfach die letzten n: bei schnell folgenden Tempowechseln (Sync mit dynamischem Beatgrid)
+        lägen sonst alle n noch in der Zukunft und die Position jetzt wäre unbekannt."""
+        # position() fragt um die Latenz der Ausgabe zurück: Einträge bleiben, bis sie mit Abstand
+        # hinter dem Hörbaren liegen (audible_time() nicht aus dem Streaming-Thread: fragt evtl. die
+        # Pipeline nach der Latenz)
+        now = self.engine.running_time()
+        if now is not None:
+            cutoff = now - int(MAP_KEEP * Gst.SECOND)
+            while len(entries) > 1 and entries[1][0] <= cutoff:
+                entries = entries[1:]
+        return entries[-MAP_LIMIT:]
+
+    @staticmethod
+    def _entry(entries, running):
+        current = None
+        for entry in entries:
+            if entry[0] <= running:
+                current = entry
+        return current
+
+    def _map_at(self, running):
+        """Position (ns), die zur Laufzeit zu hören ist; None ohne Plan. Mit Lock aufrufen."""
+        current = self._entry(self._map, running)
+        if current is None:
+            return None
+        start, position, rate = current
+        return int(position + (running - start) * rate)
+
+    def duration(self):
+        ok, value = self._volume.query_duration(Gst.Format.TIME)
+        return value / Gst.SECOND if ok and value > 0 else 0.0
+
+    def set_volume(self, value, muted=False):
+        self._volume.set_property("volume", max(0.0, value))
+        self._volume.set_property("mute", bool(muted))
+
+    def release(self):
+        """Zweig abbauen (anderer Track, Gerätewechsel, Ende)."""
+        if self._released:
+            return
+        self._released = True
+        self.engine.remove_channel(self)
+        pipeline = self.engine.pipeline
+        self._unblock()
+        if pipeline is not None:
+            self.bin.set_state(Gst.State.NULL)
+            self._src.unlink(self._mixpad)
+            self.engine.mixer.release_request_pad(self._mixpad)
+            pipeline.remove(self.bin)

@@ -42,13 +42,13 @@ import theme
 from deck import Deck
 from deckcontrols import DeckControls
 from dnd import install_css
-from player import DEVICE_SETTING, PlayerBar
+from player import DEVICE_SETTING, LATENCY_SETTING, PlayerBar, set_latency_mode
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
 from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, COLLECTION, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
-                        is_inside)
+                        is_inside, TRACK_DND_PREFIX)
 from trackbrowser import TrackBrowser
 from trackeditor import TrackEditor, _available_height
 
@@ -123,27 +123,95 @@ def on_activate(app):
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
+    set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
     player.set_output_device(settings.get(DEVICE_SETTING, ""))  # greift beim ersten Abspielen
 
     deck = Deck(player)                                         # Cues, Loops und Raster des geladenen Tracks
-    apply_deck_settings(deck, settings)
-    GLib.timeout_add(15, lambda: deck.poll() or True)           # Auto-Loops beim Überschreiten ihres Anfangs
-    player.append(DeckControls(deck, player))                   # Loop- und Memory-Cue-Tasten in der Leiste
-    deck_toggle = Gtk.ToggleButton(label="Deck", tooltip_text="Detailansicht ein-/ausblenden (D)")
-    player.append(deck_toggle)
+    # Deck B (zum Vorbereiten von Übergängen): Lautstärke, Stummschaltung und Ausgabegerät wie
+    # Deck A, gemischt wird mit dem Crossfader. Die Player dienen nur als Wiedergabe; bedient werden
+    # sie über die Deck-Leiste (mixview), ohne numpy/Cairo über die Leiste von Player A.
+    player_b = PlayerBar(default_track=browser.current_track)
+    player_b.set_volume(player.volume)
+    player_b.set_muted(player.muted)
+    player_b.set_output_device(settings.get(DEVICE_SETTING, ""))
+    deck_b = Deck(player_b)
+    decks, players = (deck, deck_b), (player, player_b)
+    active = {"index": 0}                                       # Deck für Editor und Tastenkürzel
+
+    def reset_decks():
+        for d in decks:
+            d.reset()
+
+    def notify_decks():
+        for d in decks:
+            d.notify()
+
+    for d in decks:
+        apply_deck_settings(d, settings)
+    GLib.timeout_add(15, lambda: [d.poll() for d in decks] and True)    # Auto-Loops beim Überschreiten ihres Anfangs
+    deck_toggle = Gtk.ToggleButton(label="Details", tooltip_text="Details des aktiven Decks: Cues, Loops, Beatgrid, Analyse (D)")
     # vexpand=False: sonst gibt das Panel (dessen Inhalt Platz beansprucht) dem Revealer einen
     # Anteil am freien Platz, und die Tabelle schließt nicht mehr bündig mit der Player-Leiste ab
     deck_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
                                  vexpand=False, valign=Gtk.Align.END)
     deck_error = None
+    mix_view = None
+
+    def on_mix_volume(value, muted):
+        for p in players:
+            p.set_volume(value)
+            p.set_muted(muted)
+        settings["volume"], settings["muted"] = value, muted
+        schedule_save()
+
+    def on_mix_tempo(index, tempo):
+        values = list(settings.get("deck_tempo") or [{}, {}])[:2]
+        values += [{}] * (2 - len(values))
+        values[index] = tempo
+        settings["deck_tempo"] = values                         # nur auf diesem Gerät
+        schedule_save()
+
+    def on_mix_drop(index, text):
+        """Tracks aus der Tabelle auf eine Deck-Spur gezogen: den ersten dort laden."""
+        if not isinstance(text, str) or not text.startswith(TRACK_DND_PREFIX):
+            return False
+        ids = [int(s) for s in text[len(TRACK_DND_PREFIX):].split(",") if s.isdigit()]
+        lib = browser.library
+        tracks = [lib[i] for i in ids if i in lib]
+        if not tracks:
+            return False
+        GLib.idle_add(lambda: on_deck_requested(None, tracks, index) and False)   # nach dem Drop
+        return True
+
+    def on_mix_window(seconds):
+        settings["deck_zoom"] = seconds                         # nur auf diesem Gerät
+        schedule_save()
+
+    def on_mix_mode(_m, two):
+        settings["two_decks"] = two                             # nur auf diesem Gerät
+        schedule_save()
+
     try:
         from deckpanel import DeckPanel                         # braucht numpy und Cairo
+        from mixview import MixView
+        mix_view = MixView(list(zip(decks, players)), [DeckPanel(d, p) for d, p in zip(decks, players)],
+                           two=settings.get("two_decks", True), details=deck_toggle,
+                           volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
+                           tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
+                           window=settings.get("deck_zoom", 8.0), on_window=on_mix_window,
+                           on_drop=on_mix_drop)
+        mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
+        mix_view.connect("mode-changed", on_mix_mode)
         deck_scroll = Gtk.ScrolledWindow(
-            child=DeckPanel(deck, player), min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
+            child=mix_view.editors, min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
             propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         deck_revealer.set_child(deck_scroll)
+        bottom_bar = mix_view                                   # die Decks statt einer Player-Leiste
     except ImportError as err:
         deck_error = str(err)
+        player.append(DeckControls(deck, player))               # Rückfall: Leiste von Player A
+        player.append(deck_toggle)
+        bottom_bar = player
 
     def refresh_groups():
         """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
@@ -229,7 +297,8 @@ def on_activate(app):
         settings["table"] = browser.table_state()
 
     def on_close(_win):
-        player.shutdown()
+        for p in players:
+            p.shutdown()
         sl.shutdown()
         browser.shutdown()
         remember_window_state()
@@ -266,8 +335,9 @@ def on_activate(app):
         ids = {t.id for t in tracks}
         folder = settings.get("library_folder", "")
         files = importer.managed_paths(tracks, library, folder) if with_files else []
-        if player.track is not None and player.track in tracks:
-            player.stop()                                       # läuft gerade einer der Tracks
+        for p in players:
+            if p.track is not None and p.track in tracks:
+                p.stop()                                        # läuft gerade einer der Tracks
         for tid in ids:
             library.pop(tid, None)
         sl.remove_track_refs(ids)                               # aus allen Playlists
@@ -468,7 +538,7 @@ def on_activate(app):
                 diff = externalsync.diff_playlists(storage._export_nodes(folder), nodes)
                 sl.sync_tree(folder, nodes)
                 made = f"\n{diff.summary()} („Abgleich → {folder.title}“)."
-        deck.reset()                                            # geladener Track: Cues/Raster neu zeigen
+        reset_decks()                                           # geladene Tracks: Cues/Raster neu zeigen
         library_changed()
         counts = {}
         for change in changes:
@@ -700,7 +770,7 @@ def on_activate(app):
             mixxxsync.save_base(mixxx_base_file, new_base)
         except OSError as err:
             print("Mediathek oder Stand des Mixxx-Abgleichs nicht gespeichert:", err)
-        deck.reset()
+        reset_decks()
         library_changed()
         show_info("Automatisch mit Mixxx abgeglichen" if auto else "Abgleich mit Mixxx angewendet",
                   f"Aus Mixxx übernommen: {report['pull']} Feld(er), nach Mixxx geschrieben: "
@@ -1244,7 +1314,7 @@ def on_activate(app):
             return None
         finally:
             netsync.release_lock(folder, device)
-        deck.reset()
+        reset_decks()
         library_changed()
         pulled, pushed = plan.track_changes()
         text = (f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
@@ -1262,8 +1332,9 @@ def on_activate(app):
         if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
             keys.set_format(settings.get("key_format"))
             browser.refresh_keys()
-        apply_deck_settings(deck, settings)
-        deck.notify()
+        for d in decks:
+            apply_deck_settings(d, settings)
+        notify_decks()
         shortcut_manager._reload()
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
 
@@ -1456,13 +1527,16 @@ def on_activate(app):
             if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
                 keys.set_format(settings.get("key_format"))
                 browser.refresh_keys()
-                deck.notify()
+                notify_decks()
             if before != (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                           settings.get("deck_analyze_key")):
-                apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
-                deck.notify()
+                for d in decks:                                 # nur wenn geändert (Deck-Wahl bleibt sonst)
+                    apply_deck_settings(d, settings)
+                notify_decks()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
-            player.set_output_device(settings.get(DEVICE_SETTING, ""))
+            set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
+            for p in players:
+                p.set_output_device(settings.get(DEVICE_SETTING, ""))
             schedule_save()
             if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
                 GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
@@ -1807,16 +1881,31 @@ def on_activate(app):
     collection_view = collectionview.CollectionView(on_collection_changed, on_collection_dispose,
                                                     on_collection_edit)
 
-    def on_analyze_requested(_w, tracks):
+    def on_deck_requested(_w, tracks, index):
+        """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die
+        Deck-Leiste (numpy/Cairo fehlen) gibt es nur Deck A, dann klappt der Editor auf."""
         track = tracks[0]
         if not track.path or not os.path.isfile(track.path):
             show_info("Keine Audiodatei", "Der Track hat keine (auffindbare) Audiodatei.")
             return
-        if player.track is not track:
-            player.load_track(track)                            # pausiert laden
-        deck_toggle.set_active(True)
+        if mix_view is None:
+            index = 0
+        elif index == 1:
+            mix_view.set_two(True)                              # Deck B einblenden
+        target = players[index]
+        if target.track is not track:
+            target.load_track(track)                            # pausiert laden
+        if mix_view is not None:
+            mix_view.set_active(index)
+        else:
+            deck_toggle.set_active(True)
 
-    browser.connect("analyze-requested", on_analyze_requested)
+    browser.connect("deck-requested", on_deck_requested)
+
+    def load_selected(index):
+        tracks = browser._selected_tracks()
+        if tracks:
+            on_deck_requested(browser, tracks, index)
 
     def on_labels_requested(_w, tracks):
         labelprint.LabelPrintWindow(win, tracks, settings, schedule_save).present()
@@ -1862,7 +1951,7 @@ def on_activate(app):
             # (Mindesthöhe), Player-Leiste und Reserve für Fensterrahmen und Bedienleisten.
             header_h = header.measure(Gtk.Orientation.VERTICAL, -1)[0]
             used = (header_h + paned.measure(Gtk.Orientation.VERTICAL, -1)[0]
-                    + player.measure(Gtk.Orientation.VERTICAL, -1)[0] + 80)
+                    + bottom_bar.measure(Gtk.Orientation.VERTICAL, -1)[0] + 80)
             deck_scroll.set_min_content_height(
                 max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, _available_height(win, used))))
         deck_revealer.set_reveal_child(button.get_active())
@@ -1886,24 +1975,32 @@ def on_activate(app):
             GLib.source_remove(table_refresh["id"])
         table_refresh["id"] = GLib.timeout_add(1500, refresh_table)
 
-    deck.connect(on_dirty=on_deck_dirty)
+    for d in decks:
+        d.connect(on_dirty=on_deck_dirty)
 
     # Tastenkürzel (gelten nicht in Textfeldern)
     shortcut_manager = shortcuts.ShortcutManager(win, shortcuts.make_actions(
-        deck, player,
+        shortcuts.Active(lambda: decks[active["index"]]), shortcuts.Active(lambda: players[active["index"]]),
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
-        open_preferences=lambda: open_preferences(), open_labels=open_labels),
+        open_preferences=lambda: open_preferences(), open_labels=open_labels,
+        load_deck=load_selected,
+        switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
+        zoom=lambda factor: mix_view and mix_view.zoom(factor),
+        sync=lambda: mix_view and mix_view.toggle_sync(active["index"])),
         settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
-    browser.connect("track-activated", lambda w, t: player.play_track(t))
-    player.connect("error", lambda w, msg: show_info("Wiedergabe nicht möglich", msg))
+    browser.connect("track-activated", lambda w, t: players[active["index"]].play_track(t))
+    for p in players:
+        p.connect("error", lambda w, msg: show_info("Wiedergabe nicht möglich", msg))
 
     def on_player_settings(_w):
         settings["volume"] = player.volume
         settings["muted"] = player.muted
+        player_b.set_volume(player.volume)                      # Deck B folgt der Lautstärke von A
+        player_b.set_muted(player.muted)
         schedule_save()
 
     player.connect("settings-changed", on_player_settings)
@@ -1979,7 +2076,7 @@ def on_activate(app):
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     root.append(paned)
     root.append(Gtk.Separator())
-    root.append(player)
+    root.append(bottom_bar)
     win.set_child(root)
 
     # Audiodateien und Ordner aus dem Dateimanager auf das Fenster ziehen = importieren

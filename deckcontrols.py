@@ -1,8 +1,10 @@
+import math
+
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from deck import LOOP_SIZES
+import beatgrid
 
 SIZE_LABELS = {0.125: "⅛", 0.25: "¼", 0.5: "½"}
 
@@ -11,8 +13,25 @@ def size_label(beats):
     return SIZE_LABELS.get(beats, str(int(beats)))
 
 
+def loop_label(deck, loop):
+    """Beschriftung der Loop-Taste: Länge der laufenden Schleife in Beats (ohne Raster in Sekunden),
+    sonst die Länge der nächsten Auto-Loop."""
+    if loop is None:
+        return size_label(deck.loop_beats)
+    start, end = loop
+    period = beatgrid.period_at(deck.grid, start) if deck.grid else None
+    if not period:
+        return f"{end - start:.1f} s"
+    beats = (end - start) / period
+    power = 2.0 ** round(math.log2(beats)) if beats > 0 else 0
+    if power and abs(beats - power) < 0.03 * power:
+        return size_label(power)
+    return f"{beats:.1f}"
+
+
 class DeckControls(Gtk.Box):
-    """Kompakte Bedienung für die Player-Leiste: Loop an/aus samt Länge, Memory-Cues."""
+    """Kompakte Bedienung: Loop an/aus (beschriftet mit der Länge in Beats), halbieren und
+    verdoppeln, Memory-Cues."""
 
     def __init__(self, deck, player):
         super().__init__(spacing=4, margin_start=8)
@@ -20,17 +39,17 @@ class DeckControls(Gtk.Box):
         self._player = player
         self._updating = False
 
-        self._loop_button = Gtk.ToggleButton(label="Loop", tooltip_text="Loop an/aus (L)")
+        self._loop_label = Gtk.Label(label="4", width_chars=4)
+        self._loop_label.add_css_class("numeric")
+        self._loop_button = Gtk.ToggleButton(child=self._loop_label,
+                                             tooltip_text="Loop an/aus (L); die Zahl ist die Länge in "
+                                                          "Beats, ändern mit ½ und 2×")
         self._loop_button.connect("toggled", self._on_loop_toggled)
-        self._size = Gtk.DropDown.new_from_strings([size_label(s) for s in LOOP_SIZES])
-        self._size.set_tooltip_text("Länge der Loop in Beats")
-        self._size.connect("notify::selected", self._on_size)
 
         self.append(self._loop_button)
-        self.append(self._size)
         for label, tip, callback in (
-                ("½", "Loop halbieren (J oder Ö)", lambda: deck.resize_loop(0.5)),
-                ("2×", "Loop verdoppeln (K oder Ä)", lambda: deck.resize_loop(2.0)),
+                ("½", "Loop halbieren (J)", lambda: deck.resize_loop(0.5)),
+                ("2×", "Loop verdoppeln (K)", lambda: deck.resize_loop(2.0)),
                 ("◀ M", "Voriger Memory-Cue (,)", lambda: deck.jump_memory(-1)),
                 ("M", "Memory-Cue setzen (M)", deck.add_memory_cue),
                 ("M ▶", "Nächster Memory-Cue (.)", lambda: deck.jump_memory(1))):
@@ -45,15 +64,10 @@ class DeckControls(Gtk.Box):
     def refresh(self):
         self._updating = True
         self._loop_button.set_active(self._player.loop is not None)
-        nearest = min(range(len(LOOP_SIZES)), key=lambda i: abs(LOOP_SIZES[i] - self._deck.loop_beats))
-        self._size.set_selected(nearest)
+        self._loop_label.set_label(loop_label(self._deck, self._player.loop))
         self._updating = False
 
     def _on_loop_toggled(self, button):
         if not self._updating:
             self._deck.toggle_loop()
             self.refresh()                       # Zustand an die tatsächliche Schleife angleichen
-
-    def _on_size(self, dropdown, _pspec):
-        if not self._updating:
-            self._deck.set_loop_beats(LOOP_SIZES[dropdown.get_selected()])

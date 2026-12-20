@@ -891,8 +891,24 @@ class PreferencesWindow(Gtk.Window):
         for widget in (self._audio_device, refresh, test):
             widget.set_sensitive(player.HAVE_GST)
         self._audio_status = _note("" if player.HAVE_GST else player.GST_HINT)
+        # Experte: Latenz (Vorlauf beim Starten/Springen und Puffer beim Audiogerät)
+        keys = [k for k, _l in player.LATENCY_CHOICES]
+        saved = settings.get(player.LATENCY_SETTING, "normal")
+        self._latency = Gtk.DropDown(model=Gtk.StringList.new([l for _k, l in player.LATENCY_CHOICES]),
+                                     selected=keys.index(saved) if saved in keys else 1, hexpand=False)
+        self._latency.set_sensitive(player.HAVE_GST)
+        latency_row = Gtk.Box(spacing=8)
+        latency_row.append(Gtk.Label(label="Latenz"))
+        latency_row.append(self._latency)
+        latency = self._expert.only(
+            _box(latency_row, _note(
+                "Wie schnell Play, Cue, Pause und Tempo hörbar greifen. „Niedrig“ reagiert am "
+                "direktesten, kann aber unter Last knacksen oder Aussetzer haben; „Hoch“ ist am "
+                "robustesten (langsame Rechner, Bluetooth). Gilt nur auf diesem Gerät.")),
+            "audio", lambda: self._latency.get_selected() != 1)
+        self._expert.watch(self._latency, "notify::selected")
         return _page(
-            _heading("Wiedergabe"), row, self._audio_status)
+            self._expert.note("audio"), _heading("Wiedergabe"), row, self._audio_status, latency)
 
     def _fill_audio_devices(self, selected):
         self._audio_names = ["", *(name for name, _d in player.output_devices())]
@@ -1077,6 +1093,7 @@ class PreferencesWindow(Gtk.Window):
                if self._source_checks else {}),
             "backup_keep": int(self._backup_keep.get_value()),
             player.DEVICE_SETTING: self._audio_choice(),
+            player.LATENCY_SETTING: player.LATENCY_CHOICES[self._latency.get_selected()][0],
             "label_paper_rows": int(self._label_rows.get_value()),
             "label_paper_scale": self._label_scale.get_value(),
             "label_uniform": self._label_uniform.get_active(),
