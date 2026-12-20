@@ -353,10 +353,10 @@ class TrackBrowser(Gtk.Paned):
         shortcut = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
         shortcut.add_shortcut(Gtk.Shortcut.new(
             Gtk.ShortcutTrigger.parse_string("<Control>f"),
-            Gtk.CallbackAction.new(lambda *args: self.search.grab_focus() or True)))
+            Gtk.CallbackAction.new(lambda *args: self.get_mapped() and (self.search.grab_focus() or True))))
         shortcut.add_shortcut(Gtk.Shortcut.new(
             Gtk.ShortcutTrigger.parse_string("<Control>j"),
-            Gtk.CallbackAction.new(lambda *args: self._popup_column_menu(40, 30) or True)))
+            Gtk.CallbackAction.new(lambda *args: self.get_mapped() and (self._popup_column_menu(40, 30) or True))))
         self.add_controller(shortcut)
         self._setup_column_menu()
         self._setup_foreign_drop()

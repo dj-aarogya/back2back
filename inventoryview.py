@@ -110,9 +110,8 @@ class InventoryView(Gtk.Box):
         self._status_drop.set_selected([k for k, _t in inventory.STATUS_FILTERS].index(self._status))
         self._status_drop.set_tooltip_text("Status")
         self.search = Gtk.SearchEntry(hexpand=True,
-                                      placeholder_text="Suchen: Interpret, Album, Label, Kat.-Nr., Händler, Standort …")
-        columns_button = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text="Spalten")
-        for widget in (self._fmt_drop, self._status_drop, self.search, columns_button):
+                                      placeholder_text="Suchen: Interpret, Album, Label, Kat.-Nr., Händler, Standort … (Strg+F)")
+        for widget in (self._fmt_drop, self._status_drop, self.search):
             bar.append(widget)
         self._fmt_drop.connect("notify::selected", self._on_filter_changed)
         self._status_drop.connect("notify::selected", self._on_filter_changed)
@@ -201,11 +200,12 @@ class InventoryView(Gtk.Box):
         self.append(Gtk.Separator(css_classes=["b2b-line"]))
         self.append(footer)
 
-        self._setup_actions(columns_button)
+        self._setup_actions()
+        self._setup_column_menu()
         self._update_footer()
 
     # ---------- Aktionen und Menüs ----------
-    def _setup_actions(self, columns_button):
+    def _setup_actions(self):
         group = Gio.SimpleActionGroup()
         self._actions = {}
         for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
@@ -222,19 +222,7 @@ class InventoryView(Gtk.Box):
         locate.connect("activate", lambda _a, p: self._act(lambda units: self._on_locate(units, p.get_string())))
         group.add_action(locate)
         self._actions["locate"] = locate
-        for key, title, *_rest in COLUMNS:
-            if key in ("artist", "album"):
-                continue
-            action = Gio.SimpleAction.new_stateful(f"col-{key}", None, GLib.Variant.new_boolean(key in self._shown))
-            action.connect("change-state", self._on_column_toggled, key)
-            group.add_action(action)
         self.insert_action_group("inv", group)
-
-        columns = Gio.Menu()
-        for key, title, *_rest in COLUMNS:
-            if key not in ("artist", "album"):
-                columns.append(title, f"inv.col-{key}")
-        columns_button.set_menu_model(columns)
 
         menu = Gio.Menu()
         first = Gio.Menu()
@@ -284,8 +272,9 @@ class InventoryView(Gtk.Box):
         self._filter.changed(Gtk.FilterChange.DIFFERENT)
 
     def shutdown(self):
-        self._popover.popdown()
-        self._popover.unparent()
+        for popover in (self._popover, self._column_popover):
+            popover.popdown()
+            popover.unparent()
 
     def _on_right_click(self, gesture, _n, x, y):
         widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
@@ -309,11 +298,69 @@ class InventoryView(Gtk.Box):
         if units:
             callback(units)
 
-    def _on_column_toggled(self, action, value, key):
-        action.set_state(value)
-        self._columns[key].set_visible(value.get_boolean())
-        (self._shown.add if value.get_boolean() else self._shown.discard)(key)
+    # ---------- Spalten ein-/ausblenden (wie in der Track-Tabelle) ----------
+    def _setup_column_menu(self):
+        """Popover mit einem Haken je Spalte; Rechtsklick auf die Kopfzeile oder Strg+J öffnet es."""
+        self._column_checks = {}
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                      margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
+        box.append(Gtk.Label(label="Spalten", xalign=0, margin_bottom=4, css_classes=["heading"]))
+        for key, title, *_rest in COLUMNS:
+            if key in ("artist", "album"):
+                continue
+            check = Gtk.CheckButton(label=title, active=key in self._shown)
+            check.connect("toggled", lambda c, key=key: self.set_column_visible(key, c.get_active()))
+            self._column_checks[key] = check
+            box.append(check)
+        show_all = Gtk.Button(label="Alle einblenden")
+        show_all.connect("clicked", lambda _b: [c.set_active(True) for c in self._column_checks.values()])
+        done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
+        buttons = Gtk.Box(spacing=8, margin_top=8, homogeneous=True)
+        buttons.append(show_all)
+        buttons.append(done)
+        box.append(buttons)
+        self._column_popover = Gtk.Popover(child=box, has_arrow=False, halign=Gtk.Align.START)
+        self._column_popover.set_parent(self.view)
+        done.connect("clicked", lambda _b: self._column_popover.popdown())
+
+        click = Gtk.GestureClick(button=3)
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", self._on_header_right_click)
+        self.view.add_controller(click)
+        shortcut = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
+        shortcut.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Control>j"),
+            Gtk.CallbackAction.new(lambda *_a: self.get_mapped() and (self.popup_column_menu(40, 30) or True))))
+        shortcut.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Control>f"),
+            Gtk.CallbackAction.new(lambda *_a: self.get_mapped() and (self.search.grab_focus() or True))))
+        self.add_controller(shortcut)
+
+    def set_column_visible(self, key, visible):
+        self._columns[key].set_visible(visible)
+        (self._shown.add if visible else self._shown.discard)(key)
+        check = self._column_checks.get(key)
+        if check is not None and check.get_active() != visible:
+            check.set_active(visible)
         self._save_state()
+
+    def _on_header_right_click(self, gesture, _n, x, y):
+        """Rechtsklick auf die Kopfzeile der Tabelle öffnet das Spaltenmenü."""
+        header = self.view.get_first_child()
+        while header is not None and isinstance(header, Gtk.ListView):
+            header = header.get_next_sibling()
+        if header is None:
+            return
+        ok, bounds = header.compute_bounds(self.view)
+        if not ok or not bounds.origin.y <= y <= bounds.origin.y + bounds.size.height:
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        self.popup_column_menu(x, y)
+
+    def popup_column_menu(self, x, y):
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popup_at(self._column_popover, rect)
 
     def _on_filter_changed(self, *_a):
         self._fmt = inventory.FORMAT_FILTERS[self._fmt_drop.get_selected()][0]
