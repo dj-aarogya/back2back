@@ -1974,7 +1974,8 @@ def on_activate(app):
         open_preferences=lambda: open_preferences(), open_labels=open_labels,
         load_deck=load_selected,
         switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
-        zoom=lambda factor: mix_view and mix_view.zoom(factor)),
+        zoom=lambda factor: mix_view and mix_view.zoom(factor),
+        sync=lambda: mix_view and mix_view.toggle_sync(active["index"])),
         settings, schedule_save)
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))

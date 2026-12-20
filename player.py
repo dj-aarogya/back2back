@@ -101,6 +101,10 @@ class PlayerBar(Gtk.Box):
         self._volume = 80                       # 0-100 (Regler, wahrnehmungsnah umgerechnet)
         self._muted = False
         self._loading = False                   # unterdrückt Signale bei programmatischem Setzen
+        # Sync: Funktion(Position) -> (Position, Laufzeit, Tempo) oder None. Ist sie gesetzt, beginnt
+        # jedes Abspielen (Play, Cue, Sprung) an der gelieferten Stelle zur gelieferten Laufzeit der
+        # Engine mit dem gelieferten Tempo
+        self.sync_start = None
 
         self.play_button = Gtk.Button(icon_name="media-playback-start-symbolic",
                                       tooltip_text="Abspielen")
@@ -309,8 +313,14 @@ class PlayerBar(Gtk.Box):
         if self._channel is None:
             return
         play = self._mode == "playing" if play is None else play
+        at = None
+        if play and self.sync_start is not None:
+            synced = self.sync_start(seconds)
+            if synced is not None:
+                seconds, at, self._rate = synced
+                seconds = max(0.0, seconds)
         self._channel.set_loop(*(self._loop or (None, None)))
-        self._channel.seek(seconds, self._rate, play)
+        self._channel.seek(seconds, self._rate, play, at)
 
     def _on_eos(self):
         self.stop()
@@ -324,6 +334,25 @@ class PlayerBar(Gtk.Box):
     def mode(self):
         """"playing", "paused" oder "stopped"."""
         return self._mode
+
+    def running_time(self):
+        """Laufzeit der gemeinsamen Engine (ns; gleiche Uhr für alle Decks) oder None."""
+        if self._channel is None:
+            return None
+        return self._channel.engine.running_time()
+
+    def start_delay(self):
+        """So viele ns nach running_time() kann ein Start frühestens zu hören sein."""
+        if self._channel is None:
+            return 0
+        return self._channel.engine.margin * 1_000_000
+
+    def position_at(self, running):
+        """Position (Sekunden), die zur Laufzeit `running` am Mixer ist – auch kurz in der Zukunft;
+        None, wenn das Deck nicht spielt oder der Start noch nicht so weit ist."""
+        if self._channel is None or self._mode != "playing" or running is None:
+            return None
+        return self._channel.position_at(running)
 
     def position(self):
         """Aktuelle Abspielposition in Sekunden (0, solange nichts geladen ist)."""

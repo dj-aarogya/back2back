@@ -1,0 +1,78 @@
+"""Sync zweier Decks über ihre Beatgrids (ohne GTK und ohne GStreamer).
+
+Ein Deck folgt dem anderen (dem Master): gleiches gespieltes Tempo und Beats übereinander. Gerechnet
+wird mit der „Beat-Phase“: der Beat-Index als Kommazahl (2.25 = ein Viertel nach Beat 2). Liegen
+die Beats zweier Decks übereinander, ist der Nachkommaanteil gleich.
+
+Tempo: Das folgende Deck wird so gepitcht, dass es gleich viele Beats pro Minute spielt wie der
+Master – oder, wenn das näher liegt, doppelt bzw. halb so viele (ein Track mit 87 BPM zu einem mit
+174 BPM wird nicht verdoppelt, sondern läuft im halben Tempo mit). Der Faktor k sagt, wie viele Beats
+das folgende Deck je Master-Beat spielt (1, 2 oder 0.5).
+"""
+import bisect
+import math
+
+FACTORS = (1.0, 2.0, 0.5)
+
+
+def beat_phase(grid, t):
+    """Beat-Phase zur Zeit t (Sekunden im Track); vor dem ersten und nach dem letzten Beat eines
+    dynamischen Rasters mit dem Abstand der äußeren Beats weitergerechnet."""
+    beats = grid.get("beats")
+    if not beats or len(beats) < 2:
+        return (t - grid["offset"]) * grid["bpm"] / 60.0
+    i = max(0, min(bisect.bisect_right(beats, t) - 1, len(beats) - 2))
+    return i + (t - beats[i]) / (beats[i + 1] - beats[i])
+
+
+def time_at_phase(grid, phase):
+    """Umkehrung von beat_phase: die Zeit (Sekunden) zur Beat-Phase."""
+    beats = grid.get("beats")
+    if not beats or len(beats) < 2:
+        return grid["offset"] + phase * 60.0 / grid["bpm"]
+    i = max(0, min(int(math.floor(phase)), len(beats) - 2))
+    return beats[i] + (phase - i) * (beats[i + 1] - beats[i])
+
+
+def beat_length(grid, t):
+    """Länge eines Beats (Sekunden im Track) in der Nähe von t."""
+    return time_at_phase(grid, beat_phase(grid, t) + 0.5) - time_at_phase(grid, beat_phase(grid, t) - 0.5)
+
+
+def tempo_factor(bpm, master_bpm):
+    """k aus FACTORS, mit dem das Deck (Original-BPM `bpm`) am wenigsten gepitcht werden muss, um
+    k-mal so viele Beats zu spielen wie der Master (gespielte BPM `master_bpm`)."""
+    return min(FACTORS, key=lambda k: abs(math.log(master_bpm * k / bpm)))
+
+
+def matched_rate(bpm, master_bpm, k):
+    """Tempo (1.0 = Original), mit dem das Deck k-mal so viele Beats spielt wie der Master."""
+    return master_bpm * k / bpm
+
+
+def _wrap(x):
+    """Auf den Bereich [-0.5, 0.5) bringen (Abstand zum nächsten ganzen Beat)."""
+    return (x + 0.5) % 1.0 - 0.5
+
+
+def phase_error(grid, position, master_grid, master_position, k=1.0):
+    """Wie weit das Deck den Beats des Masters voraus ist, in Beats des Decks (−0.5 bis 0.5;
+    negativ: hinterher)."""
+    return _wrap(beat_phase(grid, position) - beat_phase(master_grid, master_position) * k)
+
+
+def aligned_position(grid, position, master_grid, master_position, k=1.0):
+    """Die Stelle nahe `position`, an der das Deck im Takt des Masters ist (höchstens ein halber Beat
+    entfernt; läge sie vor dem Trackanfang, einen Beat später)."""
+    phase = beat_phase(grid, position) - phase_error(grid, position, master_grid, master_position, k)
+    t = time_at_phase(grid, phase)
+    while t < 0.0:
+        phase += 1.0
+        t = time_at_phase(grid, phase)
+    return t
+
+
+def correction(error_seconds, time_constant=1.0, limit=0.04):
+    """Tempo-Korrektur (z. B. −0.01 = 1 % langsamer), die einen Versatz von `error_seconds` (Echtzeit,
+    positiv: voraus) in etwa `time_constant` Sekunden abbaut; höchstens ±limit."""
+    return max(-limit, min(limit, -error_seconds / time_constant))

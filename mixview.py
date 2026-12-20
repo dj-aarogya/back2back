@@ -7,15 +7,19 @@ untereinander, links daneben der Crossfader mit den Tasten zur Wahl des aktiven 
 Die Wellenformen kommen aus dem Zwischenspeicher der Analyse oder werden beim ersten Laden eines
 Tracks im Hintergrund berechnet. Beide Ausschnitte zeigen dieselbe Zeitspanne, sodass man sieht, ob
 die Beats übereinanderliegen.
+
+Sync (MixView.set_sync): ein Deck folgt dem anderen über die Beatgrids (Rechnung in beatsync).
 """
 import math
 import threading
+import time
 
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk, GLib, GObject, Pango
 
 import analysis
+import beatsync
 import covers
 from deckcontrols import DeckControls
 from waveform import WaveformView
@@ -26,6 +30,9 @@ ZOOM_RANGE = (2.0, 30.0)        # so weit lässt sich der Ausschnitt zoomen (Sek
 ZOOM_STEP = 1.25                # Faktor je Raste / Tastendruck
 PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
 NUDGE = 0.04                    # Anschieben/Abbremsen: so viel schneller/langsamer, solange gedrückt
+SYNC_DEADBAND = (0.004, 0.001)  # Sync: ab diesem Versatz (s) nachführen, bis er unter dem zweiten liegt
+SYNC_HOLD = 0.35                # s nach einer Tempoänderung warten, bis sie hörbar ist und gemessen wird
+SYNC_LEAD = 0.03                # s Spielraum für einen Start im Takt (über die Verzögerung der Engine hinaus)
 CSS = b"""
 .deck-nudge { min-height: 20px; min-width: 0; padding: 0 4px; }
 """
@@ -64,10 +71,14 @@ class DeckStrip(Gtk.Box):
     tempo: {"range": 8 oder 16, "keylock": bool} zum Start; on_tempo(index, tempo) meldet
     Änderungen daran (zum Speichern)."""
 
-    def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None, on_zoom=None):
+    def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None, on_zoom=None,
+                 on_pitch_user=None):
         super().__init__(spacing=6)
         tempo = dict(tempo or {})
         self._on_tempo = on_tempo or (lambda i, t: None)
+        self._on_pitch_user = on_pitch_user or (lambda i: None)
+        self._bend = 0.0                         # Sync: kleine Tempo-Korrektur, um im Takt zu bleiben
+        self._programmatic = False               # Pitch wird vom Sync gesetzt, nicht vom Nutzer
         self._range = tempo.get("range") if tempo.get("range") in PITCH_RANGES else PITCH_RANGES[0]
         self._rate_pending = False
         self._nudge = 0.0                        # Anschieben (+) / Abbremsen (−), solange gedrückt
@@ -104,10 +115,12 @@ class DeckStrip(Gtk.Box):
         self.pitch.set_focus_on_click(False)     # Pfeiltasten bleiben bei der Tabelle
         self.pitch.set_vexpand(True)
         self.pitch.set_increments(0.05, 1.0)
+        self.pitch.set_round_digits(-1)          # nicht auf 0,01 % runden: Sync setzt genaue Werte
         self.pitch.add_mark(0.0, Gtk.PositionType.LEFT, None)
         self.pitch.set_value(0.0)
         self.pitch.set_tooltip_text("Tempo: oben langsamer, unten schneller. Doppelklick: zurücksetzen")
         self.pitch.connect("value-changed", self._on_pitch)
+        self.pitch.connect("value-changed", lambda _s: self._programmatic or self._on_pitch_user(self.index))
         reset = Gtk.GestureClick()
         reset.connect("pressed", lambda _g, n, _x, _y: n == 2 and self.reset_pitch())
         self.pitch.add_controller(reset)
@@ -154,9 +167,11 @@ class DeckStrip(Gtk.Box):
         self.append(content)
         self.append(self.pitch)
 
-        # Für die rechte Spalte (setzt MixView): Details-Taste, Tempo, Anschieben/Abbremsen;
+        # Für die rechte Spalte (setzt MixView): Details-Taste, Tempo, Abbremsen/Sync/Anschieben;
         # bei B in umgekehrter Reihenfolge
-        nudge = Gtk.Box(spacing=4, homogeneous=True)
+        nudge = Gtk.Box(spacing=4)
+        self.sync = Gtk.ToggleButton(label="Sync", hexpand=True)
+        self.sync.add_css_class("deck-nudge")
         for label, factor, tip in (("−", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
                                    ("+", NUDGE, "Anschieben: schneller, solange gedrückt")):
             button = Gtk.Button(label=label, tooltip_text=tip)
@@ -167,6 +182,8 @@ class DeckStrip(Gtk.Box):
             hold.connect("cancel", lambda *_a: self.set_nudge(0.0))
             button.add_controller(hold)
             nudge.append(button)
+            if factor < 0:
+                nudge.append(self.sync)               # zwischen − und +
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         for widget in ((nudge, self._tempo) if index else (self._tempo, nudge)):
             self.controls.append(widget)
@@ -307,8 +324,48 @@ class DeckStrip(Gtk.Box):
 
     def _apply_rate(self):
         self._rate_pending = False
-        self.player.set_rate((1.0 + self.pitch.get_value() / 100.0) * (1.0 + self._nudge))
+        self.player.set_rate(self.target_rate())
         return GLib.SOURCE_REMOVE
+
+    def target_rate(self):
+        """Tempo für den Player: Fader, Anschieben und Sync-Korrektur."""
+        return self.fader_rate() * (1.0 + self._nudge) * (1.0 + self._bend)
+
+    def reset_bend(self):
+        """Sync-Korrektur vergessen, ohne das Tempo an den Player zu geben (das tut der Aufrufer)."""
+        self._bend = 0.0
+
+    def fader_rate(self):
+        """Tempo laut Pitch-Fader (ohne Anschieben und Sync-Korrektur)."""
+        return 1.0 + self.pitch.get_value() / 100.0
+
+    @property
+    def nudging(self):
+        return self._nudge != 0.0
+
+    @property
+    def bend(self):
+        return self._bend
+
+    def set_bend(self, value):
+        """Sync: Tempo um den Faktor (1 + value) korrigieren, um im Takt des anderen Decks zu bleiben."""
+        if value != self._bend:
+            self._bend = value
+            self._apply_rate()
+
+    def set_pitch_percent(self, percent):
+        """Tempo vom Sync setzen: wechselt bei Bedarf auf ±16 % und gibt das Tempo sofort an den
+        Player (ohne Sammeln). False, wenn es auch dort nicht passt."""
+        fits = abs(percent) <= max(PITCH_RANGES) + 1e-9
+        self._programmatic = True
+        try:
+            if abs(percent) > self._range:
+                self.set_range(max(PITCH_RANGES))
+            self.pitch.set_value(percent)
+        finally:
+            self._programmatic = False
+        self._apply_rate()
+        return fits
 
     def set_nudge(self, factor):
         """Wiedergabe kurz anschieben (factor > 0) oder abbremsen (< 0); 0 = wieder Fader-Tempo."""
@@ -471,8 +528,19 @@ class MixView(Gtk.Box):
         self.two = bool(two)
         self._on_volume = on_volume or (lambda v, m: None)
         tempo = list(tempo) + [None] * len(decks)
-        self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo, self.zoom)
+        self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo, self.zoom,
+                                 self._on_pitch_user)
                        for i, (deck, player) in enumerate(decks)]
+        self.sync = None                         # Index des Decks, das dem anderen folgt, oder None
+        self._sync_k = 1.0                       # Beats des folgenden Decks je Beat des Masters
+        self._sync_tracks = None                 # (Track, Track), für die _sync_k gilt
+        self._sync_offset = 0.0                  # gewollter Versatz in Beats (durch Anschieben)
+        self._sync_hold = 0.0                    # bis dahin nicht messen (monotonic)
+        self._sync_nudged = False                # das folgende Deck wurde gerade angeschoben
+        self._sync_quiet = True                  # Versatz liegt im Rahmen, keine Korrektur nötig
+        self._sync_guard = False
+        for i, strip in enumerate(self.strips):
+            strip.sync.connect("toggled", self._on_sync_toggled, i)
         self._on_window = on_window or (lambda seconds: None)
         self.window = None
         self.set_window(window, save=False)
@@ -562,6 +630,7 @@ class MixView(Gtk.Box):
         for strip in self.strips[1:]:
             strip.select.set_group(self.strips[0].select)
         self._show_mode()
+        self._show_sync()
         self.add_tick_callback(lambda _w, _clock: self._tick())     # mit der Bildwiederholung
 
     # ---------- Decks ----------
@@ -629,6 +698,8 @@ class MixView(Gtk.Box):
         if two == self.two:
             return
         self.two = two
+        if not two and self.sync is not None:
+            self.set_sync(self.sync, False)
         if not two:
             player_b = self.decks[1][1]
             if player_b.mode == "playing":
@@ -670,7 +741,162 @@ class MixView(Gtk.Box):
             icon = "audio-volume-high-symbolic"
         self._mute.set_icon_name(icon)
 
+    # ---------- Sync ----------
+    def sync_possible(self, index):
+        """Sync für das Deck geht mit zwei Decks, wenn beide einen Track mit Beatgrid haben."""
+        if not self.two or not self.strips[index].player.tempo_available():
+            return False
+        return all(player.track is not None and deck.grid for deck, player in self.decks)
+
+    def toggle_sync(self, index=None):
+        """Sync des Decks (Standard: das aktive) an/aus."""
+        index = self.active if index is None else index
+        self.set_sync(index, self.sync != index)
+
+    def set_sync(self, index, on):
+        """Deck `index` folgt dem anderen: gleiches Tempo, Beats übereinander. Sein Pitch-Fader läuft
+        mit dem des Masters mit; bewegt man ihn selbst, endet Sync. Abspielen, Cue und Sprünge
+        beginnen im Takt des Masters, kleine Abweichungen gleicht das Deck laufend über das Tempo aus.
+        Anschieben verschiebt das Deck gewollt gegen den Master; der Versatz bleibt dann."""
+        on = bool(on) and self.sync_possible(index)
+        if on and self.sync == index:
+            return
+        if not on and self.sync != index:
+            self._show_sync()
+            return
+        if self.sync is not None:                # bisheriges folgendes Deck freigeben
+            old = self.strips[self.sync]
+            old.player.sync_start = None
+            old.set_bend(0.0)
+            self.sync = None
+        if on:
+            self.sync = index
+            self._sync_tracks = None
+            self._sync_offset = 0.0
+            self._sync_nudged = False
+            strip = self.strips[index]
+            strip.player.sync_start = lambda position, i=index: self._sync_start(i, position)
+            if not self._follow_tempo():
+                self.set_sync(index, False)
+                return
+            master = self.strips[1 - index].player
+            if strip.player.mode == "playing" and master.mode == "playing":
+                strip.player.seek(strip.player.position())     # gleich in den Takt springen
+        self._show_sync()
+
+    def _show_sync(self):
+        self._sync_guard = True
+        try:
+            for i, strip in enumerate(self.strips):
+                strip.sync.set_active(self.sync == i)
+                if self.sync == i:                   # hervorheben wie die Wahl des aktiven Decks
+                    strip.sync.add_css_class("suggested-action")
+                else:
+                    strip.sync.remove_css_class("suggested-action")
+                possible = self.sync_possible(i)
+                strip.sync.set_sensitive(possible or self.sync == i)
+                other = NAMES[1 - i]
+                strip.sync.set_tooltip_text(
+                    f"Sync: Tempo und Beats an Deck {other} angleichen und halten (S)" if possible else
+                    "Sync braucht zwei Decks mit je einem Track mit Beatgrid")
+        finally:
+            self._sync_guard = False
+
+    def _on_sync_toggled(self, button, index):
+        if not self._sync_guard:
+            self.set_sync(index, button.get_active())
+
+    def _on_pitch_user(self, index):
+        if index == self.sync:                   # eigener Pitch-Fader bewegt: folgt nicht mehr
+            self.set_sync(index, False)
+
+    def _sync_factor(self):
+        """k für das aktuelle Paar Tracks (bleibt, solange beide Tracks dieselben sind)."""
+        follower, master = self.decks[self.sync], self.decks[1 - self.sync]
+        tracks = (follower[1].track, master[1].track)
+        if self._sync_tracks != tracks:
+            self._sync_tracks = tracks
+            self._sync_k = beatsync.tempo_factor(
+                follower[0].grid["bpm"], master[0].grid["bpm"] * self.strips[1 - self.sync].fader_rate())
+        return self._sync_k
+
+    def _follow_tempo(self):
+        """Pitch des folgenden Decks auf das Tempo des Masters setzen. False, wenn es nicht in
+        ±16 % passt."""
+        strip, master = self.strips[self.sync], self.strips[1 - self.sync]
+        rate = beatsync.matched_rate(strip.deck.grid["bpm"], master.deck.grid["bpm"] * master.fader_rate(),
+                                     self._sync_factor())
+        percent = (rate - 1.0) * 100.0
+        if abs(percent - strip.pitch.get_value()) < 0.002:
+            return True
+        self._sync_hold = time.monotonic() + SYNC_HOLD
+        return strip.set_pitch_percent(percent)
+
+    def _sync_start(self, index, position):
+        """Für Player.sync_start: Stelle nahe `position` und Laufzeit, zu der das Deck im Takt des
+        Masters einsetzt; None (normal starten), wenn der Master nicht läuft."""
+        if index != self.sync or not self.sync_possible(index):
+            return None
+        follower, master = self.decks[index], self.decks[1 - index]
+        now = follower[1].running_time()
+        if now is None or master[1].mode != "playing":
+            return None
+        at = now + follower[1].start_delay() + int(SYNC_LEAD * 1e9)
+        master_position = master[1].position_at(at)
+        if master_position is None:              # Master startet selbst gerade
+            return None
+        self._sync_offset = 0.0
+        self._sync_hold = time.monotonic() + SYNC_HOLD + follower[1].start_delay() / 1e9
+        strip = self.strips[index]
+        strip.reset_bend()                       # das Tempo dazu geht mit dem Start an den Player
+        return (beatsync.aligned_position(follower[0].grid, position, master[0].grid, master_position,
+                                          self._sync_factor()), at, strip.target_rate())
+
+    def _sync_tick(self):
+        """Mit jedem Bild: Tempo des Masters übernehmen und den Versatz klein halten."""
+        index = self.sync
+        if index is None:
+            return
+        if not self.sync_possible(index):
+            self.set_sync(index, False)
+            return
+        if not self._follow_tempo():
+            self.set_sync(index, False)
+            return
+        strip, master = self.strips[index], self.strips[1 - index]
+        follower_player, master_player = strip.player, master.player
+        now = time.monotonic()
+        if strip.nudging:                        # gewollt verschieben: nicht dagegen arbeiten
+            self._sync_nudged = True
+            self._sync_hold = now + SYNC_HOLD
+            strip.set_bend(0.0)
+            return
+        if now < self._sync_hold or follower_player.mode != "playing" or master_player.mode != "playing":
+            return
+        running = follower_player.running_time()
+        here, there = follower_player.position_at(running), master_player.position_at(running)
+        if here is None or there is None:
+            return
+        k = self._sync_factor()
+        error = beatsync.phase_error(strip.deck.grid, here, master.deck.grid, there, k)
+        if self._sync_nudged:                    # nach dem Anschieben: neuer gewollter Versatz
+            self._sync_nudged = False
+            self._sync_offset = error
+            return
+        error = (error - self._sync_offset + 0.5) % 1.0 - 0.5
+        seconds = error * beatsync.beat_length(strip.deck.grid, here) / max(0.1, strip.fader_rate())
+        limit = SYNC_DEADBAND[1] if not self._sync_quiet else SYNC_DEADBAND[0]
+        bend = 0.0 if abs(seconds) < limit else beatsync.correction(seconds)
+        self._sync_quiet = bend == 0.0
+        if abs(bend - strip.bend) > 0.001 or (bend == 0.0) != (strip.bend == 0.0):
+            strip.set_bend(round(bend, 4))
+            self._sync_hold = now + SYNC_HOLD
+
     def _tick(self):
+        self._sync_tick()
+        if self.sync is None and any(strip.sync.get_sensitive() != self.sync_possible(i)
+                                     for i, strip in enumerate(self.strips)):
+            self._show_sync()
         if self.get_mapped():
             for strip in self.strips:
                 if strip.get_visible():
