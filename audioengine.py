@@ -29,11 +29,12 @@ except (ValueError, ImportError):
     HAVE_GST = False
 
 RATE = 48000                     # Abtastrate der Mischung
-LATENCY = 20                     # ms Spielraum am Mixer
 # Latenz-Stufen (Experteneinstellung): ms Vorlauf beim Einplanen eines Sprungs (so weit voraus
-# muss der Dekoder liefern), ms Vorrat für das Ausgabegerät (clocksync) und die Puffergröße, die
-# beim Gerät angefragt wird (None: dessen Standard, bei PulseAudio 200 ms).
-LATENCY_MODES = {"low": (40, 30, 40), "normal": (80, 60, None), "high": (120, 150, None)}
+# muss der Dekoder liefern), ms Vorrat für das Ausgabegerät (clocksync), die Puffergröße, die
+# beim Gerät angefragt wird (None: dessen Standard, bei PulseAudio 200 ms), und ms Spielraum am
+# Mixer: so lange wartet er auf ein Deck, das unter Last (Rechner beschäftigt) zu spät liefert –
+# danach mischt er ohne dessen Ton weiter (Aussetzer)
+LATENCY_MODES = {"low": (40, 30, 40, 20), "normal": (80, 60, None, 40), "high": (120, 150, None, 80)}
 DEFAULT_LATENCY = "normal"
 PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
                                  # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
@@ -119,7 +120,7 @@ class Engine:
         self._players = []                       # Besitzer der Zweige (für Gerätewechsel)
         self._latency = 0
         self.pipeline = None
-        self.margin, self.headroom, self._buffer = LATENCY_MODES[_latency_mode]
+        self.margin, self.headroom, self._buffer, self._wait = LATENCY_MODES[_latency_mode]
         self._build()
 
     # ---------- Aufbau ----------
@@ -136,7 +137,7 @@ class Engine:
             mixer.set_property("ignore-inactive-pads", True)
         # Spielraum: wartet der Mixer kurz auf ein Deck (Pause, Sprung), kommt die Ausgabe
         # trotzdem rechtzeitig – sonst ruckt das andere Deck
-        mixer.set_property("latency", LATENCY * Gst.MSECOND)
+        mixer.set_property("latency", self._wait * Gst.MSECOND)
         capsfilter = Gst.ElementFactory.make("capsfilter", None)
         capsfilter.set_property("caps", _caps())
         convert = Gst.ElementFactory.make("audioconvert", None)
@@ -204,9 +205,9 @@ class Engine:
     def set_latency_mode(self, mode):
         """Latenz-Stufe wechseln (siehe LATENCY_MODES); baut die Pipeline neu auf."""
         values = LATENCY_MODES.get(mode, LATENCY_MODES[DEFAULT_LATENCY])
-        if values == (self.margin, self.headroom, self._buffer):
+        if values == (self.margin, self.headroom, self._buffer, self._wait):
             return
-        self.margin, self.headroom, self._buffer = values
+        self.margin, self.headroom, self._buffer, self._wait = values
         self._rebuild()
 
     def _rebuild(self):
