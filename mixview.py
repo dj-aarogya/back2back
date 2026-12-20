@@ -32,6 +32,9 @@ ZOOM_STEP = 1.25                # Faktor je Raste / Tastendruck
 PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
 NUDGE = 0.04                    # Anschieben/Abbremsen: so viel schneller/langsamer, solange gedrückt
 SYNC_DEADBAND = (0.004, 0.001)  # Sync: ab diesem Versatz (s) nachführen, bis er unter dem zweiten liegt
+SYNC_TEMPO_STEP = 0.005         # Sync: Tempo des folgenden Decks erst ab so viel % Unterschied nachführen
+SYNC_TEMPO_JUMP = 0.5           # ab so viel % gilt es als Sprung (danach SYNC_HOLD warten)
+SYNC_TEMPO_INTERVAL = 0.2       # s: so oft folgt das Tempo höchstens kleinen Änderungen (dynamisches Raster)
 SYNC_HOLD = 0.35                # s nach einer Tempoänderung warten, bis sie hörbar ist und gemessen wird
 SYNC_LEAD = 0.03                # s Spielraum für einen Start im Takt (über die Verzögerung der Engine hinaus)
 CSS = b"""
@@ -138,6 +141,7 @@ class DeckStrip(Gtk.Box):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         self.index, self.deck, self.player = index, deck, player
         self._loaded = None                      # Track, dessen Wellenform gezeigt wird
+        self.local_bpm = None                    # Sync: zuletzt bestimmtes Tempo an der Stelle (BPM)
         self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
 
         head = Gtk.Box(spacing=8)
@@ -597,6 +601,7 @@ class MixView(Gtk.Box):
         self._sync_tracks = None                 # (Track, Track), für die _sync_k gilt
         self._sync_offset = 0.0                  # gewollter Versatz in Beats (durch Anschieben)
         self._sync_hold = 0.0                    # bis dahin nicht messen (monotonic)
+        self._tempo_due = 0.0                    # ab dann kleine Tempoänderungen weitergeben (monotonic)
         self._sync_nudged = False                # das folgende Deck wurde gerade angeschoben
         self._sync_quiet = True                  # Versatz liegt im Rahmen, keine Korrektur nötig
         self._sync_guard = False
@@ -883,7 +888,7 @@ class MixView(Gtk.Box):
         if index != self.sync or not self.sync_possible(index):
             return
         strip, master = self.strips[index], self.strips[1 - index]
-        rate = strip.fader_rate() * strip.deck.grid["bpm"] / (self._sync_factor() * master.deck.grid["bpm"])
+        rate = strip.fader_rate() * self._local_bpm(strip) / (self._sync_factor() * self._local_bpm(master))
         limit = max(PITCH_RANGES)
         percent = max(-limit, min(limit, (rate - 1.0) * 100.0))
         if abs(percent - master.pitch.get_value()) >= 0.002:
@@ -905,13 +910,36 @@ class MixView(Gtk.Box):
         """Pitch des folgenden Decks auf das Tempo des Masters setzen. False, wenn es nicht in
         ±16 % passt."""
         strip, master = self.strips[self.sync], self.strips[1 - self.sync]
-        rate = beatsync.matched_rate(strip.deck.grid["bpm"], master.deck.grid["bpm"] * master.fader_rate(),
+        rate = beatsync.matched_rate(self._local_bpm(strip), self._local_bpm(master) * master.fader_rate(),
                                      self._sync_factor())
         percent = (rate - 1.0) * 100.0
-        if abs(percent - strip.pitch.get_value()) < 0.002:
+        change = abs(percent - strip.pitch.get_value())
+        if change < SYNC_TEMPO_STEP:
             return True
-        self._sync_hold = time.monotonic() + SYNC_HOLD
+        now = time.monotonic()
+        if change >= SYNC_TEMPO_JUMP:
+            self._sync_hold = now + SYNC_HOLD
+        elif now < self._tempo_due:              # kleine, stetige Änderungen (dynamisches Raster):
+            return True                          # gesammelt weitergeben, stören das Messen nicht
+        self._tempo_due = now + SYNC_TEMPO_INTERVAL
         return strip.set_pitch_percent(percent)
+
+    @staticmethod
+    def _local_bpm(strip):
+        """Tempo (Original-BPM) des Tracks an der Stelle, an der das Deck gerade spielt: bei einem
+        dynamischen Raster aus den Beats dort, sonst die BPM des Rasters."""
+        grid = strip.deck.grid
+        if not grid.get("beats"):
+            return grid["bpm"]
+        player = strip.player
+        if player.mode == "playing":
+            position = player.position_at(player.running_time())
+            if position is None:                 # kurz nach einem Sprung: letzter Wert
+                return strip.local_bpm or grid["bpm"]
+        else:
+            position = player.position()
+        strip.local_bpm = beatsync.local_bpm(grid, position)
+        return strip.local_bpm
 
     def _sync_start(self, index, position):
         """Für Player.sync_start: Stelle nahe `position` und Laufzeit, zu der das Deck im Takt des

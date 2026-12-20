@@ -60,6 +60,7 @@ _COPY_ALL = (Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS | Gst.Bu
 
 
 DRIFT_TOLERANCE = 200                    # ms, siehe _configure_device
+MAP_LIMIT = 64                          # höchstens so viele Einträge im Plan der Positionen (Channel._map)
 
 
 def _configure_device(element, ms=None):
@@ -511,7 +512,7 @@ class Channel:
                         entries.append((start, here, rate))
                         start += int((until - here) / rate)
                     entries.append((start, segment.position, rate))
-                    self._map = (self._map + entries)[-8:]
+                    self._map = self._prune(self._map + entries)
                     self._last_segment = segment
                     # nicht weitergeben: der Mixer bleibt im Segment nach dem Sprung, die Puffer
                     # werden fortlaufend gestempelt (siehe _on_buffer)
@@ -801,6 +802,16 @@ class Channel:
             return None
         start, position, rate = current
         return max(0, position + (running - start) * rate) / Gst.SECOND
+
+    def _prune(self, entries):
+        """Einträge des Plans ohne die schon vergangenen (bis auf den, der gerade gilt). Nicht
+        einfach die letzten n: bei schnell folgenden Tempowechseln (Sync mit dynamischem Beatgrid)
+        lägen sonst alle n noch in der Zukunft und die Position jetzt wäre unbekannt."""
+        now = self.engine.running_time()
+        if now is not None:
+            while len(entries) > 1 and entries[1][0] <= now:
+                entries = entries[1:]
+        return entries[-MAP_LIMIT:]
 
     @staticmethod
     def _entry(entries, running):

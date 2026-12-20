@@ -8,11 +8,16 @@ Tempo: Das folgende Deck wird so gepitcht, dass es gleich viele Beats pro Minute
 Master – oder, wenn das näher liegt, doppelt bzw. halb so viele (ein Track mit 87 BPM zu einem mit
 174 BPM wird nicht verdoppelt, sondern läuft im halben Tempo mit). Der Faktor k sagt, wie viele Beats
 das folgende Deck je Master-Beat spielt (1, 2 oder 0.5).
+
+Bei dynamischen Rastern (Beats in unregelmäßigen Abständen, z. B. live eingespielt) zählt das Tempo
+an der Stelle, an der jedes Deck gerade spielt (local_bpm); k wird einmal aus den mittleren BPM
+gewählt.
 """
 import bisect
 import math
 
 FACTORS = (1.0, 2.0, 0.5)
+LOCAL_SPAN = 4                  # Beats, über die local_bpm das Tempo an einer Stelle mittelt
 
 
 def beat_phase(grid, t):
@@ -37,6 +42,17 @@ def time_at_phase(grid, phase):
 def beat_length(grid, t):
     """Länge eines Beats (Sekunden im Track) in der Nähe von t."""
     return time_at_phase(grid, beat_phase(grid, t) + 0.5) - time_at_phase(grid, beat_phase(grid, t) - 0.5)
+
+
+def local_bpm(grid, t, span=LOCAL_SPAN):
+    """Tempo (BPM) an der Stelle t: bei einem dynamischen Raster aus den Beats um t herum (über
+    `span` Beats gemittelt, damit auf ms gerundete Beat-Zeiten nicht zittern), sonst das des Rasters."""
+    beats = grid.get("beats")
+    if not beats or len(beats) < 2:
+        return grid["bpm"]
+    phase = beat_phase(grid, t)
+    seconds = time_at_phase(grid, phase + span / 2.0) - time_at_phase(grid, phase - span / 2.0)
+    return 60.0 * span / seconds if seconds > 0 else grid["bpm"]
 
 
 def tempo_factor(bpm, master_bpm):

@@ -52,7 +52,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   bleiben synchron, Loops laufen lückenlos.
 - Sync (Taste zwischen − und + oder S): Das Deck übernimmt über das Beatgrid das Tempo des anderen
   Decks (bei Bedarf doppelt oder halb so schnell); beide Pitch-Fader steuern dann das gemeinsame
-  Tempo. Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. Mit
+  Tempo. Bei einem dynamischen Beatgrid (schwankendes Tempo) folgt es dem Tempo an der jeweiligen
+  Stelle. Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. Mit
   −/+ lässt sich der Versatz von Hand korrigieren, er bleibt dann.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
   unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät).
