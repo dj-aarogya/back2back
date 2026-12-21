@@ -51,7 +51,7 @@ class DeckControls(Gtk.Box):
                 ("½", "Loop halbieren (J)", lambda: deck.resize_loop(0.5)),
                 ("2×", "Loop verdoppeln (K)", lambda: deck.resize_loop(2.0)),
                 ("◀ M", "Voriger Memory-Cue (,)", lambda: deck.jump_memory(-1)),
-                ("M", "Memory-Cue setzen (M)", deck.add_memory_cue),
+                ("M", "Memory-Cue setzen (M); läuft ein Loop, wird er gesichert", deck.add_memory_cue),
                 ("M ▶", "Nächster Memory-Cue (.)", lambda: deck.jump_memory(1))):
             button = Gtk.Button(label=label, tooltip_text=tip)
             button.connect("clicked", lambda b, cb=callback: cb())
