@@ -28,6 +28,7 @@ import mixxxdb
 import mixxxdialog
 import mixxxsync
 import traktorsync
+import tips
 import waveform
 import netdialog
 import netsync
@@ -99,6 +100,8 @@ def on_activate(app):
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
     waveform.set_colors(waveform.colors_from(settings))         # Farben der Wellenform
+    tips.install()                                              # Tooltips ausführlich/kurz/aus
+    tips.set_mode(settings.get(tips.SETTING, "full"))
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
     importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
     geometry = settings.get("window")
@@ -1764,6 +1767,7 @@ def on_activate(app):
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
             waveform.set_colors(waveform.colors_from(settings))
+            tips.set_mode(settings.get(tips.SETTING, "full"))
             theme.set_text_scale(settings.get("text_scale", 100))
             importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
@@ -2345,6 +2349,8 @@ def on_activate(app):
         zoom=lambda factor: mix_view and mix_view.zoom(factor),
         sync=lambda: mix_view and mix_view.toggle_sync(active["index"])),
         settings, schedule_save)
+    tips.set_key_lookup(lambda name: "  oder  ".join(
+        shortcuts.pretty(k) for k in shortcut_manager.keys_of(name)))
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
     browser.connect("track-activated", lambda w, t: players[active["index"]].play_track(t))

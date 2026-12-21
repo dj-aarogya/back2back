@@ -23,6 +23,7 @@ import beatsync
 import covers
 from deckcontrols import DeckControls
 from dnd import text_drop_target
+import tips
 from waveform import WaveformView
 
 NAMES = ("A", "B")
@@ -153,8 +154,10 @@ class DeckStrip(Gtk.Box):
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
                                 tooltip_text=f"Deck {NAMES[index]} abspielen / Pause")
         self._play.connect("clicked", lambda _b: self._toggle())
+        tips.bind(self._play, "play_pause")
         self._cue = Gtk.Button(label="Cue", tooltip_text="Cue-Taste wie am CDJ: halten spielt ab dem Cue, "
                                                         "loslassen springt zurück")
+        tips.bind(self._cue, "cue_button")
         cue_click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         cue_click.connect("pressed", lambda *_a: self.deck.cue_press())
         cue_click.connect("released", lambda *_a: self.deck.cue_release())
@@ -238,7 +241,7 @@ class DeckStrip(Gtk.Box):
         # hexpand der Sync-Taste nur innerhalb der Reihe: ausdrücklich gesetzt, gibt die Reihe es nicht
         # nach oben weiter (sonst wüchse die ganze rechte Spalte mit dem Fenster in die Breite)
         nudge = Gtk.Box(spacing=4, hexpand=False)
-        self.sync = Gtk.ToggleButton(label="Sync", hexpand=True)
+        self.sync = tips.bind(Gtk.ToggleButton(label="Sync", hexpand=True), "sync")
         self.sync.add_css_class("deck-nudge")
         # Dreiecke (wie die Pitch-Bend-Tasten am CDJ): links abbremsen, rechts anschieben
         for icon, factor, tip in (("pan-start-symbolic", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
@@ -696,6 +699,7 @@ class MixView(Gtk.Box):
             button = Gtk.ToggleButton(label="Details", tooltip_text=f"Details von Deck {NAMES[i]}: Cues, "
                                       "Loops, Beatgrid, Analyse (D)")
             button.connect("toggled", self._on_detail_toggled, i)
+            tips.bind(button, "toggle_deck")
             self.detail_buttons.append(button)
             self.strips[i].set_details_button(button)
         self._details.connect("toggled", lambda _b: self._sync_details())

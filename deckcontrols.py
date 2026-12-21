@@ -5,6 +5,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
 import beatgrid
+import tips
 
 SIZE_LABELS = {0.125: "⅛", 0.25: "¼", 0.5: "½"}
 
@@ -45,15 +46,17 @@ class DeckControls(Gtk.Box):
                                              tooltip_text="Loop an/aus (L); die Zahl ist die Länge in "
                                                           "Beats, ändern mit ½ und 2×")
         self._loop_button.connect("toggled", self._on_loop_toggled)
+        tips.bind(self._loop_button, "loop_toggle")
 
         self.append(self._loop_button)
-        for label, tip, callback in (
-                ("½", "Loop halbieren (J)", lambda: deck.resize_loop(0.5)),
-                ("2×", "Loop verdoppeln (K)", lambda: deck.resize_loop(2.0)),
-                ("◀ M", "Voriger Memory-Cue (,)", lambda: deck.jump_memory(-1)),
-                ("M", "Memory-Cue setzen (M); läuft ein Loop, wird er gesichert", deck.add_memory_cue),
-                ("M ▶", "Nächster Memory-Cue (.)", lambda: deck.jump_memory(1))):
-            button = Gtk.Button(label=label, tooltip_text=tip)
+        for label, tip, action, callback in (
+                ("½", "Loop halbieren (J)", "loop_halve", lambda: deck.resize_loop(0.5)),
+                ("2×", "Loop verdoppeln (K)", "loop_double", lambda: deck.resize_loop(2.0)),
+                ("◀ M", "Voriger Memory-Cue (,)", "memory_prev", lambda: deck.jump_memory(-1)),
+                ("M", "Memory-Cue setzen (M); läuft ein Loop, wird er gesichert", "memory_add",
+                 deck.add_memory_cue),
+                ("M ▶", "Nächster Memory-Cue (.)", "memory_next", lambda: deck.jump_memory(1))):
+            button = tips.bind(Gtk.Button(label=label, tooltip_text=tip), action)
             button.connect("clicked", lambda b, cb=callback: cb())
             self.append(button)
 

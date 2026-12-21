@@ -21,6 +21,7 @@ import tidal
 import storage
 import syncdialog
 import theme
+import tips
 import shortcuts
 import traktorsync
 import waveform
@@ -405,6 +406,13 @@ class PreferencesWindow(Gtk.Window):
         look_grid.attach(self._text_scale, 1, 1, 1, 1)
         look_grid.attach(Gtk.Label(label="Wellenform", xalign=1, valign=Gtk.Align.START, margin_top=8), 0, 3, 1, 1)
         look_grid.attach(self._waveform_rows(settings), 1, 3, 1, 1)
+        self._tooltips = Gtk.DropDown.new_from_strings([label for _key, label in tips.MODES])
+        current = settings.get(tips.SETTING, "full")
+        self._tooltips.set_selected(tips.MODE_KEYS.index(current) if current in tips.MODE_KEYS else 0)
+        self._tooltips.set_tooltip_text("Ausführlich: der ganze Hinweistext. Kurz: nur was das Element tut "
+                                        "und sein Tastenkürzel. Aus: keine Hinweise beim Zeigen mit der Maus.")
+        look_grid.attach(Gtk.Label(label="Tooltips", xalign=1), 0, 4, 1, 1)
+        look_grid.attach(self._tooltips, 1, 4, 1, 1)
 
         # Seitenleiste: Sources ein- und ausblenden (die Mediathek bleibt immer)
         hidden = settings.get(HIDDEN_SETTING) or []
@@ -1279,6 +1287,7 @@ class PreferencesWindow(Gtk.Window):
             "theme": theme.THEME_KEYS[self._theme.get_selected()],
             "key_format": keys.FORMAT_KEYS[self._key_format.get_selected()],
             **self._waveform_values(),
+            tips.SETTING: tips.MODE_KEYS[self._tooltips.get_selected()],
             "library_folder": folder, "copy_on_import": managed,
             "reorganize": self._reorganize.get_active(),
             "delete_files": DELETE_FILES[self._delete_files.get_selected()][0],
