@@ -1,4 +1,4 @@
-"""Abgleich mit iTunes oder Rekordbox: Datei wählen, lesen, zuordnen, Vorschau, anwenden.
+"""Abgleich mit iTunes, Rekordbox oder Traktor: Datei wählen, lesen, zuordnen, Vorschau, anwenden.
 
 Die Rechenarbeit steckt in externalsync.py. Hier sind nur die Fenster:
     SyncWindow   Vorschau mit Optionen; die Zahlen aktualisieren sich bei jeder Änderung
@@ -17,8 +17,16 @@ import externalsync as ex
 import importer
 from models import MP3_OFFSET_MS, Copy, Cue, color_label, format_rating
 
-SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "itunes": "Die iTunes-Mediathek"}
-TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox"}
+SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
+                "itunes": "Die iTunes-Mediathek"}
+TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox", "traktor": "Traktor"}
+# Rekordbox und Traktor teilen sich den Dialog: Felder, Standard-Modi und Hinweis zur Tabelle
+DJ_FIELDS = {"rekordbox": (ex.REKORDBOX_FIELDS, ex.REKORDBOX_DEFAULT_MODES,
+                           "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
+                           "als Format eines Exemplars."),
+             "traktor": (ex.TRAKTOR_FIELDS, ex.TRAKTOR_DEFAULT_MODES,
+                         "Die Katalognummer kommt aus „Catalog No.“, sonst aus der ersten Zeile "
+                         "des Kommentars.")}
 DETAIL_LIMIT = 150
 
 
@@ -36,7 +44,7 @@ class SyncWindow(Gtk.Window):
         self.set_default_size(640, -1)
         self.kind, self.records, self.result = kind, records, result
         self.library, self.itunes, self._on_apply = library, itunes, on_apply
-        self.rekordbox = rekordbox                     # ex.RekordboxData (für die Playlists)
+        self.rekordbox = rekordbox                     # ex.RekordboxData (Rekordbox/Traktor, Playlists)
         self._settings = settings if settings is not None else {}
         self._changes, self._nodes = [], []
         self._existing = existing_playlists
@@ -68,23 +76,23 @@ class SyncWindow(Gtk.Window):
                 "bei mehreren für Vinyl, sonst File.",
                 ex.TAG_FIELDS, "sync_itunes_modes", ex.DEFAULT_MODES))
         else:
-            self._add_option(box, "added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist",
+            name = TITLES[kind]
+            fields, defaults, info = DJ_FIELDS[kind]
+            self._add_option(box, "added", f"Hinzufügedatum aus {name} übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
-            self._add_option(box, "playlists", "Playlists aus Rekordbox übernehmen und aktualisieren",
+            self._add_option(box, "playlists", f"Playlists aus {name} übernehmen und aktualisieren",
                              self._rb_default("playlists", False))
-            self._add_option(box, "bpm", "BPM (Rekordbox gewinnt)", self._rb_default("bpm", True))
-            self._add_option(box, "key", "Tonart (Rekordbox gewinnt)", self._rb_default("key", True))
+            self._add_option(box, "bpm", f"BPM ({name} gewinnt)", self._rb_default("bpm", True))
+            self._add_option(box, "key", f"Tonart ({name} gewinnt)", self._rb_default("key", True))
             self._add_option(box, "grid", "Beatgrid", self._rb_default("grid", True))
             self._add_option(box, "cues", "Hot Cues, Memory-Cues und Loops", self._rb_default("cues", True))
             self._add_option(box, "replace", "Vorhandene Raster und Cues ersetzen "
                              "(sonst nur bei Tracks, die noch keine haben)", self._rb_default("replace", False))
             box.append(self._modes_section(
-                "Was bei Abweichungen zwischen Rekordbox und der Mediathek geschehen soll "
-                "(„Ersetzen“ löscht auch Werte, die in Rekordbox leer sind; der Titel wird "
-                "nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). "
-                "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer "
-                "als Format eines Exemplars.",
-                ex.REKORDBOX_FIELDS, "sync_rekordbox_modes", ex.REKORDBOX_DEFAULT_MODES))
+                f"Was bei Abweichungen zwischen {name} und der Mediathek geschehen soll "
+                f"(„Ersetzen“ löscht auch Werte, die in {name} leer sind; der Titel wird "
+                f"nie geleert; bei den Exemplaren entspricht „Ersetzen“ „Leere füllen“). " + info,
+                fields, f"sync_{kind}_modes", defaults))
 
         self._effects = _label()
         box.append(self._effects)
@@ -155,7 +163,7 @@ class SyncWindow(Gtk.Window):
             "Geänderte Felder: keine"
 
     def _rb_default(self, name, default):
-        saved = self._settings.get("sync_rekordbox")
+        saved = self._settings.get(f"sync_{self.kind}")
         return bool(saved.get(name, default)) if isinstance(saved, dict) else default
 
     def _add_option(self, box, name, text, active):
@@ -233,7 +241,9 @@ class SyncWindow(Gtk.Window):
                 self._change_lines += ["", "Exemplare, die iTunes nicht (mehr) nennt (bleiben bestehen):"]
                 self._change_lines += ["  " + line for line in notes["extras"][:25]]
         else:
-            self._changes, notes = ex.plan_rekordbox(
+            name = TITLES[self.kind]
+            plan = ex.plan_traktor if self.kind == "traktor" else ex.plan_rekordbox
+            self._changes, notes = plan(
                 self.records, r, lambda d: Cue.from_dict(d), bpm=opts["bpm"], key=opts["key"],
                 grid=opts["grid"], cues=opts["cues"], replace=opts["replace"],
                 shift=self._shift_for, modes=self._modes(), added=opts["added"],
@@ -245,19 +255,20 @@ class SyncWindow(Gtk.Window):
                 mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
                 self._nodes = ex.rekordbox_playlist_nodes(self.rekordbox, mapping)
             counts = ex.count_kinds(self._changes)
-            self._show_mode_counts(ex.REKORDBOX_FIELDS, notes, counts)
+            self._show_mode_counts(DJ_FIELDS[self.kind][0], notes, counts)
             lines = ["Weitere Änderungen an Tracks: " + " · ".join([
                 f"BPM: {counts.get('bpm', 0)}", f"Tonart: {counts.get('key', 0)}",
                 f"Raster: {counts.get('grid', 0)}", f"Cues: {counts.get('cues', 0)}",
-                f"Hinzufügedatum: {counts.get('added', 0)}", f"Kennungen: {counts.get('id', 0)}"])]
+                f"Hinzufügedatum: {counts.get('added', 0)}"]
+                + ([f"Kennungen: {counts.get('id', 0)}"] if self.kind == "rekordbox" else []))]
             self._change_lines = change_lines(self._changes)
             self._add_playlist_diff(opts, lines)
             if notes["extras"]:
-                self._change_lines += ["", "Exemplare, die Rekordbox nicht nennt (bleiben bestehen):"]
+                self._change_lines += ["", f"Exemplare, die {name} nicht nennt (bleiben bestehen):"]
                 self._change_lines += ["  " + line for line in notes["extras"][:25]]
             extra = []
             if notes["duplicates"]:
-                extra.append(f"{notes['duplicates']} Tracks mit mehreren Rekordbox-Einträgen "
+                extra.append(f"{notes['duplicates']} Tracks mit mehreren {name}-Einträgen "
                              f"(der mit dem besten Pfad, Raster und den meisten Cues gilt)")
             if notes["kept_grid"] or notes["kept_cues"]:
                 extra.append(f"vorhandene Raster/Cues bleiben: {notes['kept_grid']}/{notes['kept_cues']}")
@@ -320,7 +331,7 @@ class SyncWindow(Gtk.Window):
     # ---------- Anwenden ----------
     def _shift_for(self, track):
         """Sekunden, um die Raster und Cues dieses Tracks verschoben werden (nur MP3)."""
-        if track.path.lower().endswith(".mp3"):                # Rekordbox rechnet später: früher setzen
+        if self.kind == "rekordbox" and track.path.lower().endswith(".mp3"):   # später: früher setzen
             return -float(self._settings.get("mp3_offset_ms", MP3_OFFSET_MS)) / 1000.0
         return 0.0
 
@@ -371,13 +382,16 @@ def _shown(kind, value):
 # Zuletzt abgeglichene XML-Datei, ihr Änderungszeitpunkt beim Abgleich und was beim Start geschieht
 XML_SETTING, MTIME_SETTING, AUTO_SETTING = "rekordbox_xml", "rekordbox_xml_mtime", "rekordbox_auto"
 ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING = "itunes_xml", "itunes_xml_mtime", "itunes_auto"
+TRAKTOR_XML_SETTING, TRAKTOR_MTIME_SETTING, TRAKTOR_AUTO_SETTING = "traktor_nml", "traktor_nml_mtime", "traktor_auto"
 XML_KEYS = {"rekordbox": (XML_SETTING, MTIME_SETTING, AUTO_SETTING),
+            "traktor": (TRAKTOR_XML_SETTING, TRAKTOR_MTIME_SETTING, TRAKTOR_AUTO_SETTING),
             "itunes": (ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING)}
-# iTunes schreibt die XML bei jeder Wiedergabe neu: das Fenster käme fast bei jedem Start
-AUTO_DEFAULTS = {"rekordbox": "ask", "itunes": "off"}
+# iTunes schreibt die XML bei jeder Wiedergabe neu, Traktor die collection.nml bei jedem Beenden:
+# das Fenster käme fast bei jedem Start
+AUTO_DEFAULTS = {"rekordbox": "ask", "traktor": "off", "itunes": "off"}
 # "ask" (Name aus älteren Versionen): Abgleichfenster mit Vorschau öffnen
 AUTO_MODES = (("off", "nicht prüfen"), ("ask", "mit Fenster abgleichen"), ("auto", "ohne Fenster abgleichen"))
-XML_NAMES = {"rekordbox": "rekordbox.xml", "itunes": "iTunes-Mediathek"}
+XML_NAMES = {"rekordbox": "rekordbox.xml", "traktor": "collection.nml", "itunes": "iTunes-Mediathek"}
 
 
 def auto_mode(settings, kind="rekordbox"):
@@ -415,8 +429,12 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
     path_key, mtime_key, _auto = XML_KEYS[kind]
     if saved_xml(settings, kind):
         dialog.set_initial_file(Gio.File.new_for_path(saved_xml(settings, kind)))
-    xml = Gtk.FileFilter(name="XML-Dateien")
-    xml.add_suffix("xml")
+    if kind == "traktor":
+        xml = Gtk.FileFilter(name="Traktor-Sammlung (collection.nml)")
+        xml.add_suffix("nml")
+    else:
+        xml = Gtk.FileFilter(name="XML-Dateien")
+        xml.add_suffix("xml")
     filters = Gio.ListStore(item_type=Gtk.FileFilter)
     filters.append(xml)
     dialog.set_filters(filters)
@@ -454,6 +472,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
             try:
                 if kind == "itunes":
                     box["data"] = ex.read_itunes(path)
+                elif kind == "traktor":
+                    box["rekordbox"] = ex.read_traktor(path)
                 else:
                     box["rekordbox"] = ex.read_rekordbox(path)
             except Exception as err:                    # defekte Datei, falsches Format …

@@ -31,8 +31,8 @@ MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
 SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
                           ("startup", "Beim Start"), ("backups", "Sicherungen"))),
-           ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("itunes", "iTunes"),
-                         ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
+           ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Traktor"),
+                         ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
                          ("network", "Netzwerk"))),
            ("Ausgabe", (("labels", "Etiketten"), ("usb", "USB-Export"))),
            ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
@@ -131,8 +131,8 @@ class PreferencesWindow(Gtk.Window):
                  self._deck_page(settings), self._colors_page(settings),
                  self._startup_page(), self._backups_page(settings),     # nach den Abgleich-Seiten (Schalter)
                  self._labels_page(settings), self._usb_page(settings)]
-        page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "itunes",
-                     "tidal", "navidrome", "deck", "colors", "startup", "backups", "labels", "usb"]
+        page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "traktor",
+                     "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "labels", "usb"]
         if manager is not None:
             panel = shortcuts.ShortcutPanel(manager)
             for side in ("top", "bottom", "start", "end"):
@@ -410,7 +410,7 @@ class PreferencesWindow(Gtk.Window):
         return display, library
 
     def _sync_pages(self, settings):
-        """Seiten Mixxx, Rekordbox und iTunes."""
+        """Seiten Mixxx, Rekordbox, Traktor und iTunes."""
         modes = settings.get("sync_itunes_modes")
         modes = modes if isinstance(modes, dict) else {}
         self._mode_boxes = {}
@@ -439,18 +439,8 @@ class PreferencesWindow(Gtk.Window):
             rb_grid.attach(choice, 1, row, 1, 1)
             self._rb_mode_boxes[name] = choice
 
-        rb = settings.get("sync_rekordbox")
-        rb = rb if isinstance(rb, dict) else {}
-        self._rb = {}
-        rb_boxes = []
-        for name, text, default in (
-                ("added", "Hinzufügedatum aus Rekordbox übernehmen, wenn es früher ist", True),
-                ("playlists", "Playlists aus Rekordbox übernehmen und aktualisieren", False),
-                ("bpm", "BPM (Rekordbox gewinnt)", True), ("key", "Tonart (Rekordbox gewinnt)", True),
-                ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
-                ("replace", "Vorhandene Raster und Cues ersetzen", False)):
-            self._rb[name] = Gtk.CheckButton(label=text, active=bool(rb.get(name, default)))
-            rb_boxes.append(self._rb[name])
+        self._rb = self._dj_checks(settings, "rekordbox", "Rekordbox")
+        rb_boxes = list(self._rb.values())
         self._mp3_ms = Gtk.SpinButton.new_with_range(0, 200, 1)
         self._mp3_ms.set_value(float(settings.get("mp3_offset_ms", MP3_OFFSET_MS)))
         ms_row = Gtk.Box(spacing=8)
@@ -462,8 +452,26 @@ class PreferencesWindow(Gtk.Window):
         self._expert.only(ms_row, "rekordbox", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
+        # Traktor: dieselben Schalter, eigene Felder (ohne Disc-Nr., My Tags, Composer)
+        self._tk = self._dj_checks(settings, "traktor", "Traktor")
+        tk_modes = settings.get("sync_traktor_modes")
+        tk_modes = tk_modes if isinstance(tk_modes, dict) else {}
+        self._tk_mode_boxes = {}
+        tk_grid = Gtk.Grid(row_spacing=4, column_spacing=12)
+        for row, (name, text, _t) in enumerate(ex.TRAKTOR_FIELDS):
+            choice = Gtk.DropDown.new_from_strings(MODE_LABELS)
+            mode = tk_modes.get(name, ex.TRAKTOR_DEFAULT_MODES.get(name, "fill"))
+            choice.set_selected(ex.MODES.index(mode) if mode in ex.MODES else 1)
+            tk_grid.attach(Gtk.Label(label=text, xalign=0, hexpand=True), 0, row, 1, 1)
+            tk_grid.attach(choice, 1, row, 1, 1)
+            self._tk_mode_boxes[name] = choice
+
         # Gemerkte XML-Dateien und Prüfung beim Start
         self._rb_xml, self._rb_auto, xml_row = self._xml_rows(settings, "rekordbox")
+        self._tk_xml, self._tk_auto, tk_xml_row = self._xml_rows(settings, "traktor")
+        tk_note = _note("Traktor schreibt die collection.nml bei jedem Beenden neu; „mit Fenster“ käme dann "
+                        "fast bei jedem Start. Zu finden unter Windows in Dokumente\\Native Instruments\\"
+                        "Traktor <Version>, auf dem Mac in ~/Documents/Native Instruments/Traktor <Version>.")
         self._it_xml, self._it_auto, it_xml_row = self._xml_rows(settings, "itunes")
         it_note = _note("iTunes schreibt die Datei bei jeder Wiedergabe neu; „mit Fenster“ käme dann fast "
                         "bei jedem Start.")
@@ -476,10 +484,28 @@ class PreferencesWindow(Gtk.Window):
                   _heading("Übernehmen"), *rb_boxes,
                   self._modes_expert(rb_grid, self._rb_mode_boxes, ex.REKORDBOX_DEFAULT_MODES, "Rekordbox",
                                      "rekordbox"), ms_row),
+            _page(self._expert.note("traktor"), _heading("Abgleich"), tk_xml_row,
+                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._tk_auto), tk_note,
+                  _heading("Übernehmen"), *self._tk.values(),
+                  self._modes_expert(tk_grid, self._tk_mode_boxes, ex.TRAKTOR_DEFAULT_MODES, "Traktor",
+                                     "traktor")),
             _page(self._expert.note("itunes"), _heading("Abgleich"), it_xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
                   _heading("Übernehmen"), self._it_added, self._it_playlists,
                   self._modes_expert(grid, self._mode_boxes, ex.DEFAULT_MODES, "iTunes", "itunes")))
+
+    @staticmethod
+    def _dj_checks(settings, kind, name):
+        """Schalter „Übernehmen“ für Rekordbox bzw. Traktor (Einstellung sync_<kind>)."""
+        saved = settings.get(f"sync_{kind}")
+        saved = saved if isinstance(saved, dict) else {}
+        return {key: Gtk.CheckButton(label=text.format(name), active=bool(saved.get(key, default)))
+                for key, text, default in (
+                    ("added", "Hinzufügedatum aus {} übernehmen, wenn es früher ist", True),
+                    ("playlists", "Playlists aus {} übernehmen und aktualisieren", False),
+                    ("bpm", "BPM ({} gewinnt)", True), ("key", "Tonart ({} gewinnt)", True),
+                    ("grid", "Beatgrid", True), ("cues", "Hot Cues, Memory-Cues und Loops", True),
+                    ("replace", "Vorhandene Raster und Cues ersetzen", False))}
 
     def _mixxx_rows(self, settings):
         """Ort der Mixxx-Datenbank; leer = an den üblichen Orten suchen."""
@@ -834,6 +860,7 @@ class PreferencesWindow(Gtk.Window):
             _mirror(self._mixxx_auto, "Mit Mixxx abgleichen"),
             _note("Mixxx muss geschlossen sein."),
             _row("Mit Rekordbox abgleichen:", _mirror(self._rb_auto)),
+            _row("Mit Traktor abgleichen:", _mirror(self._tk_auto)),
             _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
             _mirror(self._purchase_auto, "Neue Käufe und Vinyl-Aufnahmen übernehmen"))
@@ -1043,8 +1070,9 @@ class PreferencesWindow(Gtk.Window):
 
     def _on_xml_browse(self, _button, entry, name):
         dialog = Gtk.FileDialog(title=f"{name} wählen")
-        xml = Gtk.FileFilter(name="XML-Dateien")
-        xml.add_suffix("xml")
+        nml = name.endswith(".nml")
+        xml = Gtk.FileFilter(name="Traktor-Sammlung" if nml else "XML-Dateien")
+        xml.add_suffix("nml" if nml else "xml")
         filters = Gio.ListStore(item_type=Gtk.FileFilter)
         filters.append(xml)
         dialog.set_filters(filters)
@@ -1118,6 +1146,10 @@ class PreferencesWindow(Gtk.Window):
             "sync_rekordbox": {n: c.get_active() for n, c in self._rb.items()},
             syncdialog.XML_SETTING: os.path.expanduser(self._rb_xml.get_text().strip()),
             syncdialog.AUTO_SETTING: syncdialog.AUTO_MODES[self._rb_auto.get_selected()][0],
+            "sync_traktor": {n: c.get_active() for n, c in self._tk.items()},
+            "sync_traktor_modes": {n: ex.MODES[c.get_selected()] for n, c in self._tk_mode_boxes.items()},
+            syncdialog.TRAKTOR_XML_SETTING: os.path.expanduser(self._tk_xml.get_text().strip()),
+            syncdialog.TRAKTOR_AUTO_SETTING: syncdialog.AUTO_MODES[self._tk_auto.get_selected()][0],
             syncdialog.ITUNES_XML_SETTING: os.path.expanduser(self._it_xml.get_text().strip()),
             syncdialog.ITUNES_AUTO_SETTING: syncdialog.AUTO_MODES[self._it_auto.get_selected()][0],
             "sync_rekordbox_modes": {n: ex.MODES[c.get_selected()] for n, c in self._rb_mode_boxes.items()},
