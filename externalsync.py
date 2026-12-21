@@ -481,6 +481,7 @@ def rekordbox_playlist_nodes(data, track_for_rid):
 # Playlists verweisen über PRIMARYKEY KEY = VOLUME + DIR + FILE auf die Einträge.
 TRAKTOR_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "green", 5: "blue", 6: "purple", 7: "pink"}
 TRAKTOR_SPECIAL = ("_LOOPS", "_RECORDINGS")              # Traktors eigene Listen
+TRAKTOR_EXPORT_FOLDER = "Back2Back"                      # unsere Playlists in Traktor (traktorsync)
 # Ordner, die auf dem Mac auf dem Startvolume liegen (dort ist VOLUME z. B. "Macintosh HD")
 _MAC_ROOT_DIRS = ("users", "applications", "library", "volumes", "private", "system")
 
@@ -490,10 +491,22 @@ def traktor_key(volume, folder, name):
     return f"{volume or ''}{folder or ''}{name or ''}"
 
 
-def path_from_traktor(volume, folder, name):
+def traktor_root_volume(locations):
+    """Name des Mac-Startvolumes ("Macintosh HD", "MacBook" …) aus den LOCATION-Elementen: das
+    Volume, auf dem Ordner wie Users oder Library liegen; None, wenn keines zu erkennen ist."""
+    counts = {}
+    for loc in locations:
+        volume = (loc.get("VOLUME") or "").strip()
+        parts = [p for p in (loc.get("DIR") or "").split("/:") if p]
+        if volume and not re.match(r"^[A-Za-z]:$", volume) and parts and parts[0].casefold() in _MAC_ROOT_DIRS:
+            counts[volume] = counts.get(volume, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
+def path_from_traktor(volume, folder, name, root_volume=None):
     """LOCATION -> Dateipfad. Windows: "C:" + "/:Musik/:A/:" -> "C:/Musik/A/x.mp3".
-    Mac: Startvolume ("Macintosh HD") -> "/Users/…", andere Volumes -> "/Volumes/<Name>/…".
-    Für die Zuordnung zählt ohnehin nur das Ende des Pfades."""
+    Mac: Startvolume (root_volume, sonst an Ordnern wie Users erkannt) -> "/Users/…", andere
+    Volumes -> "/Volumes/<Name>/…". Für die Zuordnung zählt ohnehin nur das Ende des Pfades."""
     parts = [p for p in (folder or "").split("/:") if p]
     if name:
         parts.append(name)
@@ -503,7 +516,7 @@ def path_from_traktor(volume, folder, name):
         return f"{volume}/{rest}"
     if volume.startswith("\\\\") or volume.startswith("//"):      # Netzlaufwerk
         return volume.replace("\\", "/").rstrip("/") + "/" + rest
-    if not volume or (parts and parts[0].casefold() in _MAC_ROOT_DIRS):
+    if not volume or volume == root_volume or (parts and parts[0].casefold() in _MAC_ROOT_DIRS):
         return "/" + rest
     return f"/Volumes/{volume}/{rest}"
 
@@ -531,7 +544,7 @@ def _traktor_musical_key(entry):
     return keys.name(*parsed) if parsed else text
 
 
-def traktor_cues(cue_elements, bpm):
+def traktor_cues(cue_elements, bpm, memory_count=8):
     """CUE_V2 -> (Raster, Cues, übersprungene Marker). Typ 4 (Grid) setzt das Raster mit der BPM
     des Tracks, Typ 0 ist ein Cue, Typ 5 ein Loop; Fade-In/-Out und Load (1 bis 3) entfallen.
     Traktor legt den Grid-Marker (AutoGrid) meist auf Hot Cue 1; als Cue wird er nicht übernommen,
@@ -552,7 +565,7 @@ def traktor_cues(cue_elements, bpm):
         if name in ("n.n.", "AutoGrid"):                  # Traktors Platzhalter
             name = ""
         marks.append((mapped, hot if hot >= 0 else -1, start, end, name))
-    cues, skipped = cues_from_marks(marks)
+    cues, skipped = cues_from_marks(marks, memory_count=memory_count)
     return grid, cues, skipped
 
 
@@ -562,6 +575,7 @@ def read_traktor(path):
     root = ET.parse(path).getroot()
     collection = root.find("COLLECTION")
     records, by_key = {}, {}
+    root_volume = traktor_root_volume(collection.iter("LOCATION") if collection is not None else [])
     for entry in (collection if collection is not None else []):
         if entry.tag != "ENTRY":
             continue
@@ -586,7 +600,7 @@ def read_traktor(path):
         ranking = int(_float(info.get("RANKING")))
         records[rid] = Record(
             source="traktor", rid=rid, ext_id="",
-            path=path_from_traktor(volume, folder, name),
+            path=path_from_traktor(volume, folder, name, root_volume),
             title=entry.get("TITLE", "") or "", artist=entry.get("ARTIST", "") or "",
             album=album.get("TITLE", "") or "", genre=(info.get("GENRE") or "").strip(),
             number=_number(album.get("TRACK")),
@@ -600,7 +614,10 @@ def read_traktor(path):
         by_key[_norm(traktor_key(volume, folder, name))] = rid
     playlists = root.find("PLAYLISTS")
     top = playlists.find("NODE") if playlists is not None else None       # Wurzel "$ROOT"
-    return RekordboxData(records, _traktor_nodes(top, records, by_key) if top is not None else [])
+    nodes = _traktor_nodes(top, records, by_key) if top is not None else []
+    # der Ordner, in den der Abgleich in beide Richtungen unsere Playlists schreibt, kommt nicht zurück
+    nodes = [n for n in nodes if not (n["type"] == "folder" and n["title"] == TRAKTOR_EXPORT_FOLDER)]
+    return RekordboxData(records, nodes)
 
 
 def _traktor_nodes(node, records, by_key):

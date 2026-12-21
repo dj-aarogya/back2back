@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import xml.etree.ElementTree as ET
 import sys
 import threading
 
@@ -26,6 +27,7 @@ import merge3
 import mixxxdb
 import mixxxdialog
 import mixxxsync
+import traktorsync
 import netdialog
 import netsync
 import purchases
@@ -590,19 +592,23 @@ def on_activate(app):
     # ---- Abgleich mit Mixxx ----
     mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
 
-    def mixxx_tree(more=None, marks=None):
+    def mixxx_tree(more=None, marks=None, side=mixxxdialog.MIXXX):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
         Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt. more: auch die übrigen Sources
-        (Experteneinstellung „Weitere Listen zeigen“); None = wie gespeichert."""
+        (Experteneinstellung „Weitere Listen zeigen“); None = wie gespeichert. side: Mixxx oder
+        Traktor (eigene Häkchen, ohne „Abgleich → Traktor“)."""
         playlists = sl.sources[PLAYLISTS]
         if more is None:
-            more = mixxxdialog.saved_options(settings)["more_lists"]
+            more = mixxxdialog.saved_options(settings, side)["more_lists"]
         return CheckTree(
             sl.visible_sources(include_hidden=True) if more else [playlists],
-            settings.get("mixxx_marks") if marks is None else marks,
+            settings.get(side.marks) if marks is None else marks,
             default=lambda source: source is playlists,
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
-                               and item.title == mixxxsync.IMPORT_FOLDER))   # „Abgleich → Mixxx“
+                               and item.title == side.import_folder))        # „Abgleich → Mixxx“
+
+    def traktor_tree(more=None, marks=None):
+        return mixxx_tree(more, marks, mixxxdialog.traktor_side())
 
     def our_playlists(tree=None):
         """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] der angehakten Einträge (siehe mixxx_tree).
@@ -712,14 +718,29 @@ def on_activate(app):
         read_mixxx(path, go, title)
         return GLib.SOURCE_REMOVE
 
-    def apply_mixxx(plan, opts, base, auto=False):
-        """Neue Tracks aus Mixxx erst im Hintergrund lesen (Fortschritt), dann abgleichen."""
-        if mixxxdb.is_running():
-            show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
+    def two_way(kind, backend=None):
+        """Was beim Abgleich in beide Richtungen je Gegenseite anders ist (Mixxx oder Traktor)."""
+        if kind == "traktor":
+            return {"kind": kind, "name": "Traktor", "running": traktorsync.is_running,
+                    "base_file": traktor_base_file, "tree": traktor_tree, "backend": backend,
+                    "backup": lambda base: traktorsync.backup(base["db"], os.path.join(backup_folder, "traktor")),
+                    "errors": (OSError, ET.ParseError)}
+        return {"kind": "mixxx", "name": "Mixxx", "running": mixxxdb.is_running, "base_file": mixxx_base_file,
+                "tree": mixxx_tree, "backend": None,
+                "backup": lambda base: mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx")),
+                "errors": (OSError, sqlite3.Error)}
+
+    def apply_mixxx(plan, opts, base, auto=False, side=None):
+        """Neue Tracks aus Mixxx erst im Hintergrund lesen (Fortschritt), dann abgleichen.
+        side: two_way(...) der Gegenseite (Standard Mixxx)."""
+        side = side or two_way("mixxx")
+        name = side["name"]
+        if side["running"]():
+            show_info("Abgleich abgebrochen", f"{name} läuft. Bitte {name} beenden und erneut abgleichen.")
             return
         paths = [mt.location for mt in plan.from_mixxx]
         if not paths:
-            execute_mixxx(plan, opts, base, [], auto)
+            execute_mixxx(plan, opts, base, [], auto, side)
             return
         options = dict(default_format=settings.get("default_format", "file"),
                        artist_exceptions=artistnames.exceptions_from(settings),
@@ -727,20 +748,22 @@ def on_activate(app):
 
         def done(result, error):
             if error is not None:
-                show_info("Abgleich mit Mixxx fehlgeschlagen", f"Neue Tracks nicht lesbar: {error}")
+                show_info(f"Abgleich mit {name} fehlgeschlagen", f"Neue Tracks nicht lesbar: {error}")
             else:
-                execute_mixxx(plan, opts, base, result.new, auto)
-        busy.run(win, "Neue Tracks aus Mixxx", lambda progress, _c: importer.import_paths(
+                execute_mixxx(plan, opts, base, result.new, auto, side)
+        busy.run(win, f"Neue Tracks aus {name}", lambda progress, _c: importer.import_paths(
             paths, library, progress=progress, **options), done, cancellable=False)
 
-    def execute_mixxx(plan, opts, base, new_tracks, auto=False):
-        if mixxxdb.is_running():
-            show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
+    def execute_mixxx(plan, opts, base, new_tracks, auto=False, side=None):
+        side = side or two_way("mixxx")
+        name, kind = side["name"], side["kind"]
+        if side["running"]():
+            show_info("Abgleich abgebrochen", f"{name} läuft. Bitte {name} beenden und erneut abgleichen.")
             return
         try:
             backup = make_backup()
-            mixxx_backup = mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx"))
-        except (OSError, sqlite3.Error) as err:
+            their_backup = side["backup"](base)
+        except side["errors"] as err:
             show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
             return
 
@@ -761,33 +784,85 @@ def on_activate(app):
                 sl.emit("playlist-changed", item)
 
         def import_tree(nodes):
-            folder = sl.import_folder("mixxx", create=bool(nodes))
+            folder = sl.import_folder(kind, create=bool(nodes))
             if folder is not None:
                 sl.sync_tree(folder, nodes)
 
         try:
             report, new_base = mixxxsync.execute(plan, library, base, opts, import_tracks,
-                                                 set_playlist, import_tree)
-        except (OSError, sqlite3.Error) as err:
+                                                 set_playlist, import_tree, backend=side["backend"])
+        except side["errors"] as err:
             library_changed()
-            show_info("Abgleich mit Mixxx fehlgeschlagen",
-                      f"{err}\nMixxx blieb unverändert; Sicherungen: {backup}, {mixxx_backup}")
+            show_info(f"Abgleich mit {name} fehlgeschlagen",
+                      f"{err}\n{name} blieb unverändert; Sicherungen: {backup}, {their_backup}")
             return
-        new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
-        sl.set_sync_lists("mixxx", {"missing": [t.id for t in library.values()
-                                                if t.id not in report["present"] and not t.is_wanted()]})
+        new_base = mixxxsync.finish_playlists(new_base, our_playlists(side["tree"]()), library, report["present"])
+        sl.set_sync_lists(kind, {"missing": [t.id for t in library.values()
+                                             if t.id not in report["present"] and not t.is_wanted()]})
+        if kind == "traktor":                                   # die eigene Änderung ist kein „neuer Stand“
+            try:
+                settings[syncdialog.TRAKTOR_XML_SETTING] = base["db"]
+                settings[syncdialog.TRAKTOR_MTIME_SETTING] = os.path.getmtime(base["db"])
+            except OSError:
+                pass
         try:
             save_now()                                          # erst die Mediathek, dann der Stand
-            mixxxsync.save_base(mixxx_base_file, new_base)
+            mixxxsync.save_base(side["base_file"], new_base)
         except OSError as err:
-            print("Mediathek oder Stand des Mixxx-Abgleichs nicht gespeichert:", err)
+            print(f"Mediathek oder Stand des {name}-Abgleichs nicht gespeichert:", err)
         reset_decks()
         library_changed()
-        show_info("Automatisch mit Mixxx abgeglichen" if auto else "Abgleich mit Mixxx angewendet",
-                  f"Aus Mixxx übernommen: {report['pull']} Feld(er), nach Mixxx geschrieben: "
-                  f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
+        show_info(f"Automatisch mit {name} abgeglichen" if auto else f"Abgleich mit {name} angewendet",
+                  f"Aus {name} übernommen: {report['pull']} Feld(er), nach {name} geschrieben: "
+                  f"{report['push']} Feld(er)\nNeu in {name}: {report['created']} · neu in der "
                   f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
-                  f"Sicherungen vorher: {backup}\n{mixxx_backup}")
+                  f"Sicherungen vorher: {backup}\n{their_backup}")
+
+    # ---- Abgleich mit Traktor in beide Richtungen (collection.nml) ----
+    traktor_base_file = os.path.join(os.path.dirname(DATA_FILE), "traktor-abgleich.json")
+
+    def start_traktor_both():
+        path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
+        if path:
+            open_traktor_both(path)
+            return
+        dialog = Gtk.FileDialog(title="Traktor-Sammlung (collection.nml) wählen")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        nml_filter = Gtk.FileFilter(name="Traktor-Sammlung")
+        nml_filter.add_suffix("nml")
+        filters.append(nml_filter)
+        dialog.set_filters(filters)
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if gfile.get_path():
+                settings[syncdialog.TRAKTOR_XML_SETTING] = gfile.get_path()
+                schedule_save()
+                open_traktor_both(gfile.get_path())
+
+        dialog.open(win, None, done)
+
+    def open_traktor_both(path):
+        def done(data, error):
+            if error is not None:
+                show_info("collection.nml nicht lesbar", f"{path}\n{error}")
+                return
+            base = mixxxsync.load_base(traktor_base_file, path)
+            backend = traktorsync.make_backend(data)
+            side = mixxxdialog.traktor_side(backend)
+            folder = sl.import_folder("traktor")
+            mixxxdialog.MixxxWindow(win, library, traktor_tree, our_playlists, data, base, settings,
+                                    lambda plan, opts: apply_mixxx(plan, opts, base,
+                                                                   side=two_way("traktor", backend)),
+                                    traktorsync.is_running,
+                                    storage._export_nodes(folder) if folder is not None else None,
+                                    side=side).present()
+        busy.run(win, "collection.nml lesen", lambda progress, _c: (
+            progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
+            cancellable=False)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
     file_check = {"id": 0, "generation": 0}
@@ -2309,7 +2384,8 @@ def on_activate(app):
     header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
-                 ("Mit Traktor abgleichen …", lambda: start_sync("traktor")),
+                 ("Von Traktor übernehmen …", lambda: start_sync("traktor")),
+                 ("Mit Traktor abgleichen (beide Richtungen) …", start_traktor_both),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
                  ("Mit Mixxx abgleichen …", start_mixxx),
                  ("Mit Tidal abgleichen …", start_tidal),

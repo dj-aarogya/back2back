@@ -91,6 +91,9 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
+  Auf Wunsch auch in beide Richtungen (wie bei Mixxx): BPM/Beatgrid, Tonart,
+  Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
+  Traktor muss dabei geschlossen sein.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen.
 - **Tidal**:
