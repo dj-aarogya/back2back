@@ -33,6 +33,7 @@ from typing import Callable, Optional
 from urllib.parse import unquote
 
 import beatgrid
+import keys
 from models import normalize_genres, parse_genres, split_comment_tags
 
 DURATION_TOLERANCE = 2.0          # Sekunden Abweichung, die als "gleiche Dauer" gilt
@@ -480,8 +481,6 @@ def rekordbox_playlist_nodes(data, track_for_rid):
 # Playlists verweisen über PRIMARYKEY KEY = VOLUME + DIR + FILE auf die Einträge.
 TRAKTOR_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "green", 5: "blue", 6: "purple", 7: "pink"}
 TRAKTOR_SPECIAL = ("_LOOPS", "_RECORDINGS")              # Traktors eigene Listen
-_MAJOR_KEYS = ("C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
-_MINOR_KEYS = ("Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm")
 # Ordner, die auf dem Mac auf dem Startvolume liegen (dort ist VOLUME z. B. "Macintosh HD")
 _MAC_ROOT_DIRS = ("users", "applications", "library", "volumes", "private", "system")
 
@@ -519,21 +518,24 @@ def _traktor_date(text):
 
 
 def _traktor_musical_key(entry):
-    """Tonart: MUSICAL_KEY VALUE (0-11 Dur ab C, 12-23 Moll ab Cm), sonst INFO KEY."""
+    """Tonart als Notenname: MUSICAL_KEY VALUE (0-11 Dur ab C, 12-23 Moll ab Cm), sonst INFO KEY
+    (je nach Traktor-Einstellung Open Key "1m", Notenname "Am" oder Camelot)."""
     el = entry.find("MUSICAL_KEY")
     if el is not None and el.get("VALUE") not in (None, ""):
         value = int(_float(el.get("VALUE"), -1))
-        if 0 <= value < 12:
-            return _MAJOR_KEYS[value]
-        if 12 <= value < 24:
-            return _MINOR_KEYS[value - 12]
+        if 0 <= value < 24:
+            return keys.name(value % 12, value >= 12)
     info = entry.find("INFO")
-    return (info.get("KEY") or "").strip() if info is not None else ""
+    text = (info.get("KEY") or "").strip() if info is not None else ""
+    parsed = keys.parse(text)
+    return keys.name(*parsed) if parsed else text
 
 
 def traktor_cues(cue_elements, bpm):
     """CUE_V2 -> (Raster, Cues, übersprungene Marker). Typ 4 (Grid) setzt das Raster mit der BPM
-    des Tracks, Typ 0 ist ein Cue, Typ 5 ein Loop; Fade-In/-Out und Load (1 bis 3) entfallen."""
+    des Tracks, Typ 0 ist ein Cue, Typ 5 ein Loop; Fade-In/-Out und Load (1 bis 3) entfallen.
+    Traktor legt den Grid-Marker (AutoGrid) meist auf Hot Cue 1; als Cue wird er nicht übernommen,
+    sonst hätte fast jeder Track einen Hot Cue A auf dem ersten Beat."""
     grid, marks = None, []
     for el in cue_elements:
         kind = int(_float(el.get("TYPE"), -1))
@@ -542,9 +544,7 @@ def traktor_cues(cue_elements, bpm):
         if kind == 4:
             if grid is None and bpm > 0 and start >= 0:
                 grid = beatgrid.make_constant(bpm, start, 0)
-            if hot < 0:
-                continue                                 # reiner Rastermarker
-            kind = 0                                     # Grid-Marker auf einem Hot-Cue-Platz
+            continue
         length = _float(el.get("LEN")) / 1000.0
         mapped = {0: 0, 5: 4}.get(kind, 1)                # 1: wird übersprungen
         end = start + length if mapped == 4 and length > 0 else None
