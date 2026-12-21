@@ -28,6 +28,7 @@ import mixxxdb
 import mixxxdialog
 import mixxxsync
 import traktorsync
+import firstrun
 import tips
 import waveform
 import netdialog
@@ -1768,6 +1769,7 @@ def on_activate(app):
             theme.apply(settings.get("theme"))
             waveform.set_colors(waveform.colors_from(settings))
             tips.set_mode(settings.get(tips.SETTING, "full"))
+            refresh_header_menus()
             theme.set_text_scale(settings.get("text_scale", 100))
             importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
@@ -1798,7 +1800,21 @@ def on_activate(app):
                 after()
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup).present()
+                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup,
+                          on_setup=open_setup).present()
+
+    def open_setup():
+        """Einrichtungs-Assistent (firstrun): Medium, genutzte Programme, Tonart."""
+        def done(values):
+            settings.update(values)
+            if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+                keys.set_format(settings.get("key_format"))
+                browser.refresh_keys()
+                notify_decks()
+            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+            refresh_header_menus()
+            schedule_save()
+        firstrun.SetupWindow(win, settings, done).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -2369,42 +2385,59 @@ def on_activate(app):
     # ---- Layout ----
     header = Gtk.HeaderBar()
 
-    def header_menu(label, tooltip, entries):
-        """Knopf mit aufklappender Liste; entries: (Beschriftung, Funktion) oder None (Trennlinie)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        popover = Gtk.Popover(child=box)
-        for entry in entries:
+    header_menus = []                   # (Box, Popover, entries) zum Neuaufbau
+
+    def fill_header_menu(box, popover, entries):
+        """Einträge ungenutzter Programmteile (firstrun) weglassen, doppelte Trennlinien auch."""
+        while box.get_first_child() is not None:
+            box.remove(box.get_first_child())
+        shown = [e for e in entries if e is None or len(e) < 3 or firstrun.used(settings, e[2])]
+        shown = [e for i, e in enumerate(shown) if e is not None or (0 < i < len(shown) - 1
+                                                                      and shown[i + 1] is not None)]
+        for entry in shown:
             if entry is None:
                 box.append(Gtk.Separator())
                 continue
-            text, action = entry
+            text, action = entry[:2]
             button = Gtk.Button(label=text, has_frame=False)
             button.get_child().set_xalign(0)
             button.connect("clicked", lambda _b, a=action: (popover.popdown(), a()))
             box.append(button)
+
+    def header_menu(label, tooltip, entries):
+        """Knopf mit aufklappender Liste; entries: (Beschriftung, Funktion[, Programmteil]) oder None
+        (Trennlinie)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        popover = Gtk.Popover(child=box)
+        header_menus.append((box, popover, entries))
+        fill_header_menu(box, popover, entries)
         header.pack_start(Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip))
+
+    def refresh_header_menus():
+        for box, popover, entries in header_menus:
+            fill_header_menu(box, popover, entries)
 
     header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
                        "Track ohne Datei anlegen",
                 [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
-                 ("Neue Käufe übernehmen …", take_purchases),
-                 ("Vinyl-Aufnahmen übernehmen …", take_recordings),
+                 ("Neue Käufe übernehmen …", take_purchases, "purchases"),
+                 ("Vinyl-Aufnahmen übernehmen …", take_recordings, "recordings"),
                  None, ("Neuer Track …", new_track)])
     header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
-                [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
-                 ("Von Traktor übernehmen …", lambda: start_sync("traktor")),
-                 ("Mit Traktor abgleichen (beide Richtungen) …", start_traktor_both),
-                 ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
-                 ("Mit Mixxx abgleichen …", start_mixxx),
-                 ("Mit Tidal abgleichen …", start_tidal),
-                 ("Mit Navidrome abgleichen …", open_navidrome), None,
-                 ("Im Netzwerk abgleichen …", start_net), None,
+                [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox"), "rekordbox"),
+                 ("Von Traktor übernehmen …", lambda: start_sync("traktor"), "traktor"),
+                 ("Mit Traktor abgleichen (beide Richtungen) …", start_traktor_both, "traktor"),
+                 ("Mit iTunes abgleichen …", lambda: start_sync("itunes"), "itunes"),
+                 ("Mit Mixxx abgleichen …", start_mixxx, "mixxx"),
+                 ("Mit Tidal abgleichen …", start_tidal, "tidal"),
+                 ("Mit Navidrome abgleichen …", open_navidrome, "navidrome"), None,
+                 ("Im Netzwerk abgleichen …", start_net, "network"), None,
                  ("Fehlende Dateien suchen …", find_missing)])
     header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", open_export),
+                [("USB-Stick (Pioneer) …", open_export, "usb"),
                  ("Playlists (M3U) …", open_playlist_export),
-                 ("Labels drucken …", open_labels)])
+                 ("Labels drucken …", open_labels, "labels")])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
@@ -2483,6 +2516,8 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
+    if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
+        GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):

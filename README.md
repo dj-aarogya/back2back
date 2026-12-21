@@ -117,6 +117,18 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   Vorlagen und Album-Etiketten je Exemplar. Zu lange Texte werden mit „…“ gekürzt, die
   Kat.-Nr. in der Mitte, damit ihre letzten drei Zeichen (meist die Nummer) sichtbar bleiben.
 
+**Einrichtung und Einstellungen**
+- Beim ersten Start fragt ein Assistent nach dem Medium (Vinyl, digital, beides), den
+  genutzten Programmen und der Tonart-Schreibweise. Ungenutzte Programme verschwinden aus
+  Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
+  sich einzeln wieder einblenden, dort startet auch der Assistent erneut.
+- „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
+  Download-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
+- Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
+  eigenen Farben.
+- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus. Die Deck-Tasten nennen
+  immer das aktuell eingestellte Tastenkürzel.
+
 ## Installation
 
 ### Windows

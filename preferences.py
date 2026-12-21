@@ -7,6 +7,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk, Gio, GLib, GObject, Pango
 
 import expert
+import firstrun
 import externalsync as ex
 import keys
 import labelrender as lr
@@ -121,7 +122,7 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, sources=(), backup_now=None):
+                 mixxx_tree=None, sources=(), backup_now=None, on_setup=None):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 760)
         self._on_apply = on_apply
@@ -134,6 +135,8 @@ class PreferencesWindow(Gtk.Window):
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
         self._mixxx_tree = mixxx_tree
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
+        self._on_setup = on_setup        # Einrichtungs-Assistent erneut starten (schließt dieses Fenster)
+        self._part_checks = {}           # genutzte Programmteile (firstrun.PARTS) -> CheckButton
 
         pages = [*self._general_pages(settings), self._audio_page(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
@@ -247,6 +250,8 @@ class PreferencesWindow(Gtk.Window):
         return None
 
     def _sidebar_filter(self, row):
+        if not self.part_used(row.key):
+            return False
         if not self._query:
             row.get_child().set_label(row.title)
             return True
@@ -425,10 +430,38 @@ class PreferencesWindow(Gtk.Window):
             source_box.append(check)
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
 
-        display = _page(_heading("Darstellung"), look_grid, *sidebar)
+        display = _page(_heading("Darstellung"), look_grid, *sidebar, *self._parts_rows(settings))
         library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
                         _heading("Import"), import_grid, artists_expert)
         return display, library
+
+    def _parts_rows(self, settings):
+        """Genutzte Programmteile (Experteneinstellung) und der Knopf für den Einrichtungs-Assistenten."""
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
+                           min_children_per_line=2, column_spacing=12, homogeneous=True)
+        for key in firstrun.PARTS:
+            check = Gtk.CheckButton(label=firstrun.PART_TITLES[key], active=firstrun.used(settings, key))
+            check.connect("toggled", lambda _c: self._sidebar.invalidate_filter())
+            self._part_checks[key] = check
+            flow.append(check)
+        parts = _box(_note("Nicht angehakte Teile fehlen in den Menüs und hier in den Einstellungen."), flow)
+        self._expert.only(parts, "display",
+                          lambda: not all(c.get_active() for c in self._part_checks.values()))
+        for check in self._part_checks.values():
+            self._expert.watch(check, "toggled")
+        rows = [_heading("Programmteile"), self._expert.note("display"), parts]
+        if self._on_setup is not None:
+            again = Gtk.Button(label="Einrichtungs-Assistent …", halign=Gtk.Align.START,
+                               tooltip_text="Medium und genutzte Programme neu wählen (schließt die "
+                                            "Einstellungen ohne zu sichern)")
+            again.connect("clicked", lambda _b: (self.close(), self._on_setup()))
+            rows.append(again)
+        return rows
+
+    def part_used(self, key):
+        """Programmteil key (oder Seite gleichen Namens) wird genutzt – nach den Haken oben."""
+        check = self._part_checks.get(key)
+        return check is None or check.get_active()
 
     def _waveform_rows(self, settings):
         """Farbschema der Wellenform, bei „Eigene Farben“ drei Farbknöpfe, darunter eine Vorschau."""
@@ -931,11 +964,20 @@ class PreferencesWindow(Gtk.Window):
         grid = Gtk.Grid(row_spacing=6, column_spacing=8)
         row = [0]
 
-        def heading(text):
-            grid.attach(_heading(text), 0, row[0], 6, 1)
+        def heading(text, parts=()):
+            """parts: Programmteile; ist keiner davon genutzt, bleibt die Überschrift verborgen."""
+            label = _heading(text)
+            grid.attach(label, 0, row[0], 6, 1)
             row[0] += 1
+            checks = [self._part_checks[p] for p in parts if p in self._part_checks]
+            if checks:
+                def update(*_a):
+                    label.set_visible(any(c.get_active() for c in checks))
+                for check in checks:
+                    check.connect("toggled", update)
+                update()
 
-        def line(text, entry, page, browse, find=None, empty=None, auto=None, expert_only=False):
+        def line(text, entry, page, browse, find=None, empty=None, auto=None, expert_only=False, part=None):
             """find() -> gefundener Pfad oder None (Knopf „Suchen“); leeres Feld: auto() -> Text, wenn
             der Pfad dann von selbst gefunden wird (✓), sonst gilt der Hinweis empty (–)."""
             icon = Gtk.Image()
@@ -973,12 +1015,17 @@ class PreferencesWindow(Gtk.Window):
             entry.connect("changed", update)
             update()
             widgets = (icon, Gtk.Label(label=text, xalign=1), copy, choose, search, go)
+            check = self._part_checks.get(part or page)
             for col, widget in enumerate(widgets):
                 if widget is None:
                     continue
                 grid.attach(widget, col, row[0], 1, 1)
-                if expert_only:
-                    self._expert.only(widget, "paths")
+                if expert_only:                     # ungenutzte Programme: Zeile ausblenden
+                    self._expert.only(widget, "paths", when=check and check.get_active)
+                elif check is not None:
+                    check.bind_property("active", widget, "visible", GObject.BindingFlags.SYNC_CREATE)
+            if expert_only and check is not None:
+                self._expert.watch(check, "toggled")
             row[0] += 1
 
         def mixxx_found():
@@ -992,7 +1039,7 @@ class PreferencesWindow(Gtk.Window):
         heading("Mediathek")
         line("Basis-Pfad", self._folder, "library", lambda _e: self._on_browse(None),
              empty="Dateien werden nicht verwaltet")
-        heading("Abgleich")
+        heading("Abgleich", ("mixxx", "rekordbox", "traktor", "itunes"))
         line("Mixxx-Datenbank", self._mixxx_db, "mixxx", lambda _e: self._on_browse_mixxx(None),
              find=lambda: mixxxdb.find_db(), auto=mixxx_found, empty="keine gefunden")
         line("rekordbox.xml", self._rb_xml, "rekordbox",
@@ -1004,13 +1051,13 @@ class PreferencesWindow(Gtk.Window):
         line("iTunes-Mediathek", self._it_xml, "itunes",
              lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["itunes"]),
              empty="wird beim ersten Abgleich gemerkt")
-        heading("Download-Ordner")
+        heading("Download-Ordner", ("purchases", "recordings"))
         for key, name in purchases.SHOPS:
             line(name, self._purchase_entries[key], "purchases", lambda e: self._on_browse_entry(None, e),
                  empty="nicht genutzt")
         line("Vinyl-Aufnahmen", self._recordings_entry, "purchases", lambda e: self._on_browse_entry(None, e),
-             empty="nicht genutzt")
-        heading("Netzwerk")
+             empty="nicht genutzt", part="recordings")
+        heading("Netzwerk", ("network",))
         line("Austauschordner", self._net_folder, "network", lambda e: self._on_browse_entry(None, e),
              empty="kein Abgleich übers Netzwerk")
         line("Musik-Ordner im Netzwerk", self._net_audio, "network", lambda e: self._on_browse_entry(None, e),
@@ -1288,6 +1335,7 @@ class PreferencesWindow(Gtk.Window):
             "key_format": keys.FORMAT_KEYS[self._key_format.get_selected()],
             **self._waveform_values(),
             tips.SETTING: tips.MODE_KEYS[self._tooltips.get_selected()],
+            firstrun.SETTING: [k for k, c in self._part_checks.items() if c.get_active()],
             "library_folder": folder, "copy_on_import": managed,
             "reorganize": self._reorganize.get_active(),
             "delete_files": DELETE_FILES[self._delete_files.get_selected()][0],
