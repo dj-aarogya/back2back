@@ -4,7 +4,7 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gtk, Gio, GLib, GObject
+from gi.repository import Gdk, Gtk, Gio, GLib, GObject, Pango
 
 import expert
 import externalsync as ex
@@ -22,6 +22,7 @@ import storage
 import syncdialog
 import theme
 import shortcuts
+import traktorsync
 import waveform
 from deck import LOOP_SIZES
 from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
@@ -31,7 +32,8 @@ from sourcelist import HIDDEN_SETTING
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
 SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
-                          ("startup", "Beim Start"), ("backups", "Sicherungen"))),
+                          ("paths", "Dateien und Ordner"), ("startup", "Beim Start"),
+                          ("backups", "Sicherungen"))),
            ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Traktor"),
                          ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
                          ("network", "Netzwerk"))),
@@ -137,9 +139,11 @@ class PreferencesWindow(Gtk.Window):
                  self._navidrome_page(settings),
                  self._deck_page(settings), self._colors_page(settings),
                  self._startup_page(), self._backups_page(settings),     # nach den Abgleich-Seiten (Schalter)
+                 self._paths_page(),
                  self._labels_page(settings), self._usb_page(settings)]
         page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "traktor",
-                     "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "labels", "usb"]
+                     "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "paths",
+                     "labels", "usb"]
         if manager is not None:
             panel = shortcuts.ShortcutPanel(manager)
             for side in ("top", "bottom", "start", "end"):
@@ -912,6 +916,110 @@ class PreferencesWindow(Gtk.Window):
             _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
             _mirror(self._purchase_auto, "Neue Käufe und Vinyl-Aufnahmen übernehmen"))
+
+    def _paths_page(self):
+        """Alle Pfade auf einer Seite: dieselben Eingaben wie auf den einzelnen Seiten (gespiegelt),
+        je Zeile ob es die Datei bzw. den Ordner gibt, wählen, suchen und zur Seite springen."""
+        grid = Gtk.Grid(row_spacing=6, column_spacing=8)
+        row = [0]
+
+        def heading(text):
+            grid.attach(_heading(text), 0, row[0], 6, 1)
+            row[0] += 1
+
+        def line(text, entry, page, browse, find=None, empty=None, auto=None, expert_only=False):
+            """find() -> gefundener Pfad oder None (Knopf „Suchen“); leeres Feld: auto() -> Text, wenn
+            der Pfad dann von selbst gefunden wird (✓), sonst gilt der Hinweis empty (–)."""
+            icon = Gtk.Image()
+            copy = Gtk.Entry(hexpand=True, placeholder_text=entry.get_placeholder_text() or "")
+            entry.bind_property("text", copy, "text",
+                                GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+            choose = Gtk.Button(label="…", tooltip_text="Wählen")
+            choose.connect("clicked", lambda _b: browse(entry))
+            search = None
+            if find is not None:
+                search = Gtk.Button(icon_name="system-search-symbolic", tooltip_text="Am üblichen Ort suchen")
+
+                def do_find(_b):
+                    found = find()
+                    if found:
+                        entry.set_text(found)
+                    else:
+                        search.set_tooltip_text("Am üblichen Ort nichts gefunden")
+                search.connect("clicked", do_find)
+            go = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Zur Seite mit allen Einstellungen dazu")
+            go.connect("clicked", lambda _b: self.show_page(page))
+
+            def update(*_a):
+                path = os.path.expanduser(entry.get_text().strip())
+                if not path:
+                    found = auto() if auto else None
+                    icon.set_from_icon_name("emblem-ok-symbolic" if found else "list-remove-symbolic")
+                    icon.set_tooltip_text(found or empty or "nicht eingestellt")
+                elif os.path.exists(path):
+                    icon.set_from_icon_name("emblem-ok-symbolic")
+                    icon.set_tooltip_text("vorhanden")
+                else:
+                    icon.set_from_icon_name("dialog-warning-symbolic")
+                    icon.set_tooltip_text("gibt es (hier) nicht")
+            entry.connect("changed", update)
+            update()
+            widgets = (icon, Gtk.Label(label=text, xalign=1), copy, choose, search, go)
+            for col, widget in enumerate(widgets):
+                if widget is None:
+                    continue
+                grid.attach(widget, col, row[0], 1, 1)
+                if expert_only:
+                    self._expert.only(widget, "paths")
+            row[0] += 1
+
+        def mixxx_found():
+            found = mixxxdb.find_db()
+            return f"automatisch gefunden: {found}" if found else None
+
+        def traktor_found():
+            found = traktorsync.find_nml("")
+            return f"wird beim Abgleich in beide Richtungen gefunden: {found}" if found else None
+
+        heading("Mediathek")
+        line("Basis-Pfad", self._folder, "library", lambda _e: self._on_browse(None),
+             empty="Dateien werden nicht verwaltet")
+        heading("Abgleich")
+        line("Mixxx-Datenbank", self._mixxx_db, "mixxx", lambda _e: self._on_browse_mixxx(None),
+             find=lambda: mixxxdb.find_db(), auto=mixxx_found, empty="keine gefunden")
+        line("rekordbox.xml", self._rb_xml, "rekordbox",
+             lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["rekordbox"]),
+             empty="wird beim ersten Abgleich gemerkt")
+        line("collection.nml", self._tk_xml, "traktor",
+             lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["traktor"]),
+             find=lambda: traktorsync.find_nml(""), auto=traktor_found, empty="wird beim ersten Abgleich gemerkt")
+        line("iTunes-Mediathek", self._it_xml, "itunes",
+             lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["itunes"]),
+             empty="wird beim ersten Abgleich gemerkt")
+        heading("Download-Ordner")
+        for key, name in purchases.SHOPS:
+            line(name, self._purchase_entries[key], "purchases", lambda e: self._on_browse_entry(None, e),
+                 empty="nicht genutzt")
+        line("Vinyl-Aufnahmen", self._recordings_entry, "purchases", lambda e: self._on_browse_entry(None, e),
+             empty="nicht genutzt")
+        heading("Netzwerk")
+        line("Austauschordner", self._net_folder, "network", lambda e: self._on_browse_entry(None, e),
+             empty="kein Abgleich übers Netzwerk")
+        line("Musik-Ordner im Netzwerk", self._net_audio, "network", lambda e: self._on_browse_entry(None, e),
+             empty="Unterordner „Musik“ im Austauschordner", expert_only=True)
+        if self._backup_folder:
+            heading("Sicherungen")
+            folder = Gtk.Label(label=self._backup_folder, xalign=0, selectable=True, hexpand=True,
+                               ellipsize=Pango.EllipsizeMode.MIDDLE)
+            open_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Sicherungsordner öffnen")
+            open_button.connect("clicked", self._on_open_backups)
+            grid.attach(Gtk.Label(label="Ordner", xalign=1), 1, row[0], 1, 1)
+            grid.attach(folder, 2, row[0], 1, 1)
+            grid.attach(open_button, 3, row[0], 1, 1)
+        return _page(_note("Alle Dateien und Ordner, die Back2Back benutzt. Die Felder sind dieselben wie auf "
+                           "den einzelnen Seiten. ✓ vorhanden oder von selbst gefunden, ⚠ gibt es auf diesem "
+                           "Gerät nicht, – nicht eingestellt (der Tooltip sagt, was dann gilt)."),
+                     grid)
 
     def _backups_page(self, settings):
         """Sicherungen der Datenbank: Anzahl, Ordner, jetzt sichern."""
