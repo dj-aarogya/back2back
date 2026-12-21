@@ -73,6 +73,19 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
   an der ISRC oder an Interpret und Titel.
 
+**Vinyl-Aufnahmen**
+- Einen Ordner für eigene Aufnahmen von Platten festlegen (Einstellungen →
+  Download-Ordner).
+- „Neu → Vinyl-Aufnahmen übernehmen …“ (oder automatisch beim Start): Eine neue
+  Aufnahme wird die Datei des passenden Vinyl-Tracks ohne Datei (gleicher Interpret
+  und Titel, etwa aus „Vinyl → Nicht digitalisiert“). Passt keiner, wird sie ein
+  neuer Track mit Vinyl-Exemplar, ohne Kaufdatum.
+- Hat ein passender Track schon eine Datei oder ist die Zuordnung unklar, wird die
+  Aufnahme übersprungen; die Tracks stehen unter „Abgleich → Vinyl-Aufnahmen →
+  Unklar zugeordnet“. Die Datei lässt sich dann im Trackeditor von Hand zuweisen.
+- Aufnahmen vorher taggen (mindestens Interpret und Titel): Der Dateiname wird
+  nicht ausgewertet.
+
 **Abgleich** (Menü „Abgleich“)
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und

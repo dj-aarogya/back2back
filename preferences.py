@@ -16,6 +16,7 @@ import navidromeapi as na
 import netsync
 import player
 import purchases
+import recordings
 import tidal
 import storage
 import syncdialog
@@ -747,13 +748,31 @@ class PreferencesWindow(Gtk.Window):
             grid.attach(entry, 1, row, 1, 1)
             grid.attach(browse, 2, row, 1, 1)
             self._purchase_entries[key] = entry
-        self._purchase_auto = Gtk.CheckButton(label="Beim Start neue Käufe automatisch übernehmen",
-                                              active=bool(settings.get(purchases.AUTO_SETTING)))
+        self._purchase_auto = Gtk.CheckButton(
+            label="Beim Start neue Käufe und Vinyl-Aufnahmen automatisch übernehmen",
+            active=bool(settings.get(purchases.AUTO_SETTING)))
+        self._recordings_entry = Gtk.Entry(hexpand=True, text=settings.get(recordings.SETTING, "") or "",
+                                           placeholder_text="Ordner mit eigenen Aufnahmen (leer = nicht verwenden)")
+        browse = Gtk.Button(label="…", tooltip_text="Ordner wählen")
+        browse.connect("clicked", self._on_browse_entry, self._recordings_entry)
+        rec_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        rec_grid.attach(Gtk.Label(label="Vinyl", xalign=1), 0, 0, 1, 1)
+        rec_grid.attach(self._recordings_entry, 1, 0, 1, 1)
+        rec_grid.attach(browse, 2, 0, 1, 1)
         return _page(
             _heading("Download-Ordner"),
             _note("Neue Audiodateien in diesen Ordnern werden als gekaufte Datei übernommen. "
                   "ZIP-Archive werden entpackt."),
-            grid, self._purchase_auto,
+            grid,
+            _heading("Vinyl-Aufnahmen"),
+            _note("Eigene Aufnahmen von Platten: Eine neue Datei wird die Datei des passenden "
+                  "Vinyl-Tracks ohne Datei (gleicher Artist und Titel); passt keiner, wird sie ein "
+                  "neuer Track mit Vinyl-Exemplar (ohne Kaufdatum). Hat ein passender Track schon "
+                  "eine Datei oder ist die Zuordnung unklar, wird sie übersprungen und unter "
+                  "„Abgleich → Vinyl-Aufnahmen → Unklar zugeordnet“ gezeigt."),
+            rec_grid,
+            _note(recordings.TAG_HINT),
+            self._purchase_auto,
             _note("Die Übernahme ignoriert bereits übernommene Dateien, auch wenn der Track im "
                   "Nachhinein aus der Mediathek gelöscht wurde."))
 
@@ -817,7 +836,7 @@ class PreferencesWindow(Gtk.Window):
             _row("Mit Rekordbox abgleichen:", _mirror(self._rb_auto)),
             _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
-            _mirror(self._purchase_auto, "Neue Käufe aus den Download-Ordnern übernehmen"))
+            _mirror(self._purchase_auto, "Neue Käufe und Vinyl-Aufnahmen übernehmen"))
 
     def _backups_page(self, settings):
         """Sicherungen der Datenbank: Anzahl, Ordner, jetzt sichern."""
@@ -1112,6 +1131,7 @@ class PreferencesWindow(Gtk.Window):
                                 for key, entry in self._purchase_entries.items()
                                 if entry.get_text().strip()},
             purchases.AUTO_SETTING: self._purchase_auto.get_active(),
+            recordings.SETTING: os.path.expanduser(self._recordings_entry.get_text().strip()),
             tidal.CLIENT_SETTING: self._tidal_client.get_text().strip(),
             tidal.REDIRECT_SETTING: self._tidal_redirect.get_text().strip(),
             **self._navidrome_values(),
