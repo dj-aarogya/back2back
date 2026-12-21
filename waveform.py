@@ -13,6 +13,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk, GObject
 
 import sys
+import weakref
 
 import cairo
 import numpy as np
@@ -37,10 +38,40 @@ BAND_ALPHA = 0.92
 STRIP = 3                             # Detail: vorab gezeichneter Streifen, in Fensterbreiten
 
 
-def _palette():
+# Farbschemata (Einstellung „Darstellung → Wellenform“): je drei Farben für tief, mittel, hoch.
+# Einfarbig heißt: ein Farbton in drei Helligkeiten, damit die Bänder unterscheidbar bleiben.
+SCHEMES = (("bands", "Drei Bänder (Standard)"), ("blue", "Blau"), ("orange", "Orange"),
+           ("gray", "Grau"), ("custom", "Eigene Farben"))
+SCHEME_KEYS = [key for key, _label in SCHEMES]
+SCHEME_COLORS = {
+    "bands": BAND_COLORS,
+    "blue": ((0.08, 0.30, 0.80), (0.22, 0.52, 1.00), (0.66, 0.82, 1.00)),
+    "orange": ((0.80, 0.36, 0.04), (1.00, 0.58, 0.16), (1.00, 0.84, 0.58)),
+    "gray": ((0.40, 0.40, 0.45), (0.62, 0.62, 0.67), (0.90, 0.90, 0.92)),
+}
+SCHEME_SETTING, CUSTOM_SETTING = "waveform_scheme", "waveform_colors"
+
+
+def to_hex(rgb):
+    return "#%02x%02x%02x" % tuple(int(round(min(max(v, 0.0), 1.0) * 255)) for v in rgb)
+
+
+def colors_from(settings):
+    """Die drei Bandfarben laut Einstellungen (eigene Farben als "#rrggbb"; fehlerhafte: Standard)."""
+    scheme = (settings or {}).get(SCHEME_SETTING) or "bands"
+    if scheme != "custom":
+        return SCHEME_COLORS.get(scheme, BAND_COLORS)
+    custom = (settings or {}).get(CUSTOM_SETTING)
+    try:
+        return tuple(hex_rgb(custom[i]) for i in range(3))
+    except (TypeError, ValueError, IndexError):
+        return BAND_COLORS
+
+
+def _palette(colors=BAND_COLORS):
     """Farbe für jede Kombination der vier Ebenen (Umriss, drei Bänder), die ein Pixel bedecken:
     uint8 (16, 4) im Speicherformat von Cairo (ARGB32, deckend)."""
-    layers = [OUTLINE] + [(color, BAND_ALPHA) for color in BAND_COLORS]
+    layers = [OUTLINE] + [(color, BAND_ALPHA) for color in colors]
     table = np.empty((16, 4), dtype=np.uint8)
     for mask in range(16):
         rgb = np.asarray(BACKGROUND, dtype=np.float64)
@@ -53,13 +84,29 @@ def _palette():
 
 
 _PALETTE32 = _palette().view(np.uint32).ravel()     # je Farbe ein 32-Bit-Wert (schneller)
+_colors = {"current": BAND_COLORS, "generation": 0}
+_views = weakref.WeakSet()                           # alle Wellenformen, zum Neuzeichnen
 
 
-def bars_image(cols, height, scale=1):
+def set_colors(colors):
+    """Neue Bandfarben für alle Wellenformen (die vorab gezeichneten Balken werden neu gemalt)."""
+    global _PALETTE32
+    colors = tuple(tuple(float(v) for v in c) for c in colors)
+    if colors == _colors["current"]:
+        return
+    _PALETTE32 = _palette(colors).view(np.uint32).ravel()
+    _colors["current"] = colors
+    _colors["generation"] += 1
+    for view in list(_views):
+        view.queue_draw()
+
+
+def bars_image(cols, height, scale=1, palette=None):
     """Balken der Wellenform als Bild: cols (Breite, 4) mit Werten 0..1 (Spitze, drei Bänder),
     eine Spalte je Pixel. Ergebnis: uint8 (height, Breite, 4) im Speicherformat von Cairo.
     Mit numpy statt Linie für Linie über Cairo – das kostete beim Abspielen bis zu einen
-    ganzen Prozessorkern. Jedes Pixel ist von 0 bis 4 Ebenen bedeckt: 16 mögliche Farben."""
+    ganzen Prozessorkern. Jedes Pixel ist von 0 bis 4 Ebenen bedeckt: 16 mögliche Farben.
+    palette: eigene Farbtabelle (aus _palette, als uint32), z. B. für die Vorschau."""
     mid = height / 2.0
     top = (height + 1) // 2                  # obere Hälfte rechnen, untere gespiegelt
     dist = np.abs(np.arange(top, dtype=np.float32) + 0.5 - mid)[:, None]
@@ -70,7 +117,32 @@ def bars_image(cols, height, scale=1):
         half[half <= 0.4 * scale] = 0.0
         mask |= (dist < half[None, :]).view(np.uint8) << k
     mask = np.concatenate([mask, mask[:height - top][::-1]])
-    return _PALETTE32[mask].view(np.uint8).reshape(height, len(cols), 4)
+    table = _PALETTE32 if palette is None else palette
+    return table[mask].view(np.uint8).reshape(height, len(cols), 4)
+
+
+def preview_columns(width):
+    """Erfundene Wellenform für die Vorschau in den Einstellungen: (Breite, 4) mit Werten 0..1."""
+    x = np.linspace(0.0, 1.0, width, dtype=np.float32)
+    beat = np.abs(np.sin(x * np.pi * 16)) ** 6                    # Bassdrum
+    low = 0.35 + 0.6 * beat
+    mid = 0.35 + 0.35 * np.abs(np.sin(x * np.pi * 5.3 + 1.0))
+    high = 0.25 + 0.5 * np.abs(np.sin(x * np.pi * 37.0)) ** 2
+    peak = np.maximum(low, np.maximum(mid * 0.9, high * 0.8)) * 1.05
+    return np.clip(np.stack([peak, low, mid, high], axis=1), 0.0, 1.0)
+
+
+def draw_preview(cr, width, height, colors):
+    """Vorschau einer Wellenform in den Farben colors (für die Einstellungen)."""
+    cr.set_source_rgb(*BACKGROUND)
+    cr.paint()
+    if width < 2 or height < 2:
+        return
+    image = bars_image(preview_columns(width), height, 1, _palette(colors).view(np.uint32).ravel())
+    surface = cairo.ImageSurface.create_for_data(memoryview(image).cast("B"), cairo.FORMAT_ARGB32,
+                                                 width, height, width * 4)
+    cr.set_source_surface(surface, 0, 0)
+    cr.paint()
 
 
 def hex_rgb(color, default=MEMORY_CUE_COLOR):
@@ -118,6 +190,7 @@ class WaveformView(Gtk.DrawingArea):
         self.playing = lambda: False     # Detail: läuft die Wiedergabe? (vom Besitzer gesetzt)
         self._bars = None                # vorab gezeichnete Balken: (Schlüssel, Fläche, von, bis)
         self.set_draw_func(self._draw)
+        _views.add(self)
 
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", self._on_drag_begin)
@@ -254,7 +327,8 @@ class WaveformView(Gtk.DrawingArea):
         """Balken aus dem Vorrat einblenden; neu zeichnen nur bei anderer Größe, anderen Daten oder
         (Detail) wenn der Ausschnitt den vorab gezeichneten Streifen verlässt."""
         scale = max(1, self.get_scale_factor())
-        key = (width, height, scale, id(self.waveform), self.duration, self.detail and self.window)
+        key = (width, height, scale, id(self.waveform), self.duration, self.detail and self.window,
+               _colors["generation"])
         bars = self._bars
         if bars is None or bars[0] != key or t0 < bars[2] or t1 > bars[3]:
             if self.detail:                      # Streifen um den Ausschnitt, nach vorn länger

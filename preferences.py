@@ -4,7 +4,7 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gio, GLib, GObject
+from gi.repository import Gdk, Gtk, Gio, GLib, GObject
 
 import expert
 import externalsync as ex
@@ -22,6 +22,7 @@ import storage
 import syncdialog
 import theme
 import shortcuts
+import waveform
 from deck import LOOP_SIZES
 from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
 from trackeditor import _wrap_dialog
@@ -71,6 +72,12 @@ def _row(text, widget):
     box.append(Gtk.Label(label=text))
     box.append(widget)
     return box
+
+
+def _rgba(rgb):
+    color = Gdk.RGBA()
+    color.red, color.green, color.blue, color.alpha = (*rgb, 1.0)
+    return color
 
 
 def _mirror(widget, label=None):
@@ -392,6 +399,8 @@ class PreferencesWindow(Gtk.Window):
                                           "Tabellen, Knöpfe und Menüs wachsen mit.")
         look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 1, 1, 1)
         look_grid.attach(self._text_scale, 1, 1, 1, 1)
+        look_grid.attach(Gtk.Label(label="Wellenform", xalign=1, valign=Gtk.Align.START, margin_top=8), 0, 3, 1, 1)
+        look_grid.attach(self._waveform_rows(settings), 1, 3, 1, 1)
 
         # Seitenleiste: Sources ein- und ausblenden (die Mediathek bleibt immer)
         hidden = settings.get(HIDDEN_SETTING) or []
@@ -408,6 +417,45 @@ class PreferencesWindow(Gtk.Window):
         library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
                         _heading("Import"), import_grid, artists_expert)
         return display, library
+
+    def _waveform_rows(self, settings):
+        """Farbschema der Wellenform, bei „Eigene Farben“ drei Farbknöpfe, darunter eine Vorschau."""
+        scheme = settings.get(waveform.SCHEME_SETTING) or "bands"
+        self._wave_scheme = Gtk.DropDown.new_from_strings([label for _k, label in waveform.SCHEMES])
+        self._wave_scheme.set_selected(waveform.SCHEME_KEYS.index(scheme) if scheme in waveform.SCHEME_KEYS else 0)
+        custom = settings.get(waveform.CUSTOM_SETTING)
+        start = waveform.colors_from({waveform.SCHEME_SETTING: "custom", waveform.CUSTOM_SETTING: custom})
+        self._wave_buttons = []
+        custom_row = Gtk.Box(spacing=6)
+        for text, rgb in zip(("Tiefen", "Mitten", "Höhen"), start):
+            button = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title=f"Farbe der {text}", with_alpha=False),
+                                           tooltip_text=text)
+            button.set_rgba(_rgba(rgb))
+            button.connect("notify::rgba", lambda *_a: self._wave_preview.queue_draw())
+            custom_row.append(button)
+            self._wave_buttons.append(button)
+        reset = Gtk.Button(label="Wie Standard", tooltip_text="Die Farben der drei Bänder als Ausgangspunkt")
+        reset.connect("clicked", lambda _b: [btn.set_rgba(_rgba(c))
+                                             for btn, c in zip(self._wave_buttons, waveform.BAND_COLORS)])
+        custom_row.append(reset)
+        self._wave_preview = Gtk.DrawingArea(content_width=260, content_height=36)
+        self._wave_preview.set_draw_func(
+            lambda _a, cr, w, h: waveform.draw_preview(cr, w, h, waveform.colors_from(self._waveform_values())))
+
+        def changed(*_a):
+            custom_row.set_visible(waveform.SCHEME_KEYS[self._wave_scheme.get_selected()] == "custom")
+            self._wave_preview.queue_draw()
+        self._wave_scheme.connect("notify::selected", changed)
+        changed()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for widget in (self._wave_scheme, custom_row, self._wave_preview):
+            box.append(widget)
+        return box
+
+    def _waveform_values(self):
+        colors = [b.get_rgba() for b in self._wave_buttons]
+        return {waveform.SCHEME_SETTING: waveform.SCHEME_KEYS[self._wave_scheme.get_selected()],
+                waveform.CUSTOM_SETTING: [waveform.to_hex((c.red, c.green, c.blue)) for c in colors]}
 
     def _sync_pages(self, settings):
         """Seiten Mixxx, Rekordbox, Traktor und iTunes."""
@@ -1122,6 +1170,7 @@ class PreferencesWindow(Gtk.Window):
         values = {
             "theme": theme.THEME_KEYS[self._theme.get_selected()],
             "key_format": keys.FORMAT_KEYS[self._key_format.get_selected()],
+            **self._waveform_values(),
             "library_folder": folder, "copy_on_import": managed,
             "reorganize": self._reorganize.get_active(),
             "delete_files": DELETE_FILES[self._delete_files.get_selected()][0],

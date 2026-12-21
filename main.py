@@ -28,6 +28,7 @@ import mixxxdb
 import mixxxdialog
 import mixxxsync
 import traktorsync
+import waveform
 import netdialog
 import netsync
 import purchases
@@ -97,6 +98,7 @@ def on_activate(app):
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
+    waveform.set_colors(waveform.colors_from(settings))         # Farben der Wellenform
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
     importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
     geometry = settings.get("window")
@@ -1761,6 +1763,7 @@ def on_activate(app):
             models.set_color_names(settings.get("color_names"))
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
+            waveform.set_colors(waveform.colors_from(settings))
             theme.set_text_scale(settings.get("text_scale", 100))
             importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
