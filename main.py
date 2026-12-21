@@ -578,7 +578,7 @@ def on_activate(app):
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
     def check_xml(kind):
-        """Beim Start: Ist die gemerkte rekordbox.xml bzw. iTunes-Mediathek neuer als beim letzten
+        """Beim Start: Ist die gemerkte rekordbox.xml, collection.nml bzw. iTunes-Mediathek neuer als beim letzten
         Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen."""
         mode = syncdialog.auto_mode(settings, kind)
         if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
@@ -2306,9 +2306,10 @@ def on_activate(app):
                  ("Neue Käufe übernehmen …", take_purchases),
                  ("Vinyl-Aufnahmen übernehmen …", take_recordings),
                  None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
+    header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
+                 ("Mit Traktor abgleichen …", lambda: start_sync("traktor")),
                  ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
                  ("Mit Mixxx abgleichen …", start_mixxx),
                  ("Mit Tidal abgleichen …", start_tidal),
@@ -2402,6 +2403,7 @@ def on_activate(app):
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
     GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
+    GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
     GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):

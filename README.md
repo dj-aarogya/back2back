@@ -89,6 +89,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 
 **Abgleich** (Menü „Abgleich“)
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
+- **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
+  Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen.
 - **Tidal**:
@@ -192,7 +194,7 @@ GStreamer, Python, NumPy, Mutagen) unter ihren eigenen Lizenzen. Deren Texte
 liegen im ZIP im Ordner `Lizenzen`.
 
 ## Marken
-Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx und iTunes sind
+Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Mixxx und iTunes sind
 Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
 keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
 nur die Kompatibilität.

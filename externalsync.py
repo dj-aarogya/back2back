@@ -1,4 +1,5 @@
-"""Abgleich mit externen Quellen: iTunes (iTunesLibrary.xml) und Rekordbox (rekordbox.xml).
+"""Abgleich mit externen Quellen: iTunes (iTunesLibrary.xml), Rekordbox (rekordbox.xml) und
+Traktor (collection.nml).
 
 Aus Rekordbox (Datei > Collection im xml-Format exportieren) kommen: Titel, Artist, Album, Genre,
 Track- und Disc-Nr., Bewertung, Farbe, Jahr, Label, Kommentar (= Katalognummer, erste Zeile),
@@ -6,10 +7,13 @@ Composer (= Format eines Exemplars), Hinzufügedatum, BPM, Tonart, Beatgrid, Hot
 Memory-Cues, Loops und Playlists. Nicht übernommen werden Angaben ohne Gegenstück in der Mediathek
 (Remixer, Mix, Play Count, Bitrate …).
 
+Aus Traktor (collection.nml von Windows oder Mac) kommt dasselbe ohne Composer, Disc-Nr. und
+My Tags; das Raster setzt der erste Grid-Marker, die Farbe folgt Traktors sieben Farben.
+
 Ohne GTK, damit die Logik testbar ist. Ablauf:
-    1. read_itunes() / read_rekordbox()   Quelle lesen -> Record-Liste
+    1. read_itunes() / read_rekordbox() / read_traktor()   Quelle lesen -> Record-Liste
     2. match()                            Records den Tracks der Mediathek zuordnen
-    3. plan_itunes() / plan_rekordbox()   Änderungen berechnen (noch nichts verändert)
+    3. plan_itunes() / plan_rekordbox() / plan_traktor()   Änderungen berechnen (noch nichts verändert)
     4. Change.apply()                     Änderungen ausführen (nach Vorschau und Sicherung)
 
 Zuordnung (nacheinander, der erste eindeutige Treffer zählt):
@@ -470,14 +474,164 @@ def rekordbox_playlist_nodes(data, track_for_rid):
     return build(data.playlists)
 
 
+# ---------- Traktor ----------
+# collection.nml (Traktor Pro, Windows und Mac). Ein ENTRY je Track mit LOCATION (VOLUME + DIR +
+# FILE, Ordner durch "/:" getrennt), ALBUM, INFO, TEMPO, MUSICAL_KEY und CUE_V2 (Zeiten in ms).
+# Playlists verweisen über PRIMARYKEY KEY = VOLUME + DIR + FILE auf die Einträge.
+TRAKTOR_COLORS = {1: "red", 2: "orange", 3: "yellow", 4: "green", 5: "blue", 6: "purple", 7: "pink"}
+TRAKTOR_SPECIAL = ("_LOOPS", "_RECORDINGS")              # Traktors eigene Listen
+_MAJOR_KEYS = ("C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+_MINOR_KEYS = ("Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm")
+# Ordner, die auf dem Mac auf dem Startvolume liegen (dort ist VOLUME z. B. "Macintosh HD")
+_MAC_ROOT_DIRS = ("users", "applications", "library", "volumes", "private", "system")
+
+
+def traktor_key(volume, folder, name):
+    """Schlüssel eines Eintrags wie in PRIMARYKEY: "C:/:Musik/:A/:" + "x.mp3"."""
+    return f"{volume or ''}{folder or ''}{name or ''}"
+
+
+def path_from_traktor(volume, folder, name):
+    """LOCATION -> Dateipfad. Windows: "C:" + "/:Musik/:A/:" -> "C:/Musik/A/x.mp3".
+    Mac: Startvolume ("Macintosh HD") -> "/Users/…", andere Volumes -> "/Volumes/<Name>/…".
+    Für die Zuordnung zählt ohnehin nur das Ende des Pfades."""
+    parts = [p for p in (folder or "").split("/:") if p]
+    if name:
+        parts.append(name)
+    rest = "/".join(parts)
+    volume = (volume or "").strip()
+    if re.match(r"^[A-Za-z]:$", volume):
+        return f"{volume}/{rest}"
+    if volume.startswith("\\\\") or volume.startswith("//"):      # Netzlaufwerk
+        return volume.replace("\\", "/").rstrip("/") + "/" + rest
+    if not volume or (parts and parts[0].casefold() in _MAC_ROOT_DIRS):
+        return "/" + rest
+    return f"/Volumes/{volume}/{rest}"
+
+
+def _traktor_date(text):
+    """"2023/5/7" -> "2023-05-07" (ungültig: "")."""
+    try:
+        y, m, d = (int(x) for x in (text or "").split("/"))
+        return datetime.date(y, m, d).isoformat()
+    except (TypeError, ValueError):
+        return ""
+
+
+def _traktor_musical_key(entry):
+    """Tonart: MUSICAL_KEY VALUE (0-11 Dur ab C, 12-23 Moll ab Cm), sonst INFO KEY."""
+    el = entry.find("MUSICAL_KEY")
+    if el is not None and el.get("VALUE") not in (None, ""):
+        value = int(_float(el.get("VALUE"), -1))
+        if 0 <= value < 12:
+            return _MAJOR_KEYS[value]
+        if 12 <= value < 24:
+            return _MINOR_KEYS[value - 12]
+    info = entry.find("INFO")
+    return (info.get("KEY") or "").strip() if info is not None else ""
+
+
+def traktor_cues(cue_elements, bpm):
+    """CUE_V2 -> (Raster, Cues, übersprungene Marker). Typ 4 (Grid) setzt das Raster mit der BPM
+    des Tracks, Typ 0 ist ein Cue, Typ 5 ein Loop; Fade-In/-Out und Load (1 bis 3) entfallen."""
+    grid, marks = None, []
+    for el in cue_elements:
+        kind = int(_float(el.get("TYPE"), -1))
+        start = _float(el.get("START"), -1.0) / 1000.0
+        hot = int(_float(el.get("HOTCUE"), -1))
+        if kind == 4:
+            if grid is None and bpm > 0 and start >= 0:
+                grid = beatgrid.make_constant(bpm, start, 0)
+            if hot < 0:
+                continue                                 # reiner Rastermarker
+            kind = 0                                     # Grid-Marker auf einem Hot-Cue-Platz
+        length = _float(el.get("LEN")) / 1000.0
+        mapped = {0: 0, 5: 4}.get(kind, 1)                # 1: wird übersprungen
+        end = start + length if mapped == 4 and length > 0 else None
+        name = el.get("NAME", "") or ""
+        if name in ("n.n.", "AutoGrid"):                  # Traktors Platzhalter
+            name = ""
+        marks.append((mapped, hot if hot >= 0 else -1, start, end, name))
+    cues, skipped = cues_from_marks(marks)
+    return grid, cues, skipped
+
+
+def read_traktor(path):
+    """Liest die Collection und die Playlists einer collection.nml -> RekordboxData
+    (Schlüssel der Records: laufende Nummer; die Playlists verweisen auf sie)."""
+    root = ET.parse(path).getroot()
+    collection = root.find("COLLECTION")
+    records, by_key = {}, {}
+    for entry in (collection if collection is not None else []):
+        if entry.tag != "ENTRY":
+            continue
+        loc = entry.find("LOCATION")
+        if loc is None or not loc.get("FILE"):
+            continue
+        rid = len(records) + 1
+        volume, folder, name = loc.get("VOLUME", ""), loc.get("DIR", ""), loc.get("FILE", "")
+        info = entry.find("INFO")
+        info = info if info is not None else ET.Element("INFO")
+        album = entry.find("ALBUM")
+        album = album if album is not None else ET.Element("ALBUM")
+        tempo = entry.find("TEMPO")
+        bpm = _float(tempo.get("BPM")) if tempo is not None else 0.0
+        grid, cues, skipped = traktor_cues(entry.findall("CUE_V2"), bpm)
+        duration = _float(info.get("PLAYTIME_FLOAT")) or _float(info.get("PLAYTIME"))
+        fields = _comment_fields(info.get("COMMENT"))
+        catalog = (info.get("CATALOG_NO") or "").strip()
+        if catalog:
+            fields["catalog_number"] = catalog
+        release = _traktor_date(info.get("RELEASE_DATE"))
+        ranking = int(_float(info.get("RANKING")))
+        records[rid] = Record(
+            source="traktor", rid=rid, ext_id="",
+            path=path_from_traktor(volume, folder, name),
+            title=entry.get("TITLE", "") or "", artist=entry.get("ARTIST", "") or "",
+            album=album.get("TITLE", "") or "", genre=(info.get("GENRE") or "").strip(),
+            number=_number(album.get("TRACK")),
+            year=release[:4] if release and release[:4] != "0000" else "",
+            date_added=_traktor_date(info.get("IMPORT_DATE")),
+            label=(info.get("LABEL") or "").strip(), **fields,
+            rating=stars_from_rekordbox(ranking) if ranking else 0,
+            color=TRAKTOR_COLORS.get(int(_float(info.get("COLOR"))), ""),
+            duration=duration, bpm=bpm, key=_traktor_musical_key(entry),
+            grid=grid, cues=cues, skipped_marks=skipped)
+        by_key[_norm(traktor_key(volume, folder, name))] = rid
+    playlists = root.find("PLAYLISTS")
+    top = playlists.find("NODE") if playlists is not None else None       # Wurzel "$ROOT"
+    return RekordboxData(records, _traktor_nodes(top, records, by_key) if top is not None else [])
+
+
+def _traktor_nodes(node, records, by_key):
+    """Kinder eines Traktor-Knotens (TYPE FOLDER / PLAYLIST; Smartlists entfallen)."""
+    nodes = []
+    sub = node.find("SUBNODES")
+    for child in (sub.findall("NODE") if sub is not None else []):
+        name = child.get("NAME", "")
+        kind = child.get("TYPE", "")
+        if kind == "FOLDER":
+            nodes.append({"type": "folder", "title": name,
+                          "children": _traktor_nodes(child, records, by_key)})
+        elif kind == "PLAYLIST" and name not in TRAKTOR_SPECIAL:
+            items = []
+            playlist = child.find("PLAYLIST")
+            for key in (playlist.iter("PRIMARYKEY") if playlist is not None else []):
+                rid = by_key.get(_norm(key.get("KEY", "")))
+                if rid in records and rid not in items:
+                    items.append(rid)
+            nodes.append({"type": "playlist", "title": name, "items": items})
+    return nodes
+
+
 # ---------- Playlists aktualisieren ----------
 # Die Playlists einer Quelle landen unter der Source „Abgleich“ im Eintrag der Quelle (z. B.
 # „Abgleich → Rekordbox“). Ein späterer Abgleich aktualisiert sie: neue Playlists und Ordner kommen
 # dazu, vorhandene bekommen die Tracks der Quelle (in deren Reihenfolge), was die Quelle nicht mehr
 # hat, wird entfernt. Zugeordnet wird nach Art und Titel innerhalb desselben Ordners (bei gleichen
 # Titeln nach ihrer Reihenfolge).
-IMPORT_FOLDERS = {"rekordbox": "Rekordbox", "itunes": "iTunes", "mixxx": "Mixxx", "tidal": "Tidal",
-                  "navidrome": "Navidrome", "recordings": "Vinyl-Aufnahmen"}
+IMPORT_FOLDERS = {"rekordbox": "Rekordbox", "traktor": "Traktor", "itunes": "iTunes", "mixxx": "Mixxx",
+                  "tidal": "Tidal", "navidrome": "Navidrome", "recordings": "Vinyl-Aufnahmen"}
 
 
 def match_nodes(old, new, kind_of, title_of):
@@ -738,6 +892,10 @@ DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}
 # Bewertung, Farbe und My Tags pflegt man in Rekordbox: dort gewinnt Rekordbox von Haus aus
 REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color", "tags") else "fill"
                            for name, _l, _t in REKORDBOX_FIELDS}
+# Traktor kennt weder Disc-Nr. noch My Tags noch Composer (Exemplare)
+TRAKTOR_FIELDS = tuple((n, "Katalognummer" if n == "catalog_number" else label, t)
+                       for n, label, t in REKORDBOX_FIELDS if n not in ("disc", "tags", "copies"))
+TRAKTOR_DEFAULT_MODES = {name: REKORDBOX_DEFAULT_MODES[name] for name, _l, _t in TRAKTOR_FIELDS}
 NEVER_CLEARED = ("title", "date_purchased", "merchant")   # leerer Wert der Quelle löscht hier nichts
 
 
@@ -909,7 +1067,8 @@ def shift_cue(cue, seconds):
 
 def plan_rekordbox(records, result, library_cue, *, bpm=True, key=True, grid=True, cues=True,
                    replace=False, shift=None, modes=None, added=True, format_of=None,
-                   new_copy=None):
+                   new_copy=None, fields=REKORDBOX_FIELDS, default_modes=None,
+                   id_attr="rekordbox_id", source_name="Rekordbox"):
     """Änderungen aus Rekordbox. BPM und Tonart gelten immer (Rekordbox gewinnt); Raster und Cues
     nur für Tracks, die noch keine haben - außer `replace` ist gesetzt. library_cue baut aus einem
     Cue-Dict das Cue-Objekt (models.Cue.from_dict). shift(track) -> Sekunden gleicht den Versatz
@@ -919,20 +1078,22 @@ def plan_rekordbox(records, result, library_cue, *, bpm=True, key=True, grid=Tru
     Die übrigen Felder (REKORDBOX_FIELDS: Titel, Bewertung, Farbe, Label …) folgen `modes` wie
     beim iTunes-Abgleich (fehlende: REKORDBOX_DEFAULT_MODES). Composer legt mit format_of/new_copy
     fehlende Exemplare an; `added` übernimmt das Hinzufügedatum, wenn es früher ist. Bei
-    mehreren Einträgen zum selben Track gilt der beste (best_record)."""
-    modes = {**REKORDBOX_DEFAULT_MODES, **(modes or {})}
+    mehreren Einträgen zum selben Track gilt der beste (best_record).
+
+    Für Traktor (plan_traktor): andere Felder, keine Kennung (id_attr None)."""
+    modes = {**(REKORDBOX_DEFAULT_MODES if default_modes is None else default_modes), **(modes or {})}
     changes = []
     notes = {"duplicates": 0, "skipped_marks": 0, "kept_grid": 0, "kept_cues": 0, "extras": [],
-             "diffs": {name: 0 for name, _l, _t in REKORDBOX_FIELDS}}
+             "diffs": {name: 0 for name, _l, _t in fields}}
     for track, hits in by_track(records, result).values():
         if len(hits) > 1:
             notes["duplicates"] += 1
         rec = best_record(hits)[0]
-        if track.rekordbox_id != rec.ext_id:
-            changes.append(Change("id", track, _setter(track, "rekordbox_id", rec.ext_id)))
-        if format_of and new_copy:
-            _plan_copies(track, [rec], modes, format_of, new_copy, changes, notes, "Rekordbox")
-        _plan_fields(track, [rec], REKORDBOX_FIELDS, modes, changes, notes)
+        if id_attr and getattr(track, id_attr) != rec.ext_id:
+            changes.append(Change("id", track, _setter(track, id_attr, rec.ext_id)))
+        if format_of and new_copy and "copies" in modes:
+            _plan_copies(track, [rec], modes, format_of, new_copy, changes, notes, source_name)
+        _plan_fields(track, [rec], fields, modes, changes, notes)
         if added:
             _plan_added(track, [rec], changes)
         if bpm and rec.bpm > 0 and abs(rec.bpm - (track.bpm or 0)) > 0.0005:
@@ -957,6 +1118,15 @@ def plan_rekordbox(records, result, library_cue, *, bpm=True, key=True, grid=Tru
                 new = [library_cue(shift_cue(c, dt) if dt else c) for c in rec.cues]
                 changes.append(Change("cues", track, _setter(track, "cues", new)))
     return changes, notes
+
+
+def plan_traktor(records, result, library_cue, **options):
+    """Änderungen aus Traktor: wie plan_rekordbox, mit TRAKTOR_FIELDS und ohne Kennung."""
+    options.pop("format_of", None)
+    options.pop("new_copy", None)
+    return plan_rekordbox(records, result, library_cue, fields=TRAKTOR_FIELDS,
+                          default_modes=TRAKTOR_DEFAULT_MODES, id_attr=None,
+                          source_name="Traktor", **options)
 
 
 def count_kinds(changes):
