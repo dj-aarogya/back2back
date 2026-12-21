@@ -477,7 +477,7 @@ def rekordbox_playlist_nodes(data, track_for_rid):
 # hat, wird entfernt. Zugeordnet wird nach Art und Titel innerhalb desselben Ordners (bei gleichen
 # Titeln nach ihrer Reihenfolge).
 IMPORT_FOLDERS = {"rekordbox": "Rekordbox", "itunes": "iTunes", "mixxx": "Mixxx", "tidal": "Tidal",
-                  "navidrome": "Navidrome"}
+                  "navidrome": "Navidrome", "recordings": "Vinyl-Aufnahmen"}
 
 
 def match_nodes(old, new, kind_of, title_of):
