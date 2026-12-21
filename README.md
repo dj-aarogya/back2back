@@ -95,7 +95,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
   Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
 - **Labels drucken** auf einem normalen Drucker: zum Ausschneiden, mit wählbaren Spalten,
-  Vorlagen und Album-Etiketten je Exemplar.
+  Vorlagen und Album-Etiketten je Exemplar. Zu lange Texte werden mit „…“ gekürzt, die
+  Kat.-Nr. in der Mitte, damit ihre letzten drei Zeichen (meist die Nummer) sichtbar bleiben.
 
 ## Installation
 

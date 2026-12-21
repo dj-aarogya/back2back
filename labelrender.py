@@ -68,6 +68,10 @@ MODE_MAX_MM = {
                "tags": 35, "comment": 40},
 }
 DEFAULT_MAX_MM = MODE_MAX_MM["tracks"]
+# Spalten, die in der Mitte gekürzt werden; die letzten KEEP_TAIL Zeichen (meist eine Nummer,
+# z. B. „021“) bleiben immer sichtbar
+MIDDLE_ELLIPSIS = {"catalog_number"}
+KEEP_TAIL = 3
 # Spalten mit Darstellungsvarianten: (Wert, Titel), der erste ist die Vorgabe
 VARIANTS = {"color": (("name", "Punkt und Name"), ("dot", "nur Punkt")),
             "genre": (("first", "erstes Genre"), ("all", "alle Genres"))}
@@ -320,7 +324,7 @@ class LabelRenderer:
         self._measure = cairo.Context(cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1))
 
     # ---------- Text ----------
-    def _layout(self, cr, text, width=None):
+    def _layout(self, cr, text, width=None, ellipsize=Pango.EllipsizeMode.END):
         layout = PangoCairo.create_layout(cr)
         options = cairo.FontOptions()
         options.set_antialias(cairo.ANTIALIAS_GRAY)
@@ -331,8 +335,26 @@ class LabelRenderer:
         layout.set_text(text, -1)
         if width is not None:
             layout.set_width(width * Pango.SCALE)
-            layout.set_ellipsize(Pango.EllipsizeMode.END)
+            layout.set_ellipsize(ellipsize)
         return layout
+
+    def _shorten_middle(self, text, width):
+        """text so kürzen, dass er in width Pixel passt: „…“ in der Mitte, das Ende (mindestens
+        KEEP_TAIL Zeichen) bleibt. Passt nicht einmal „…“ plus Ende, bleibt nur das Ende."""
+        if self._text_width(text) <= width:
+            return text
+        head, tail = text[:(len(text) + 1) // 2], text[(len(text) + 1) // 2:]
+        if len(tail) < KEEP_TAIL:
+            head, tail = text[:-KEEP_TAIL], text[-KEEP_TAIL:]
+        while head or len(tail) > KEEP_TAIL:
+            if head and (len(head) >= len(tail) or len(tail) <= KEEP_TAIL):
+                head = head[:-1]
+            else:
+                tail = tail[1:]
+            candidate = head.rstrip() + "…" + tail.lstrip()
+            if self._text_width(candidate) <= width:
+                return candidate
+        return "…" + tail
 
     def _text_width(self, text):
         return self._layout(self._measure, text).get_pixel_extents()[1].width if text else 0
@@ -444,7 +466,11 @@ class LabelRenderer:
             value = color_label(value)
             if width <= 0:
                 return
-        layout = self._layout(cr, value, width)
+        ellipsize = Pango.EllipsizeMode.END
+        if column in MIDDLE_ELLIPSIS and value:
+            value = self._shorten_middle(value, width)
+            ellipsize = Pango.EllipsizeMode.START               # passt selbst „…021“ nicht: Ende bleibt
+        layout = self._layout(cr, value, width, ellipsize)
         ink, logical = layout.get_pixel_extents()
         if column in RIGHT_ALIGNED:
             x += width - logical.width
