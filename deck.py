@@ -272,9 +272,20 @@ class Deck:
 
     def add_memory_cue(self):
         """Memory-Cue an der Abspielposition. Liegt dort schon ein Memory-Cue, wird er gelöscht.
-        Es gibt höchstens MEMORY_CUE_COUNT (8) Memory-Cues (Loops zählen mit)."""
+        Läuft ein Loop, wird er als Loop-Memory-Cue gesichert (wie bei Pioneer-Playern); gibt
+        es diesen Loop schon als Memory-Cue, wird er gelöscht. Es gibt höchstens
+        MEMORY_CUE_COUNT (8) Memory-Cues (Loops zählen mit)."""
         if not self.track:
             return None
+        if self.loop:
+            start, end = self.loop
+            same = next((c for c in self.track.cues
+                         if c.slot < 0 and c.kind == "loop" and abs(c.start - start) < MIN_LOOP_SECONDS
+                         and c.end is not None and abs(c.end - end) < MIN_LOOP_SECONDS), None)
+            if same is not None:
+                self.delete_cue(same)
+                return None
+            return self.add_loop_cue(hot=False)
         here = next((c for c in self.track.cues
                      if c.slot < 0 and c.kind == "cue" and self._on_position(c.start)), None)
         if here is not None:
