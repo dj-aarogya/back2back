@@ -33,7 +33,7 @@ TEXT_ATTR = "_b2b_tip_texts"                # (ganzer Text, angezeigter Text)
 _touched = weakref.WeakSet()                # Widgets mit geändertem Text (für restore)
 
 
-# Bedienelemente für Beatgrid und Loops (Deck-Details und Analysefenster): Beschriftung -> Text
+# Bedienelemente für Beatgrid und Loops (Deck-Details): Beschriftung -> Text
 GRID_TIPS = {
     "◀ Beat": "Einen Beat zurück", "Beat ▶": "Einen Beat vor",
     "◀ Takt": "Einen Takt (4 Beats) zurück", "Takt ▶": "Einen Takt (4 Beats) vor",
@@ -64,7 +64,6 @@ GRID_TIPS = {
 }
 SNAP_TIP = ("Auf Beat einrasten: Cues und Loops landen auf dem nächsten Beat, beim Laden steht der "
             "Track am ersten Cue; gilt für beide Decks")
-SNAP_TIP_ANALYSIS = "Auf Beat einrasten: neue Cues und Loops landen auf dem nächsten Beat"
 
 
 # ---------- Text ----------

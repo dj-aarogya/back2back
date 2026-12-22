@@ -369,8 +369,8 @@ class Track(GObject.Object):
     def apply_changes(self, changes):
         """Übernimmt Änderungen aus dem Editor.
 
-        Gewöhnliche Schlüssel sind Eigenschaften des Tracks. "grid" und "cues" kommen aus dem
-        Analysefenster (Raster bzw. Cue-Liste ersetzen). "copies" ersetzt die Liste der
+        Gewöhnliche Schlüssel sind Eigenschaften des Tracks. "grid" und "cues" ersetzen Raster
+        bzw. Cue-Liste. "copies" ersetzt die Liste der
         Exemplare. "primary_copy" (dict) ändert das erste Exemplar (und legt eines an, falls
         der Track noch keines hat). "matching_copies" ((Format, Status, dict)) ändert alle
         Exemplare dieses Formats und Status (None = alle).
@@ -380,7 +380,7 @@ class Track(GObject.Object):
         copy_changes = changes.pop("primary_copy", None)
         matching = changes.pop("matching_copies", None)
         grid_given = "grid" in changes
-        if grid_given:                                 # aus dem Analysefenster
+        if grid_given:
             self.grid = changes.pop("grid")
             if self.grid:
                 changes["bpm"] = round(self.grid["bpm"], 2)
