@@ -2393,6 +2393,7 @@ def on_activate(app):
         zoom=lambda factor: mix_view and mix_view.zoom(factor),
         sync=lambda: mix_view and mix_view.toggle_sync(active["index"]),
         snap=lambda: set_snap(not decks[0].snap),
+        deck_at=lambda i: decks[i] if i == 0 or (mix_view is not None and mix_view.two) else None,
         menu={name: (lambda n=name: run_menu(n)) for name in shortcuts.MENU}),
         settings, schedule_save)
     tips.set_key_lookup(lambda name: "  oder  ".join(

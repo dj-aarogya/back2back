@@ -154,12 +154,14 @@ class DeckStrip(Gtk.Box):
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
-                                tooltip_text=f"Deck {NAMES[index]} abspielen / Pause")
+                                tooltip_text=f"Deck {NAMES[index]} abspielen / Pause; "
+                                             "{key:play_pause} steuert das angewählte Deck")
         self._play.connect("clicked", lambda _b: self._toggle())
-        tips.bind(self._play, "play_pause")
+        tips.bind(self._play, ("play_a", "play_b")[index])
         self._cue = Gtk.Button(label="Cue", tooltip_text="Cue-Taste wie am CDJ: halten spielt ab dem Cue, "
-                                                        "loslassen springt zurück")
-        tips.bind(self._cue, "cue_button")
+                                                        "loslassen springt zurück; {key:cue_button} "
+                                                        "steuert das angewählte Deck")
+        tips.bind(self._cue, ("cue_a", "cue_b")[index])
         cue_click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         cue_click.connect("pressed", lambda *_a: self.deck.cue_press())
         cue_click.connect("released", lambda *_a: self.deck.cue_release())

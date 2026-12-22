@@ -22,6 +22,7 @@ SETTING = "tooltips"
 # Taste in Klammern, wie sie in Tooltips steht: „(L)“, „(,)“, „(Strg+F)“, „(Umschalt+Alt+←)“, „(F1)“
 _KEY = r"(?:(?:Strg|Alt|Umschalt|Super)\+)*(?:[A-Za-z0-9,.+\-←→↑↓]|F\d{1,2}|Leertaste|Esc|Eingabe|Entf)"
 _KEY_IN_TEXT = re.compile(r"\s*\((" + _KEY + r")\)")
+_KEY_PLACEHOLDER = re.compile(r"\{key:(\w+)\}")      # im Text: aktuelle Taste einer Aktion
 _CLAUSE_END = re.compile(r"(;\s|:\s|\.\s|\s–\s|\s—\s|\n)")
 
 _state = {"mode": "full", "keys": None, "installed": False}
@@ -135,6 +136,13 @@ def restore():
     _touched.clear()
 
 
+def _lookup(action):
+    try:
+        return _state["keys"](action) or "—"
+    except Exception:
+        return "—"
+
+
 def _key_for(widget):
     action = getattr(widget, ACTION_ATTR, None)
     if action is None or _state["keys"] is None:
@@ -156,7 +164,10 @@ def _on_query(widget, *_args):
     else:
         return True
     key = _key_for(widget)
-    shown = {"full": lambda: full_text(full, key), "short": lambda: short_text(full, key),
+    text = full                                         # {key:aktion} -> aktuelle Taste (full bleibt roh)
+    if _state["keys"] is not None:
+        text = _KEY_PLACEHOLDER.sub(lambda m: _lookup(m.group(1)), full)
+    shown = {"full": lambda: full_text(text, key), "short": lambda: short_text(text, key),
              "off": lambda: None}[_state["mode"]]()
     if _state["mode"] == "short" and shown == _label_of(widget):
         shown = None                                    # wiederholt nur die Beschriftung

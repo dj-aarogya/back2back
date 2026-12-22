@@ -16,6 +16,11 @@ SHORTCUTS = [
     ("Abspielen / Pause", ["space"], "play_pause"),
     ("Stopp", [], "stop"),
     ("Cue-Taste (Cue setzen / zum Cue springen / abspielen)", ["c"], "cue_button"),
+    # Feste Tasten je Deck, unabhängig von der Deck-Wahl (wie zwei CDJs: Cue über Play)
+    ("Cue Deck A", ["r"], "cue_a"),
+    ("Abspielen / Pause Deck A", ["f"], "play_a"),
+    ("Cue Deck B", ["t"], "cue_b"),
+    ("Abspielen / Pause Deck B", ["g"], "play_b"),
     ("Memory-Cue setzen", ["m"], "memory_add"),
     ("Voriger Memory-Cue", ["comma"], "memory_prev"),
     ("Nächster Memory-Cue", ["period"], "memory_next"),
@@ -33,7 +38,7 @@ SHORTCUTS = [
     ("Beat vor", ["<Alt>Right"], "beat_forward"),
     ("Takt zurück", ["<Alt><Shift>Left"], "bar_back"),
     ("Takt vor", ["<Alt><Shift>Right"], "bar_forward"),
-    ("Tap-Tempo", ["t"], "tap"),
+    ("Tap-Tempo", ["<Shift>t"], "tap"),
     ("Auf Beat einrasten an/aus (beide Decks)", ["q"], "snap"),
     ("Sync des aktiven Decks an/aus", ["s"], "sync"),
     ("Details des aktiven Decks ein-/ausblenden", ["d"], "toggle_deck"),
@@ -79,7 +84,7 @@ FIXED = ("hot_cue", "hot_cue_delete")
 # Diese Aktionen brauchen Tastendruck UND Loslassen bzw. die genaue Taste (Umschalt+Zahl); sie laufen
 # nicht über den ShortcutController, sondern über einen eigenen Tastendruck-Controller. Ihre
 # Funktionen sind Paare (gedrückt, losgelassen); losgelassen darf None sein.
-RAW = ("cue_button", "hot_cue", "hot_cue_delete")
+RAW = ("cue_button", "cue_a", "cue_b", "hot_cue", "hot_cue_delete")
 
 # Diese Aktionen gelten auch, wenn ein Textfeld den Fokus hat (dort haben ihre Tasten keine Bedeutung)
 EVERYWHERE = ("preferences",)
@@ -98,10 +103,19 @@ class Active:
 
 
 def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None,
-                 load_deck=None, switch_deck=None, zoom=None, sync=None, menu=None, snap=None):
+                 load_deck=None, switch_deck=None, zoom=None, sync=None, menu=None, snap=None,
+                 deck_at=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste.
-    deck und player dürfen Active-Stellvertreter sein. menu: {Aktion aus MENU: Funktion ohne Argument}."""
+    deck und player dürfen Active-Stellvertreter sein. menu: {Aktion aus MENU: Funktion ohne Argument}.
+    deck_at(index): Deck A (0) bzw. B (1) unabhängig von der Deck-Wahl, None wenn nicht sichtbar."""
     menu = menu or {}
+
+    def fixed(index, method):
+        def run(key):
+            target = deck_at(index) if deck_at else None
+            if target is not None:
+                getattr(target, method)()
+        return run
 
     def hot(key):
         deck.hot_press(int(key) - 1)
@@ -113,6 +127,10 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
         "play_pause": lambda key: deck.play_pause(),
         "stop": lambda key: player.stop(),
         "cue_button": (lambda key: deck.cue_press(), lambda key: deck.cue_release()),
+        "cue_a": (fixed(0, "cue_press"), fixed(0, "cue_release")),
+        "cue_b": (fixed(1, "cue_press"), fixed(1, "cue_release")),
+        "play_a": fixed(0, "play_pause"),
+        "play_b": fixed(1, "play_pause"),
         "memory_add": lambda key: deck.add_memory_cue(),
         "memory_prev": lambda key: deck.jump_memory(-1),
         "memory_next": lambda key: deck.jump_memory(1),
