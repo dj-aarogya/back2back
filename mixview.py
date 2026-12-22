@@ -154,7 +154,7 @@ class DeckStrip(Gtk.Box):
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
-                                tooltip_text=f"Deck {NAMES[index]} abspielen / Pause; "
+                                tooltip_text=f"Deck {NAMES[index]} Play / Pause; "
                                              "{key:play_pause} steuert das angewählte Deck")
         self._play.connect("clicked", lambda _b: self._toggle())
         tips.bind(self._play, ("play_a", "play_b")[index])
