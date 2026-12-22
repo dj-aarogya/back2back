@@ -415,6 +415,7 @@ class Channel:
         self._skip = 0                           # so viele Samples am Ausgang noch verwerfen
         self._audible_from = 0                   # Laufzeit, ab der der Sprung zu hören ist
         self._start_at = None                    # gewünschte Laufzeit der Zielstelle (Sync) oder None
+        self._bridge = None                      # Plan-Eintrag, der bis zum Hörbarwerden weiter gilt
         self._trimming = False
 
         self.bin = Gst.Bin.new(None)
@@ -828,13 +829,18 @@ class Channel:
             self._on_error(message)
 
     # ---------- Steuerung (GTK-Thread) ----------
-    def seek(self, position, rate=1.0, play=True, at=None):
+    def seek(self, position, rate=1.0, play=True, at=None, bridge=False):
         """Springt (mit Flush) nach `position` (Sekunden) mit Tempo `rate`. play=False: an der
         Stelle angehalten bleiben. at: Laufzeit der Pipeline (ns, siehe Engine.running_time), zu der
         `position` am Mixer sein soll (für einen Start im Takt eines anderen Decks); None = sofort."""
         position = max(0.0, position)
         self._hold = position
         with self._lock:
+            # bridge: Die Stelle geht nahtlos weiter (Keylock umgeschaltet) – bis der neue Ton zu
+            # hören ist, gilt für die Anzeige der bisherige Plan weiter, statt auf die Zielstelle
+            # zu springen und dort zu warten
+            now = self.engine.running_time() if bridge else None
+            self._bridge = self._entry(self._map, now) if now is not None else None
             self._rate = rate
             # at gilt für den Ton; geplant wird um die Verzögerung von scaletempo früher
             self._start_at = at - stretch_delay(rate, self._keylock_next) if play and at is not None else None
@@ -951,11 +957,12 @@ class Channel:
         with self._lock:
             entries = list(self._map)
             audible_from = self._audible_from
-        if running < audible_from:               # Sprung noch nicht zu hören
-            return None
-        current = self._entry(entries, running)
-        if current is None:
-            return None
+            bridge = self._bridge
+        current = self._entry(entries, running) if running >= audible_from else None
+        if current is None:                       # Sprung noch nicht zu hören
+            current = bridge                      # nur nach seek(bridge=True), sonst None
+            if current is None:
+                return None
         start, position, rate = current
         return max(0, position + (running - start) * rate) / Gst.SECOND
 

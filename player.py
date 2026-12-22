@@ -357,7 +357,7 @@ class PlayerBar(Gtk.Box):
         if not channel.engine.others_playing(channel):
             at = None
         channel.set_loop(*(self._loop or (None, None)))
-        channel.seek(position, self._rate, True, at)
+        channel.seek(position, self._rate, True, at, bridge=True)
 
     def _seek_to(self, seconds, play=None):
         """Springt (mit Flush) an die Stelle; behält Tempo, Schleife und Abspielzustand."""
