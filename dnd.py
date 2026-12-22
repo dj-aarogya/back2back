@@ -19,6 +19,11 @@ CSS = f"""
                box-shadow: inset 0 0 0 2px {ACCENT}; border-radius: 6px; }}
 .file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
 
+/* Laufender Loop: Loop-Tasten grün (Deck und Deck-Details) */
+button.loop-active, button.loop-active:checked {{ background-image: none; background-color: #2ea043;
+                                                  color: white; }}
+button.loop-active:hover {{ background-color: #3fb950; }}
+
 /* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}

@@ -49,12 +49,16 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.
 - Bis zu 8 Hot Cues und 8 Memory Cues. „M“ setzt einen Memory Cue; läuft gerade ein Loop,
-  wird der Loop als Memory Cue gesichert (nochmal „M“ entfernt ihn).
+  wird der Loop als Memory Cue gesichert (nochmal „M“ entfernt ihn). Eine freie Hot-Cue-Taste
+  sichert einen laufenden Loop ebenso. Ein laufender Loop färbt die Loop-Taste grün.
+- „Q“ in der Deck-Leiste (Taste Q) schaltet das Einrasten auf den Beat für beide Decks: Cues
+  und Loops landen auf dem nächsten Beat, ein frisch geladener Track steht am ersten Cue.
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
   (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
   „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
-  bediente Deck, X wechselt es.
+  bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt
+  R/F für Cue/Play von Deck A und T/G für Deck B (wie zwei CDJs: Cue über Play).
 - Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben (bis ±50 %, der
   Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Die Tonhöhe bleibt dabei immer gleich (Keylock).
 - Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
@@ -116,6 +120,20 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - **Labels drucken** auf einem normalen Drucker: zum Ausschneiden, mit wählbaren Spalten,
   Vorlagen und Album-Etiketten je Exemplar. Zu lange Texte werden mit „…“ gekürzt, die
   Kat.-Nr. in der Mitte, damit ihre letzten drei Zeichen (meist die Nummer) sichtbar bleiben.
+
+**Einrichtung und Einstellungen**
+- Beim ersten Start fragt ein Assistent nach dem Medium (Vinyl, digital, beides), den
+  genutzten Programmen und der Tonart-Schreibweise. Ungenutzte Programme verschwinden aus
+  Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
+  sich einzeln wieder einblenden, dort startet auch der Assistent erneut.
+- „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
+  Download-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
+- Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
+  eigenen Farben.
+- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus. Die Tasten im Deck und in
+  den Deck-Details nennen immer das aktuell eingestellte Tastenkürzel.
+- Die Menüs der Kopfleiste zeigen ihre Tastenkürzel (z. B. Strg+O importieren, Strg+N neuer
+  Track). Ändern lassen sie sich unter Einstellungen → Tastenkürzel (Experteneinstellung).
 
 ## Installation
 

@@ -28,6 +28,9 @@ import mixxxdb
 import mixxxdialog
 import mixxxsync
 import traktorsync
+import firstrun
+import tips
+import waveform
 import netdialog
 import netsync
 import purchases
@@ -45,6 +48,7 @@ import labelrender
 import smoketest
 import theme
 from deck import Deck
+import deckcontrols
 from deckcontrols import DeckControls
 from dnd import install_css
 from player import DEVICE_SETTING, LATENCY_SETTING, PlayerBar, set_latency_mode
@@ -97,6 +101,9 @@ def on_activate(app):
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
+    waveform.set_colors(waveform.colors_from(settings))         # Farben der Wellenform
+    tips.install()                                              # Tooltips ausführlich/kurz/aus
+    tips.set_mode(settings.get(tips.SETTING, "full"))
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
     importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
     geometry = settings.get("window")
@@ -1761,6 +1768,9 @@ def on_activate(app):
             models.set_color_names(settings.get("color_names"))
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
+            waveform.set_colors(waveform.colors_from(settings))
+            tips.set_mode(settings.get(tips.SETTING, "full"))
+            refresh_header_menus()
             theme.set_text_scale(settings.get("text_scale", 100))
             importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
@@ -1791,7 +1801,21 @@ def on_activate(app):
                 after()
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup).present()
+                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup,
+                          on_setup=open_setup).present()
+
+    def open_setup():
+        """Einrichtungs-Assistent (firstrun): Medium, genutzte Programme, Tonart."""
+        def done(values):
+            settings.update(values)
+            if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+                keys.set_format(settings.get("key_format"))
+                browser.refresh_keys()
+                notify_decks()
+            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+            refresh_header_menus()
+            schedule_save()
+        firstrun.SetupWindow(win, settings, done).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -2246,7 +2270,7 @@ def on_activate(app):
             mix_view.set_two(True)                              # Deck B einblenden
         target = players[index]
         if target.track is not track:
-            target.load_track(track)                            # pausiert laden
+            target.load_track(track, start=decks[index].load_start(track))   # pausiert laden
         if mix_view is not None:
             mix_view.set_active(index)
         else:
@@ -2330,18 +2354,50 @@ def on_activate(app):
     for d in decks:
         d.connect(on_dirty=on_deck_dirty)
 
+    def set_snap(value):
+        """Einrasten für beide Decks an/aus (Taste Q, Kürzel), gespeichert als „deck_snap“."""
+        for d in decks:
+            d.snap = bool(value)
+        settings["deck_snap"] = bool(value)
+        schedule_save()
+        notify_decks()
+
+    deckcontrols.SNAP["set"] = set_snap
+
+    # Aktionen der Menüs der Kopfleiste (auch als Tastenkürzel, siehe shortcuts.MENU)
+    menu_functions = {
+        "import_files": import_files, "import_folders": import_folders,
+        "take_purchases": take_purchases, "take_recordings": take_recordings, "new_track": new_track,
+        "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": lambda: start_sync("traktor"),
+        "sync_traktor_both": start_traktor_both, "sync_itunes": lambda: start_sync("itunes"),
+        "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
+        "sync_network": start_net, "find_missing": find_missing, "export_usb": open_export,
+        "export_m3u": open_playlist_export, "labels": open_labels}
+    menu_parts = {**shortcuts.MENU, "labels": "labels"}
+
+    def run_menu(name):
+        """Menüeintrag oder sein Kürzel; ungenutzte Programmteile (firstrun) bleiben ohne Wirkung."""
+        part = menu_parts.get(name)
+        if part is None or firstrun.used(settings, part):
+            menu_functions[name]()
+
     # Tastenkürzel (gelten nicht in Textfeldern)
     shortcut_manager = shortcuts.ShortcutManager(win, shortcuts.make_actions(
         shortcuts.Active(lambda: decks[active["index"]]), shortcuts.Active(lambda: players[active["index"]]),
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
-        open_preferences=lambda: open_preferences(), open_labels=open_labels,
+        open_preferences=lambda: open_preferences(), open_labels=lambda: run_menu("labels"),
         load_deck=load_selected,
         switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
         zoom=lambda factor: mix_view and mix_view.zoom(factor),
-        sync=lambda: mix_view and mix_view.toggle_sync(active["index"])),
+        sync=lambda: mix_view and mix_view.toggle_sync(active["index"]),
+        snap=lambda: set_snap(not decks[0].snap),
+        deck_at=lambda i: decks[i] if i == 0 or (mix_view is not None and mix_view.two) else None,
+        menu={name: (lambda n=name: run_menu(n)) for name in shortcuts.MENU}),
         settings, schedule_save)
+    tips.set_key_lookup(lambda name: "  oder  ".join(
+        shortcuts.pretty(k) for k in shortcut_manager.keys_of(name)))
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
     browser.connect("track-activated", lambda w, t: players[active["index"]].play_track(t))
@@ -2360,45 +2416,72 @@ def on_activate(app):
     # ---- Layout ----
     header = Gtk.HeaderBar()
 
-    def header_menu(label, tooltip, entries):
-        """Knopf mit aufklappender Liste; entries: (Beschriftung, Funktion) oder None (Trennlinie)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        popover = Gtk.Popover(child=box)
-        for entry in entries:
+    header_menus = []                   # (Box, Popover, entries) zum Neuaufbau
+
+    def fill_header_menu(box, popover, entries):
+        """Einträge ungenutzter Programmteile (firstrun) weglassen, doppelte Trennlinien auch;
+        rechts das aktuelle Tastenkürzel."""
+        while box.get_first_child() is not None:
+            box.remove(box.get_first_child())
+        shown = [e for e in entries if e is None or menu_parts.get(e[1]) is None
+                 or firstrun.used(settings, menu_parts[e[1]])]
+        shown = [e for i, e in enumerate(shown) if e is not None or (0 < i < len(shown) - 1
+                                                                      and shown[i + 1] is not None)]
+        for entry in shown:
             if entry is None:
                 box.append(Gtk.Separator())
                 continue
-            text, action = entry
-            button = Gtk.Button(label=text, has_frame=False)
-            button.get_child().set_xalign(0)
-            button.connect("clicked", lambda _b, a=action: (popover.popdown(), a()))
+            text, name = entry
+            row = Gtk.Box(spacing=24)
+            row.append(Gtk.Label(label=text, xalign=0, hexpand=True))
+            keys = shortcut_manager.keys_of(name)
+            if keys:
+                key_label = Gtk.Label(label=shortcuts.pretty_keys(keys), xalign=1)
+                key_label.add_css_class("dim-label")
+                row.append(key_label)
+            button = Gtk.Button(child=row, has_frame=False)
+            button.connect("clicked", lambda _b, n=name: (popover.popdown(), run_menu(n)))
             box.append(button)
+
+    def header_menu(label, tooltip, entries):
+        """Knopf mit aufklappender Liste; entries: (Beschriftung, Aktion aus menu_functions) oder
+        None (Trennlinie). Wird bei jedem Öffnen neu gefüllt (Kürzel, genutzte Programmteile)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        popover = Gtk.Popover(child=box)
+        header_menus.append((box, popover, entries))
+        fill_header_menu(box, popover, entries)
+        popover.connect("show", lambda _p: fill_header_menu(box, popover, entries))
         header.pack_start(Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip))
+
+    def refresh_header_menus():
+        for box, popover, entries in header_menus:
+            fill_header_menu(box, popover, entries)
 
     header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
                        "Track ohne Datei anlegen",
-                [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
-                 ("Neue Käufe übernehmen …", take_purchases),
-                 ("Vinyl-Aufnahmen übernehmen …", take_recordings),
-                 None, ("Neuer Track …", new_track)])
+                [("Dateien importieren …", "import_files"), ("Ordner importieren …", "import_folders"),
+                 ("Neue Käufe übernehmen …", "take_purchases"),
+                 ("Vinyl-Aufnahmen übernehmen …", "take_recordings"),
+                 None, ("Neuer Track …", "new_track")])
     header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
-                [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
-                 ("Von Traktor übernehmen …", lambda: start_sync("traktor")),
-                 ("Mit Traktor abgleichen (beide Richtungen) …", start_traktor_both),
-                 ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
-                 ("Mit Mixxx abgleichen …", start_mixxx),
-                 ("Mit Tidal abgleichen …", start_tidal),
-                 ("Mit Navidrome abgleichen …", open_navidrome), None,
-                 ("Im Netzwerk abgleichen …", start_net), None,
-                 ("Fehlende Dateien suchen …", find_missing)])
+                [("Mit Rekordbox abgleichen …", "sync_rekordbox"),
+                 ("Von Traktor übernehmen …", "sync_traktor"),
+                 ("Mit Traktor abgleichen (beide Richtungen) …", "sync_traktor_both"),
+                 ("Mit iTunes abgleichen …", "sync_itunes"),
+                 ("Mit Mixxx abgleichen …", "sync_mixxx"),
+                 ("Mit Tidal abgleichen …", "sync_tidal"),
+                 ("Mit Navidrome abgleichen …", "sync_navidrome"), None,
+                 ("Im Netzwerk abgleichen …", "sync_network"), None,
+                 ("Fehlende Dateien suchen …", "find_missing")])
     header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", open_export),
-                 ("Playlists (M3U) …", open_playlist_export),
-                 ("Labels drucken …", open_labels)])
+                [("USB-Stick (Pioneer) …", "export_usb"),
+                 ("Playlists (M3U) …", "export_m3u"),
+                 ("Labels drucken …", "labels")])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
+    tips.bind(prefs_button, "preferences")
     header.pack_end(prefs_button)
     win.set_titlebar(header)
 
@@ -2474,6 +2557,8 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
+    if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
+        GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):

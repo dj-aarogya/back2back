@@ -23,6 +23,7 @@ import beatsync
 import covers
 from deckcontrols import DeckControls
 from dnd import text_drop_target
+import tips
 from waveform import WaveformView
 
 NAMES = ("A", "B")
@@ -147,14 +148,20 @@ class DeckStrip(Gtk.Box):
         self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
 
         head = Gtk.Box(spacing=8)
-        self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} anwählen")
+        self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} anwählen; "
+                                       "die Taste wechselt zwischen A und B")
+        tips.bind(self.select, "switch_deck")
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
-                                tooltip_text=f"Deck {NAMES[index]} abspielen / Pause")
+                                tooltip_text=f"Deck {NAMES[index]} Play / Pause; "
+                                             "{key:play_pause} steuert das angewählte Deck")
         self._play.connect("clicked", lambda _b: self._toggle())
+        tips.bind(self._play, ("play_a", "play_b")[index])
         self._cue = Gtk.Button(label="Cue", tooltip_text="Cue-Taste wie am CDJ: halten spielt ab dem Cue, "
-                                                        "loslassen springt zurück")
+                                                        "loslassen springt zurück; {key:cue_button} "
+                                                        "steuert das angewählte Deck")
+        tips.bind(self._cue, ("cue_a", "cue_b")[index])
         cue_click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         cue_click.connect("pressed", lambda *_a: self.deck.cue_press())
         cue_click.connect("released", lambda *_a: self.deck.cue_release())
@@ -238,7 +245,7 @@ class DeckStrip(Gtk.Box):
         # hexpand der Sync-Taste nur innerhalb der Reihe: ausdrücklich gesetzt, gibt die Reihe es nicht
         # nach oben weiter (sonst wüchse die ganze rechte Spalte mit dem Fenster in die Breite)
         nudge = Gtk.Box(spacing=4, hexpand=False)
-        self.sync = Gtk.ToggleButton(label="Sync", hexpand=True)
+        self.sync = tips.bind(Gtk.ToggleButton(label="Sync", hexpand=True), "sync")
         self.sync.add_css_class("deck-nudge")
         # Dreiecke (wie die Pitch-Bend-Tasten am CDJ): links abbremsen, rechts anschieben
         for icon, factor, tip in (("pan-start-symbolic", -NUDGE, "Abbremsen: langsamer, solange gedrückt"),
@@ -696,6 +703,7 @@ class MixView(Gtk.Box):
             button = Gtk.ToggleButton(label="Details", tooltip_text=f"Details von Deck {NAMES[i]}: Cues, "
                                       "Loops, Beatgrid, Analyse (D)")
             button.connect("toggled", self._on_detail_toggled, i)
+            tips.bind(button, "toggle_deck")
             self.detail_buttons.append(button)
             self.strips[i].set_details_button(button)
         self._details.connect("toggled", lambda _b: self._sync_details())

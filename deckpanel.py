@@ -13,6 +13,7 @@ from gi.repository import Gtk, GLib
 import analysis
 import beatgrid
 import keys
+import tips
 from deck import LOOP_SIZES
 from deckcontrols import size_label
 from models import HOT_CUE_COUNT, MEMORY_CUE_COUNT
@@ -64,17 +65,15 @@ class DeckPanel(Gtk.Box):
         self._time_label = Gtk.Label(label="0:00.000", xalign=0, width_chars=9)
         self._time_label.add_css_class("numeric")
         self._time_label.set_tooltip_text("Abspielposition auf die Millisekunde")
-        self._snap = Gtk.CheckButton(label="Auf Beat einrasten", active=True)
-        self._snap.connect("toggled", lambda b: setattr(self.deck, "snap", b.get_active()))
-        self._undo_button = self._button("Rückgängig", lambda: self.deck.undo())
-        self._redo_button = self._button("Wiederholen", lambda: self.deck.redo())
+        self._undo_button = self._button("Rückgängig", lambda: self.deck.undo(), action="undo")
+        self._redo_button = self._button("Wiederholen", lambda: self.deck.redo(), action="redo")
         self.append(self._row(
             self._time_label,
-            self._button("◀ Beat", lambda: self.deck.jump_beats(-1)),
-            self._button("Beat ▶", lambda: self.deck.jump_beats(1)),
-            self._button("◀ Takt", lambda: self.deck.jump_beats(-4)),
-            self._button("Takt ▶", lambda: self.deck.jump_beats(4)),
-            self._snap, self._undo_button, self._redo_button))
+            self._button("◀ Beat", lambda: self.deck.jump_beats(-1), action="beat_back"),
+            self._button("Beat ▶", lambda: self.deck.jump_beats(1), action="beat_forward"),
+            self._button("◀ Takt", lambda: self.deck.jump_beats(-4), action="bar_back"),
+            self._button("Takt ▶", lambda: self.deck.jump_beats(4), action="bar_forward"),
+            self._undo_button, self._redo_button))
 
         # ----- Beatgrid -----
         self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01)
@@ -86,9 +85,9 @@ class DeckPanel(Gtk.Box):
                            margin_bottom=8, margin_start=8, margin_end=8)
         grid_box.append(self._row(
             Gtk.Label(label="BPM"), self._bpm_spin,
-            self._button("½", lambda: self.deck.scale_bpm(0.5)),
-            self._button("2×", lambda: self.deck.scale_bpm(2.0)),
-            self._button("Tap", self.deck.tap),
+            self._button("½", lambda: self.deck.scale_bpm(0.5), "BPM ½"),
+            self._button("2×", lambda: self.deck.scale_bpm(2.0), "BPM 2×"),
+            self._button("Tap", self.deck.tap, action="tap"),
             self._grid_mode))
         grid_box.append(self._row(
             self._button("Analysieren", lambda: self._analyze(dynamic=False)),
@@ -115,20 +114,19 @@ class DeckPanel(Gtk.Box):
         self._loop_info.add_css_class("dim-label")
         loop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8,
                            margin_bottom=8, margin_start=8, margin_end=8)
+        self._loop_button = self._button("Loop an/aus", lambda: self.deck.toggle_loop(),
+                                         action="loop_toggle")
         loop_box.append(self._row(
             Gtk.Label(label="Beats"), self._loop_size,
-            self._button("Loop-In (I)", lambda: self.deck.set_loop_in()),
-            self._button("Loop-Out (O)", lambda: self.deck.set_loop_out()),
-            self._button("Loop an/aus (L)", lambda: self.deck.toggle_loop()),
-            self._button("½", lambda: self.deck.resize_loop(0.5)),
-            self._button("2×", lambda: self.deck.resize_loop(2.0)),
-            self._button("◀", lambda: self.deck.move_loop(-1)),
-            self._button("▶", lambda: self.deck.move_loop(1)),
-            self._button("Reloop", lambda: self.deck.reloop())))
-        loop_box.append(self._row(
-            self._button("Loop als Memory-Cue sichern", lambda: self.deck.add_loop_cue(hot=False)),
-            self._button("Loop als Hot Cue sichern", lambda: self.deck.add_loop_cue(hot=True)),
-            self._loop_info))
+            self._button("Loop-In", lambda: self.deck.set_loop_in(), action="loop_in"),
+            self._button("Loop-Out", lambda: self.deck.set_loop_out(), action="loop_out"),
+            self._loop_button,
+            self._button("½", lambda: self.deck.resize_loop(0.5), "Loop ½", "loop_halve"),
+            self._button("2×", lambda: self.deck.resize_loop(2.0), "Loop 2×", "loop_double"),
+            self._button("◀", lambda: self.deck.move_loop(-1), "Loop ◀", "loop_left"),
+            self._button("▶", lambda: self.deck.move_loop(1), "Loop ▶", "loop_right"),
+            self._button("Reloop", lambda: self.deck.reloop(), action="reloop")))
+        loop_box.append(self._loop_info)       # sichern: Memory-Cue- oder freie Hot-Cue-Taste
         self.append(Gtk.Frame(label="Loops", child=loop_box))
 
         # ----- Cues: links Memory-Cues, rechts Hot Cues -----
@@ -156,9 +154,9 @@ class DeckPanel(Gtk.Box):
         hot_scroll = Gtk.ScrolledWindow(child=self._hot_list, min_content_height=130, vexpand=True)
 
         memory_buttons = self._row(
-            self._button("◀ M", lambda: self.deck.jump_memory(-1)),
-            self._button("Memory-Cue (M)", lambda: self.deck.add_memory_cue()),
-            self._button("M ▶", lambda: self.deck.jump_memory(1)))
+            self._button("◀ M", lambda: self.deck.jump_memory(-1), action="memory_prev"),
+            self._button("Memory-Cue", lambda: self.deck.add_memory_cue(), action="memory_add"),
+            self._button("M ▶", lambda: self.deck.jump_memory(1), action="memory_next"))
         self._memory_frame = Gtk.Frame(label="Memory-Cues",
                                        child=column(memory_buttons, memory_scroll))
         hot_frame = Gtk.Frame(label="Hot Cues", child=column(pad, hot_scroll))
@@ -175,9 +173,12 @@ class DeckPanel(Gtk.Box):
         return row
 
     @staticmethod
-    def _button(label, callback):
-        button = Gtk.Button(label=label)
+    def _button(label, callback, tip=None, action=None):
+        """tip: Schlüssel in tips.GRID_TIPS (Standard: die Beschriftung); action: Tastenkürzel."""
+        button = Gtk.Button(label=label, tooltip_text=tips.GRID_TIPS.get(tip or label))
         button.connect("clicked", lambda b: callback())
+        if action:
+            tips.bind(button, action)
         return button
 
     @staticmethod
@@ -345,13 +346,18 @@ class DeckPanel(Gtk.Box):
         self._updating = False
         grid = self.deck.grid
         if loop:
+            self._loop_button.add_css_class("loop-active")
+        else:
+            self._loop_button.remove_css_class("loop-active")
+        if loop:
             length = loop[1] - loop[0]
             period = beatgrid.period_at(grid, loop[0]) if grid else 0
             beats = f" ({length / period:.2f} Beats)" if period else ""
-            self._loop_info.set_label(f"Schleife {fmt_time(loop[0])} – {fmt_time(loop[1])}{beats}")
+            self._loop_info.set_label(f"Loop {fmt_time(loop[0])} – {fmt_time(loop[1])}{beats}; "
+                                      "sichern mit der Memory-Cue- oder einer freien Hot-Cue-Taste")
         elif self.deck.loop_in is not None:
             self._loop_info.set_label(f"Loop-In bei {fmt_time(self.deck.loop_in)} gesetzt – "
-                                      "Loop-Out (O) startet die Schleife")
+                                      "Loop-Out startet den Loop")
         else:
             self._loop_info.set_label("")
 

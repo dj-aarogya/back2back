@@ -4,6 +4,8 @@ GTK folgt unter Linux meist selbst der Systemeinstellung (Desktop-Portal), unter
 Für „system“ wird darum die Einstellung des Betriebssystems gelesen und, solange sie gilt,
 regelmäßig nachgeschaut, damit ein Wechsel in Windows auch im laufenden Programm ankommt.
 """
+import os
+import re
 import sys
 
 import gi
@@ -15,7 +17,21 @@ THEME_KEYS = [key for key, _ in THEMES]
 DEFAULT = "system"
 POLL_S = 5                                  # wie oft „system“ die Einstellung erneut liest
 
-_state = {"choice": DEFAULT, "timer": 0, "portal": None, "forced": False}
+_state = {"choice": DEFAULT, "timer": 0, "portal": None, "forced": False, "theme_name": None}
+_DARK_SUFFIX = re.compile(r"[-_ ]?dark(?=$|[-_ ])", re.IGNORECASE)
+
+
+def light_variant(name):
+    """Helle Variante eines Themennamens („Adwaita-dark“ -> „Adwaita“, „Mint-Y-Dark-Aqua“ ->
+    „Mint-Y-Aqua“); None, wenn der Name nicht dunkel ist."""
+    if not name or "dark" not in name.casefold():
+        return None
+    return _DARK_SUFFIX.sub("", name).strip("-_ ") or "Adwaita"
+
+
+def env_forced():
+    """GTK_THEME (z. B. „Adwaita:dark“) legt das Theme fest; dagegen kommt das Programm nicht an."""
+    return bool(os.environ.get("GTK_THEME"))
 
 
 def _windows_dark():
@@ -77,6 +93,14 @@ def _set_dark(dark):
     if settings is None:
         return
     _state["forced"] = True
+    # Ist ein dunkles Theme eingestellt (z. B. „Adwaita-dark“), hilft „hell bevorzugen“ nicht:
+    # dann dessen helle Variante nehmen und das ursprüngliche Theme für später merken.
+    if _state["theme_name"] is None:
+        _state["theme_name"] = settings.props.gtk_theme_name or ""
+    original = _state["theme_name"]
+    wanted = (light_variant(original) if not dark else None) or original
+    if wanted and settings.props.gtk_theme_name != wanted:
+        settings.props.gtk_theme_name = wanted
     if settings.find_property("gtk-interface-color-scheme") is not None:     # GTK >= 4.20
         scheme = Gtk.InterfaceColorScheme.DARK if dark else Gtk.InterfaceColorScheme.LIGHT
         if settings.props.gtk_interface_color_scheme != scheme:

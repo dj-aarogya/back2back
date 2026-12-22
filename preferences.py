@@ -4,9 +4,10 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gio, GLib, GObject
+from gi.repository import Gdk, Gtk, Gio, GLib, GObject, Pango
 
 import expert
+import firstrun
 import externalsync as ex
 import keys
 import labelrender as lr
@@ -21,7 +22,10 @@ import tidal
 import storage
 import syncdialog
 import theme
+import tips
 import shortcuts
+import traktorsync
+import waveform
 from deck import LOOP_SIZES
 from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
 from trackeditor import _wrap_dialog
@@ -30,7 +34,8 @@ from sourcelist import HIDDEN_SETTING
 MODE_LABELS = ["Ignorieren", "Leere füllen", "Ersetzen"]
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
 SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
-                          ("startup", "Beim Start"), ("backups", "Sicherungen"))),
+                          ("paths", "Dateien und Ordner"), ("startup", "Beim Start"),
+                          ("backups", "Sicherungen"))),
            ("Abgleich", (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Traktor"),
                          ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
                          ("network", "Netzwerk"))),
@@ -73,6 +78,12 @@ def _row(text, widget):
     return box
 
 
+def _rgba(rgb):
+    color = Gdk.RGBA()
+    color.red, color.green, color.blue, color.alpha = (*rgb, 1.0)
+    return color
+
+
 def _mirror(widget, label=None):
     """Zweites Bedienelement für dieselbe Einstellung (auf „Beim Start“): Häkchen bzw. Auswahl
     bleiben in beiden Richtungen gleich, gelesen wird das Original."""
@@ -111,7 +122,7 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, sources=(), backup_now=None):
+                 mixxx_tree=None, sources=(), backup_now=None, on_setup=None):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 760)
         self._on_apply = on_apply
@@ -124,17 +135,21 @@ class PreferencesWindow(Gtk.Window):
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
         self._mixxx_tree = mixxx_tree
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
+        self._on_setup = on_setup        # Einrichtungs-Assistent erneut starten (schließt dieses Fenster)
+        self._part_checks = {}           # genutzte Programmteile (firstrun.PARTS) -> CheckButton
 
         pages = [*self._general_pages(settings), self._audio_page(settings), self._network_page(settings),
                  self._purchases_page(settings), *self._sync_pages(settings), self._tidal_page(settings),
                  self._navidrome_page(settings),
                  self._deck_page(settings), self._colors_page(settings),
                  self._startup_page(), self._backups_page(settings),     # nach den Abgleich-Seiten (Schalter)
+                 self._paths_page(),
                  self._labels_page(settings), self._usb_page(settings)]
         page_keys = ["display", "library", "audio", "network", "purchases", "mixxx", "rekordbox", "traktor",
-                     "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "labels", "usb"]
+                     "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "paths",
+                     "labels", "usb"]
         if manager is not None:
-            panel = shortcuts.ShortcutPanel(manager)
+            panel = shortcuts.ShortcutPanel(manager, self._expert)
             for side in ("top", "bottom", "start", "end"):
                 getattr(panel, f"set_margin_{side}")(14)
             pages.append(panel)
@@ -235,6 +250,8 @@ class PreferencesWindow(Gtk.Window):
         return None
 
     def _sidebar_filter(self, row):
+        if not self.part_used(row.key):
+            return False
         if not self._query:
             row.get_child().set_label(row.title)
             return True
@@ -375,6 +392,9 @@ class PreferencesWindow(Gtk.Window):
         self._theme = Gtk.DropDown.new_from_strings([label for _key, label in theme.THEMES])
         current = settings.get("theme", theme.DEFAULT)
         self._theme.set_selected(theme.THEME_KEYS.index(current) if current in theme.THEME_KEYS else 0)
+        if theme.env_forced():
+            self._theme.set_tooltip_text("Die Umgebungsvariable GTK_THEME legt das Erscheinungsbild fest; "
+                                         "solange sie gesetzt ist, wirkt diese Auswahl nicht.")
         self._key_format = Gtk.DropDown.new_from_strings([label for _key, label in keys.FORMATS])
         current = settings.get("key_format", keys.DEFAULT_FORMAT)
         self._key_format.set_selected(keys.FORMAT_KEYS.index(current)
@@ -392,6 +412,15 @@ class PreferencesWindow(Gtk.Window):
                                           "Tabellen, Knöpfe und Menüs wachsen mit.")
         look_grid.attach(Gtk.Label(label="Schriftgröße", xalign=1), 0, 1, 1, 1)
         look_grid.attach(self._text_scale, 1, 1, 1, 1)
+        look_grid.attach(Gtk.Label(label="Wellenform", xalign=1, valign=Gtk.Align.START, margin_top=8), 0, 3, 1, 1)
+        look_grid.attach(self._waveform_rows(settings), 1, 3, 1, 1)
+        self._tooltips = Gtk.DropDown.new_from_strings([label for _key, label in tips.MODES])
+        current = settings.get(tips.SETTING, "full")
+        self._tooltips.set_selected(tips.MODE_KEYS.index(current) if current in tips.MODE_KEYS else 0)
+        self._tooltips.set_tooltip_text("Ausführlich: der ganze Hinweistext. Kurz: nur was das Element tut "
+                                        "und sein Tastenkürzel. Aus: keine Hinweise beim Zeigen mit der Maus.")
+        look_grid.attach(Gtk.Label(label="Tooltips", xalign=1), 0, 4, 1, 1)
+        look_grid.attach(self._tooltips, 1, 4, 1, 1)
 
         # Seitenleiste: Sources ein- und ausblenden (die Mediathek bleibt immer)
         hidden = settings.get(HIDDEN_SETTING) or []
@@ -404,10 +433,77 @@ class PreferencesWindow(Gtk.Window):
             source_box.append(check)
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
 
-        display = _page(_heading("Darstellung"), look_grid, *sidebar)
+        display = _page(_heading("Darstellung"), look_grid, *sidebar, *self._parts_rows(settings))
         library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
                         _heading("Import"), import_grid, artists_expert)
         return display, library
+
+    def _parts_rows(self, settings):
+        """Genutzte Programmteile (Experteneinstellung) und der Knopf für den Einrichtungs-Assistenten."""
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
+                           min_children_per_line=2, column_spacing=12, homogeneous=True)
+        for key in firstrun.PARTS:
+            check = Gtk.CheckButton(label=firstrun.PART_TITLES[key], active=firstrun.used(settings, key))
+            check.connect("toggled", lambda _c: self._sidebar.invalidate_filter())
+            self._part_checks[key] = check
+            flow.append(check)
+        parts = _box(_note("Nicht angehakte Teile fehlen in den Menüs und hier in den Einstellungen."), flow)
+        self._expert.only(parts, "display",
+                          lambda: not all(c.get_active() for c in self._part_checks.values()))
+        for check in self._part_checks.values():
+            self._expert.watch(check, "toggled")
+        rows = [_heading("Programmteile"), self._expert.note("display"), parts]
+        if self._on_setup is not None:
+            again = Gtk.Button(label="Einrichtungs-Assistent …", halign=Gtk.Align.START,
+                               tooltip_text="Medium und genutzte Programme neu wählen (schließt die "
+                                            "Einstellungen ohne zu sichern)")
+            again.connect("clicked", lambda _b: (self.close(), self._on_setup()))
+            rows.append(again)
+        return rows
+
+    def part_used(self, key):
+        """Programmteil key (oder Seite gleichen Namens) wird genutzt – nach den Haken oben."""
+        check = self._part_checks.get(key)
+        return check is None or check.get_active()
+
+    def _waveform_rows(self, settings):
+        """Farbschema der Wellenform, bei „Eigene Farben“ drei Farbknöpfe, darunter eine Vorschau."""
+        scheme = settings.get(waveform.SCHEME_SETTING) or "bands"
+        self._wave_scheme = Gtk.DropDown.new_from_strings([label for _k, label in waveform.SCHEMES])
+        self._wave_scheme.set_selected(waveform.SCHEME_KEYS.index(scheme) if scheme in waveform.SCHEME_KEYS else 0)
+        custom = settings.get(waveform.CUSTOM_SETTING)
+        start = waveform.colors_from({waveform.SCHEME_SETTING: "custom", waveform.CUSTOM_SETTING: custom})
+        self._wave_buttons = []
+        custom_row = Gtk.Box(spacing=6)
+        for text, rgb in zip(("Tiefen", "Mitten", "Höhen"), start):
+            button = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(title=f"Farbe der {text}", with_alpha=False),
+                                           tooltip_text=text)
+            button.set_rgba(_rgba(rgb))
+            button.connect("notify::rgba", lambda *_a: self._wave_preview.queue_draw())
+            custom_row.append(button)
+            self._wave_buttons.append(button)
+        reset = Gtk.Button(label="Wie Standard", tooltip_text="Die Farben der drei Bänder als Ausgangspunkt")
+        reset.connect("clicked", lambda _b: [btn.set_rgba(_rgba(c))
+                                             for btn, c in zip(self._wave_buttons, waveform.BAND_COLORS)])
+        custom_row.append(reset)
+        self._wave_preview = Gtk.DrawingArea(content_width=260, content_height=36)
+        self._wave_preview.set_draw_func(
+            lambda _a, cr, w, h: waveform.draw_preview(cr, w, h, waveform.colors_from(self._waveform_values())))
+
+        def changed(*_a):
+            custom_row.set_visible(waveform.SCHEME_KEYS[self._wave_scheme.get_selected()] == "custom")
+            self._wave_preview.queue_draw()
+        self._wave_scheme.connect("notify::selected", changed)
+        changed()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for widget in (self._wave_scheme, custom_row, self._wave_preview):
+            box.append(widget)
+        return box
+
+    def _waveform_values(self):
+        colors = [b.get_rgba() for b in self._wave_buttons]
+        return {waveform.SCHEME_SETTING: waveform.SCHEME_KEYS[self._wave_scheme.get_selected()],
+                waveform.CUSTOM_SETTING: [waveform.to_hex((c.red, c.green, c.blue)) for c in colors]}
 
     def _sync_pages(self, settings):
         """Seiten Mixxx, Rekordbox, Traktor und iTunes."""
@@ -865,6 +961,124 @@ class PreferencesWindow(Gtk.Window):
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
             _mirror(self._purchase_auto, "Neue Käufe und Vinyl-Aufnahmen übernehmen"))
 
+    def _paths_page(self):
+        """Alle Pfade auf einer Seite: dieselben Eingaben wie auf den einzelnen Seiten (gespiegelt),
+        je Zeile ob es die Datei bzw. den Ordner gibt, wählen, suchen und zur Seite springen."""
+        grid = Gtk.Grid(row_spacing=6, column_spacing=8)
+        row = [0]
+
+        def heading(text, parts=()):
+            """parts: Programmteile; ist keiner davon genutzt, bleibt die Überschrift verborgen."""
+            label = _heading(text)
+            grid.attach(label, 0, row[0], 6, 1)
+            row[0] += 1
+            checks = [self._part_checks[p] for p in parts if p in self._part_checks]
+            if checks:
+                def update(*_a):
+                    label.set_visible(any(c.get_active() for c in checks))
+                for check in checks:
+                    check.connect("toggled", update)
+                update()
+
+        def line(text, entry, page, browse, find=None, empty=None, auto=None, expert_only=False, part=None):
+            """find() -> gefundener Pfad oder None (Knopf „Suchen“); leeres Feld: auto() -> Text, wenn
+            der Pfad dann von selbst gefunden wird (✓), sonst gilt der Hinweis empty (–)."""
+            icon = Gtk.Image()
+            copy = Gtk.Entry(hexpand=True, placeholder_text=entry.get_placeholder_text() or "")
+            entry.bind_property("text", copy, "text",
+                                GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+            choose = Gtk.Button(label="…", tooltip_text="Wählen")
+            choose.connect("clicked", lambda _b: browse(entry))
+            search = None
+            if find is not None:
+                search = Gtk.Button(icon_name="system-search-symbolic", tooltip_text="Am üblichen Ort suchen")
+
+                def do_find(_b):
+                    found = find()
+                    if found:
+                        entry.set_text(found)
+                    else:
+                        search.set_tooltip_text("Am üblichen Ort nichts gefunden")
+                search.connect("clicked", do_find)
+            go = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Zur Seite mit allen Einstellungen dazu")
+            go.connect("clicked", lambda _b: self.show_page(page))
+
+            def update(*_a):
+                path = os.path.expanduser(entry.get_text().strip())
+                if not path:
+                    found = auto() if auto else None
+                    icon.set_from_icon_name("emblem-ok-symbolic" if found else "list-remove-symbolic")
+                    icon.set_tooltip_text(found or empty or "nicht eingestellt")
+                elif os.path.exists(path):
+                    icon.set_from_icon_name("emblem-ok-symbolic")
+                    icon.set_tooltip_text("vorhanden")
+                else:
+                    icon.set_from_icon_name("dialog-warning-symbolic")
+                    icon.set_tooltip_text("gibt es (hier) nicht")
+            entry.connect("changed", update)
+            update()
+            widgets = (icon, Gtk.Label(label=text, xalign=1), copy, choose, search, go)
+            check = self._part_checks.get(part or page)
+            for col, widget in enumerate(widgets):
+                if widget is None:
+                    continue
+                grid.attach(widget, col, row[0], 1, 1)
+                if expert_only:                     # ungenutzte Programme: Zeile ausblenden
+                    self._expert.only(widget, "paths", when=check and check.get_active)
+                elif check is not None:
+                    check.bind_property("active", widget, "visible", GObject.BindingFlags.SYNC_CREATE)
+            if expert_only and check is not None:
+                self._expert.watch(check, "toggled")
+            row[0] += 1
+
+        def mixxx_found():
+            found = mixxxdb.find_db()
+            return f"automatisch gefunden: {found}" if found else None
+
+        def traktor_found():
+            found = traktorsync.find_nml("")
+            return f"wird beim Abgleich in beide Richtungen gefunden: {found}" if found else None
+
+        heading("Mediathek")
+        line("Basis-Pfad", self._folder, "library", lambda _e: self._on_browse(None),
+             empty="Dateien werden nicht verwaltet")
+        heading("Abgleich", ("mixxx", "rekordbox", "traktor", "itunes"))
+        line("Mixxx-Datenbank", self._mixxx_db, "mixxx", lambda _e: self._on_browse_mixxx(None),
+             find=lambda: mixxxdb.find_db(), auto=mixxx_found, empty="keine gefunden")
+        line("rekordbox.xml", self._rb_xml, "rekordbox",
+             lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["rekordbox"]),
+             empty="wird beim ersten Abgleich gemerkt")
+        line("collection.nml", self._tk_xml, "traktor",
+             lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["traktor"]),
+             find=lambda: traktorsync.find_nml(""), auto=traktor_found, empty="wird beim ersten Abgleich gemerkt")
+        line("iTunes-Mediathek", self._it_xml, "itunes",
+             lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["itunes"]),
+             empty="wird beim ersten Abgleich gemerkt")
+        heading("Download-Ordner", ("purchases", "recordings"))
+        for key, name in purchases.SHOPS:
+            line(name, self._purchase_entries[key], "purchases", lambda e: self._on_browse_entry(None, e),
+                 empty="nicht genutzt")
+        line("Vinyl-Aufnahmen", self._recordings_entry, "purchases", lambda e: self._on_browse_entry(None, e),
+             empty="nicht genutzt", part="recordings")
+        heading("Netzwerk", ("network",))
+        line("Austauschordner", self._net_folder, "network", lambda e: self._on_browse_entry(None, e),
+             empty="kein Abgleich übers Netzwerk")
+        line("Musik-Ordner im Netzwerk", self._net_audio, "network", lambda e: self._on_browse_entry(None, e),
+             empty="Unterordner „Musik“ im Austauschordner", expert_only=True)
+        if self._backup_folder:
+            heading("Sicherungen")
+            folder = Gtk.Label(label=self._backup_folder, xalign=0, selectable=True, hexpand=True,
+                               ellipsize=Pango.EllipsizeMode.MIDDLE)
+            open_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Sicherungsordner öffnen")
+            open_button.connect("clicked", self._on_open_backups)
+            grid.attach(Gtk.Label(label="Ordner", xalign=1), 1, row[0], 1, 1)
+            grid.attach(folder, 2, row[0], 1, 1)
+            grid.attach(open_button, 3, row[0], 1, 1)
+        return _page(_note("Alle Dateien und Ordner, die Back2Back benutzt. Die Felder sind dieselben wie auf "
+                           "den einzelnen Seiten. ✓ vorhanden oder von selbst gefunden, ⚠ gibt es auf diesem "
+                           "Gerät nicht, – nicht eingestellt (der Tooltip sagt, was dann gilt)."),
+                     grid)
+
     def _backups_page(self, settings):
         """Sicherungen der Datenbank: Anzahl, Ordner, jetzt sichern."""
         self._backup_keep = Gtk.SpinButton.new_with_range(1, 100, 1)
@@ -1002,7 +1216,7 @@ class PreferencesWindow(Gtk.Window):
         pipeline.set_state(Gst.State.PLAYING)
 
     def _deck_page(self, settings):
-        self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
+        self._snap = Gtk.CheckButton(label="Cues und Loops auf den Beat einrasten (Taste „Q“ im Deck)",
                                      active=bool(settings.get("deck_snap", True)))
         self._loop_sizes = Gtk.DropDown.new_from_strings([_loop_label(b) for b in LOOP_SIZES])
         beats = settings.get("deck_loop_beats", 4)
@@ -1122,6 +1336,9 @@ class PreferencesWindow(Gtk.Window):
         values = {
             "theme": theme.THEME_KEYS[self._theme.get_selected()],
             "key_format": keys.FORMAT_KEYS[self._key_format.get_selected()],
+            **self._waveform_values(),
+            tips.SETTING: tips.MODE_KEYS[self._tooltips.get_selected()],
+            firstrun.SETTING: [k for k, c in self._part_checks.items() if c.get_active()],
             "library_folder": folder, "copy_on_import": managed,
             "reorganize": self._reorganize.get_active(),
             "delete_files": DELETE_FILES[self._delete_files.get_selected()][0],
