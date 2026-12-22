@@ -62,8 +62,8 @@ GRID_TIPS = {
     "◀ M": "Voriger Memory-Cue", "M ▶": "Nächster Memory-Cue",
     "Memory-Cue": "Memory-Cue setzen; löschen, wenn auf Memory-Cue pausiert",
 }
-SNAP_TIP = ("Auf Beat einrasten: Cues und Loops landen auf dem nächsten Beat; beim Laden steht "
-            "der Track am ersten Cue")
+SNAP_TIP = ("Auf Beat einrasten: Cues und Loops landen auf dem nächsten Beat, beim Laden steht der "
+            "Track am ersten Cue; gilt für beide Decks")
 SNAP_TIP_ANALYSIS = "Auf Beat einrasten: neue Cues und Loops landen auf dem nächsten Beat"
 
 

@@ -48,6 +48,7 @@ import labelrender
 import smoketest
 import theme
 from deck import Deck
+import deckcontrols
 from deckcontrols import DeckControls
 from dnd import install_css
 from player import DEVICE_SETTING, LATENCY_SETTING, PlayerBar, set_latency_mode
@@ -2353,6 +2354,16 @@ def on_activate(app):
     for d in decks:
         d.connect(on_dirty=on_deck_dirty)
 
+    def set_snap(value):
+        """Einrasten für beide Decks an/aus (Taste Q, Kürzel), gespeichert als „deck_snap“."""
+        for d in decks:
+            d.snap = bool(value)
+        settings["deck_snap"] = bool(value)
+        schedule_save()
+        notify_decks()
+
+    deckcontrols.SNAP["set"] = set_snap
+
     # Aktionen der Menüs der Kopfleiste (auch als Tastenkürzel, siehe shortcuts.MENU)
     menu_functions = {
         "import_files": import_files, "import_folders": import_folders,
@@ -2381,6 +2392,7 @@ def on_activate(app):
         switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
         zoom=lambda factor: mix_view and mix_view.zoom(factor),
         sync=lambda: mix_view and mix_view.toggle_sync(active["index"]),
+        snap=lambda: set_snap(not decks[0].snap),
         menu={name: (lambda n=name: run_menu(n)) for name in shortcuts.MENU}),
         settings, schedule_save)
     tips.set_key_lookup(lambda name: "  oder  ".join(

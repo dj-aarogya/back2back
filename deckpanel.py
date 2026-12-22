@@ -65,9 +65,6 @@ class DeckPanel(Gtk.Box):
         self._time_label = Gtk.Label(label="0:00.000", xalign=0, width_chars=9)
         self._time_label.add_css_class("numeric")
         self._time_label.set_tooltip_text("Abspielposition auf die Millisekunde")
-        self._snap = Gtk.CheckButton(label="Auf Beat einrasten", active=self.deck.snap,
-                                     tooltip_text=tips.SNAP_TIP)
-        self._snap.connect("toggled", lambda b: setattr(self.deck, "snap", b.get_active()))
         self._undo_button = self._button("Rückgängig", lambda: self.deck.undo(), action="undo")
         self._redo_button = self._button("Wiederholen", lambda: self.deck.redo(), action="redo")
         self.append(self._row(
@@ -76,7 +73,7 @@ class DeckPanel(Gtk.Box):
             self._button("Beat ▶", lambda: self.deck.jump_beats(1), action="beat_forward"),
             self._button("◀ Takt", lambda: self.deck.jump_beats(-4), action="bar_back"),
             self._button("Takt ▶", lambda: self.deck.jump_beats(4), action="bar_forward"),
-            self._snap, self._undo_button, self._redo_button))
+            self._undo_button, self._redo_button))
 
         # ----- Beatgrid -----
         self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01)
@@ -338,8 +335,6 @@ class DeckPanel(Gtk.Box):
 
         self._undo_button.set_sensitive(self.deck.can_undo)
         self._redo_button.set_sensitive(self.deck.can_redo)
-        if self._snap.get_active() != self.deck.snap:  # z. B. nach den Einstellungen
-            self._snap.set_active(self.deck.snap)
         self._refresh_cues(cues)
         self._refresh_loop()
 

@@ -30,6 +30,11 @@ def loop_label(deck, loop):
     return f"{beats:.1f}"
 
 
+# Einrasten gilt für beide Decks gemeinsam; main setzt hier die Funktion, die es umschaltet
+# (beide Decks, Einstellung „deck_snap“). Ohne sie gilt die Taste nur für ihr Deck.
+SNAP = {"set": None}
+
+
 class DeckControls(Gtk.Box):
     """Kompakte Bedienung: Loop an/aus (beschriftet mit der Länge in Beats), halbieren und
     verdoppeln, Memory-Cues."""
@@ -60,6 +65,11 @@ class DeckControls(Gtk.Box):
             button.connect("clicked", lambda b, cb=callback: cb())
             self.append(button)
 
+        # Einrasten (wie die Quantize-Taste am CDJ)
+        self._snap_button = tips.bind(Gtk.ToggleButton(label="Q", tooltip_text=tips.SNAP_TIP), "snap")
+        self._snap_button.connect("toggled", self._on_snap_toggled)
+        self.append(self._snap_button)
+
         player.connect("loop-changed", lambda p: self.refresh())
         deck.connect(on_change=self.refresh)
         self.refresh()
@@ -72,7 +82,21 @@ class DeckControls(Gtk.Box):
         else:
             self._loop_button.remove_css_class("loop-active")
         self._loop_label.set_label(loop_label(self._deck, self._player.loop))
+        self._snap_button.set_active(self._deck.snap)
+        if self._deck.snap:
+            self._snap_button.add_css_class("suggested-action")
+        else:
+            self._snap_button.remove_css_class("suggested-action")
         self._updating = False
+
+    def _on_snap_toggled(self, button):
+        if self._updating:
+            return
+        if SNAP["set"] is not None:
+            SNAP["set"](button.get_active())
+        else:
+            self._deck.snap = button.get_active()
+        self.refresh()
 
     def _on_loop_toggled(self, button):
         if not self._updating:

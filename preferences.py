@@ -1216,7 +1216,7 @@ class PreferencesWindow(Gtk.Window):
         pipeline.set_state(Gst.State.PLAYING)
 
     def _deck_page(self, settings):
-        self._snap = Gtk.CheckButton(label="Cues und Loops beim Start auf den Beat einrasten",
+        self._snap = Gtk.CheckButton(label="Cues und Loops auf den Beat einrasten (Taste „Q“ im Deck)",
                                      active=bool(settings.get("deck_snap", True)))
         self._loop_sizes = Gtk.DropDown.new_from_strings([_loop_label(b) for b in LOOP_SIZES])
         beats = settings.get("deck_loop_beats", 4)
