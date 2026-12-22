@@ -444,11 +444,11 @@ class SetupWindow(Gtk.Window):
                 state["away"] += 1              # höchstens 30 s, z. B. wenn ein anderes Programm vorne ist
                 state["quiet"] = 0
                 return True
-            # Erst zurück, wenn ein Fenster des Abgleichs da war und alle wieder zu sind (2 s Ruhe,
+            # Erst zurück, wenn ein Fenster des Abgleichs da war und alle wieder zu sind (1 s Ruhe,
             # z. B. zwischen Fortschritt und Ergebnis). Einlesen ohne Fenster kann dauern; erscheint
             # nach einer Minute gar keins, trotzdem zurück.
             state["quiet"] += 1
-            if state["seen"] and state["quiet"] >= 4 or state["ticks"] >= 120:
+            if state["seen"] and state["quiet"] >= 2 or state["ticks"] >= 120:
                 self._refresh_summary()
                 self.present()
                 return False
