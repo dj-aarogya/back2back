@@ -187,6 +187,7 @@ class SetupWindow(Gtk.Window):
         self._on_done = on_done
         self._settings = settings
         self._start_sync = start_sync
+        self._synced = set()                    # schon vom Assistenten aus abgeglichen
         self._open_settings = open_settings
         self._service_ready = service_ready or (lambda _part: False)
         self._finished = False
@@ -202,7 +203,7 @@ class SetupWindow(Gtk.Window):
                                      column_spacing=6, row_spacing=6)
         self._sync_title = self._bold("Gleich loslegen: Einrichtung sichern und zum ersten Mal abgleichen")
         self._service_box = Gtk.Box(spacing=6)
-        self._service_title = self._bold("Anmeldung (in den Einstellungen, danach geht es hier weiter)")
+        self._service_title = self._bold("Anmeldung")
         self._stack.add_named(self._page("Fertig", self._summary, self._service_title, self._service_box,
                                          self._sync_title, self._sync_box), "summary")
         self._steps = ["medium", "parts", "paths", "summary"]
@@ -411,11 +412,40 @@ class SetupWindow(Gtk.Window):
                          else any((values_.get(key[0]) or {}).values())))
             if not has_path:
                 continue
-            button = Gtk.Button(label=label + " …")
-            button.connect("clicked", lambda _b, p=part: self._finish(then=p))
+            button = Gtk.Button(label=label + (" ✓" if part in self._synced else " …"))
+            button.connect("clicked", lambda _b, p=part: self._run_sync(p))
             self._sync_box.append(button)
             shown += 1
         self._sync_title.set_visible(shown > 0)
+
+    def _run_sync(self, part):
+        """Einrichtung sichern, Assistent ausblenden und den Abgleich starten; sobald dessen
+        Fenster (Dateiwahl, Fortschritt, Abgleich, Ergebnis) alle zu sind, kommt er zurück."""
+        self._on_done(self.result())
+        before = {id(w) for w in Gtk.Window.list_toplevels()}
+        self.set_visible(False)
+        self._start_sync(part)
+        self._synced.add(part)
+        state = {"seen": False, "quiet": 0, "ticks": 0}
+
+        def check():
+            if self._finished:
+                return False
+            state["ticks"] += 1
+            others = [w for w in Gtk.Window.list_toplevels()
+                      if id(w) not in before and w is not self and w.get_visible()]
+            if others:
+                state["seen"], state["quiet"] = True, 0
+                return True
+            state["quiet"] += 1
+            # nach dem letzten Fenster kurz warten (Fortschritt → Ergebnis); öffnet sich gar keins
+            # (z. B. nichts Neues bei den Käufen), nach drei Sekunden zurück
+            if state["quiet"] < (3 if state["seen"] else 6):
+                return True
+            self._refresh_summary()
+            self.present()
+            return False
+        GLib.timeout_add(500, check)
 
     # ---------- Ablauf ----------
     def medium(self):
@@ -481,12 +511,9 @@ class SetupWindow(Gtk.Window):
                 result[setting] = on if check.get_active() else off
         return result
 
-    def _finish(self, skip=False, then=None):
-        """then: Programmteil, mit dem danach gleich abgeglichen wird (start_sync)."""
+    def _finish(self, skip=False):
         if self._finished:
             return
         self._finished = True
         self._on_done({DONE_SETTING: True} if skip else self.result())
         self.close()
-        if then and self._start_sync is not None:
-            GLib.idle_add(lambda: self._start_sync(then) and False)
