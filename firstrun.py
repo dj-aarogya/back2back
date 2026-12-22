@@ -426,7 +426,8 @@ class SetupWindow(Gtk.Window):
         self.set_visible(False)
         self._start_sync(part)
         self._synced.add(part)
-        state = {"seen": False, "quiet": 0, "ticks": 0}
+        state = {"seen": False, "quiet": 0, "ticks": 0, "away": 0}
+        main = self.get_transient_for()
 
         def check():
             if self._finished:
@@ -434,17 +435,24 @@ class SetupWindow(Gtk.Window):
             state["ticks"] += 1
             others = [w for w in Gtk.Window.list_toplevels()
                       if id(w) not in before and w is not self and w.get_visible()]
+            # Dateidialog des Systems (Portal) ist kein Fenster dieser App: dann ist das
+            # Hauptfenster nicht aktiv
             if others:
-                state["seen"], state["quiet"] = True, 0
+                state["seen"], state["quiet"], state["away"] = True, 0, 0
                 return True
+            if state["seen"] and main is not None and not main.is_active() and state["away"] < 60:
+                state["away"] += 1              # höchstens 30 s, z. B. wenn ein anderes Programm vorne ist
+                state["quiet"] = 0
+                return True
+            # Erst zurück, wenn ein Fenster des Abgleichs da war und alle wieder zu sind (2 s Ruhe,
+            # z. B. zwischen Fortschritt und Ergebnis). Einlesen ohne Fenster kann dauern; erscheint
+            # nach einer Minute gar keins, trotzdem zurück.
             state["quiet"] += 1
-            # nach dem letzten Fenster kurz warten (Fortschritt → Ergebnis); öffnet sich gar keins
-            # (z. B. nichts Neues bei den Käufen), nach drei Sekunden zurück
-            if state["quiet"] < (3 if state["seen"] else 6):
-                return True
-            self._refresh_summary()
-            self.present()
-            return False
+            if state["seen"] and state["quiet"] >= 4 or state["ticks"] >= 120:
+                self._refresh_summary()
+                self.present()
+                return False
+            return True
         GLib.timeout_add(500, check)
 
     # ---------- Ablauf ----------
