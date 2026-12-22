@@ -1813,9 +1813,14 @@ def on_activate(app):
                 browser.refresh_keys()
                 notify_decks()
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+            browser.set_organize_enabled(bool(settings.get("library_folder")))
             refresh_header_menus()
             schedule_save()
-        firstrun.SetupWindow(win, settings, done).present()
+
+        first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
+                      "itunes": "sync_itunes", "purchases": "take_purchases", "recordings": "take_recordings"}
+        firstrun.SetupWindow(win, settings, done,
+                             start_sync=lambda part: run_menu(first_sync[part])).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")

@@ -123,7 +123,8 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 
 **Einrichtung und Einstellungen**
 - Beim ersten Start fragt ein Assistent nach dem Medium (Vinyl, digital, beides), den
-  genutzten Programmen und der Tonart-Schreibweise. Ungenutzte Programme verschwinden aus
+  genutzten Programmen, der Tonart-Schreibweise und (freiwillig) nach Mediathek-Ordner, Pfaden
+  und Auto-Abgleich der Programme; am Ende startet auf Wunsch gleich der erste Abgleich. Ungenutzte Programme verschwinden aus
   Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
   sich einzeln wieder einblenden, dort startet auch der Assistent erneut.
 - „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
