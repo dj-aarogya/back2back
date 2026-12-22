@@ -39,9 +39,9 @@ GRID_TIPS = {
     "◀ Takt": "Einen Takt (4 Beats) zurück", "Takt ▶": "Einen Takt (4 Beats) vor",
     "Rückgängig": "Letzte Änderung an Beatgrid oder Cues zurücknehmen",
     "Wiederholen": "Zurückgenommene Änderung wiederholen",
-    "BPM ½": "BPM halbieren: halb so viele Beats, wenn die Analyse das doppelte Tempo erkannt hat",
-    "BPM 2×": "BPM verdoppeln: doppelt so viele Beats, wenn die Analyse das halbe Tempo erkannt hat",
-    "Tap": "Tap-Tempo: mehrmals im Takt klicken, daraus werden die BPM",
+    "BPM ½": "BPM halbieren: wenn die Analyse das doppelte Tempo erkannt hat",
+    "BPM 2×": "BPM verdoppeln: wenn die Analyse das halbe Tempo erkannt hat",
+    "Tap": "Tap-Tempo: mehrmals im Takt klicken, daraus werden die BPM ermittelt",
     "Analysieren": "Tempo und Raster analysieren: ein festes Tempo für den ganzen Track "
                    "(elektronische Musik)",
     "Dynamisch analysieren": "Tempo und Raster analysieren: das Tempo darf schwanken "
@@ -53,17 +53,18 @@ GRID_TIPS = {
     "Beat hier": "Beat an die Abspielposition: das Raster wird so verschoben, dass hier ein Beat liegt",
     "Takt 1 hier": "Taktanfang an die Abspielposition; mit Einrasten wird der nächste Beat zu Takt 1",
     "Loop-In": "Loop-Anfang an der Abspielposition setzen",
-    "Loop-Out": "Loop-Ende setzen; mit gesetztem Anfang startet die Loop",
+    "Loop-Out": "Loop-Ende setzen; mit gesetztem Anfang startet der Loop",
     "Loop an/aus": "Loop an/aus: Auto-Loop mit der eingestellten Länge",
     "Loop ½": "Loop halbieren", "Loop 2×": "Loop verdoppeln",
-    "Loop ◀": "Loop um ihre Länge nach links verschieben",
-    "Loop ▶": "Loop um ihre Länge nach rechts verschieben",
-    "Reloop": "Letzte Loop erneut starten",
-    "Loop als Memory-Cue sichern": "Aktive Loop (sonst eine Auto-Loop ab hier) als Memory-Cue speichern",
-    "Loop als Hot Cue sichern": "Aktive Loop (sonst eine Auto-Loop ab hier) als Hot Cue speichern",
+    "Loop ◀": "Loop um eine Länge nach links verschieben",
+    "Loop ▶": "Loop um eine Länge nach rechts verschieben",
+    "Reloop": "Letzten Loop erneut starten",
     "◀ M": "Voriger Memory-Cue", "M ▶": "Nächster Memory-Cue",
-    "Memory-Cue": "Memory-Cue setzen; läuft eine Loop, wird sie gesichert",
+    "Memory-Cue": "Memory-Cue setzen; steht man auf einem, wird er gelöscht",
 }
+SNAP_TIP = ("Auf Beat einrasten: Cues und Loops landen auf dem nächsten Beat; beim Laden steht "
+            "der Track am ersten Cue")
+SNAP_TIP_ANALYSIS = "Auf Beat einrasten: neue Cues und Loops landen auf dem nächsten Beat"
 
 
 # ---------- Text ----------
@@ -158,11 +159,20 @@ def _on_query(widget, *_args):
     key = _key_for(widget)
     shown = {"full": lambda: full_text(full, key), "short": lambda: short_text(full, key),
              "off": lambda: None}[_state["mode"]]()
+    if _state["mode"] == "short" and shown == _label_of(widget):
+        shown = None                                    # wiederholt nur die Beschriftung
     if shown != current:
         setattr(widget, TEXT_ATTR, (full, shown))
         _touched.add(widget)
         widget.set_tooltip_text(shown)                  # None: GTK zeigt nichts an
     return True
+
+
+def _label_of(widget):
+    try:
+        return widget.get_label() if hasattr(widget, "get_label") else None
+    except TypeError:
+        return None
 
 
 def install():

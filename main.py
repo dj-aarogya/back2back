@@ -2269,7 +2269,7 @@ def on_activate(app):
             mix_view.set_two(True)                              # Deck B einblenden
         target = players[index]
         if target.track is not track:
-            target.load_track(track)                            # pausiert laden
+            target.load_track(track, start=decks[index].load_start(track))   # pausiert laden
         if mix_view is not None:
             mix_view.set_active(index)
         else:

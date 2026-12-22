@@ -97,7 +97,20 @@ class Deck:
         self._poll_last = None
         self._cue_point = None
         self._preview, self._preview_commit = None, False
+        if self.snap:                                   # mit Einrasten: Cue-Taste zielt auf den ersten Cue
+            self._cue_point = self.first_cue_time()
         self.notify()
+
+    def first_cue_time(self, track=None):
+        """Zeit des frühesten Cues (Memory, Hot Cue oder Loop) oder None."""
+        track = track or self.track
+        cues = track.cues if track else []
+        return min((c.start for c in cues), default=None)
+
+    def load_start(self, track):
+        """Startposition beim Laden: mit Einrasten der erste Cue, sonst der Anfang."""
+        first = self.first_cue_time(track) if self.snap else None
+        return first if first is not None else 0.0
 
     def snap_time(self, t):
         """Auf den nächsten Beat einrasten (falls eingeschaltet und ein Raster vorhanden ist)."""
@@ -298,8 +311,9 @@ class Deck:
             return None
         return self.add_cue(hot=False)
 
-    def add_loop_cue(self, hot=True):
-        """Loop-Cue aus der aktiven Schleife (sonst Auto-Loop ab der Abspielposition)."""
+    def add_loop_cue(self, hot=True, slot=None):
+        """Loop-Cue aus der aktiven Schleife (sonst Auto-Loop ab der Abspielposition); hot=True
+        belegt `slot` oder den nächsten freien Hot Cue."""
         if not self.track:
             return None
         loop = self.loop or self._last_loop
@@ -308,7 +322,8 @@ class Deck:
         else:
             start = self.snap_time(self.time())
             end = self._loop_end(start, self.loop_beats)
-        slot = self._free_slot() if hot else -1
+        if slot is None:
+            slot = self._free_slot() if hot else -1
         if (hot and slot < 0) or (not hot and self.memory_count() >= MEMORY_CUE_COUNT):
             return None                                  # alle Hot Cues bzw. Memory-Cues belegt
         self._begin()
@@ -318,13 +333,15 @@ class Deck:
         return cue
 
     def hot_cue(self, slot):
-        """Hot-Cue-Taste: ist der Slot leer, wird dort ein Cue gesetzt; steht man gerade auf dem
-        Cue des Slots, wird er gelöscht, sonst springt man hin (bei einem Loop-Cue beginnt die
-        Schleife)."""
+        """Hot-Cue-Taste: ist der Slot leer, wird dort ein Cue gesetzt (läuft ein Loop, wird er
+        gesichert); steht man gerade auf dem Cue des Slots, wird er gelöscht, sonst springt man
+        hin (bei einem Loop-Cue beginnt die Schleife)."""
         if not self.track or not 0 <= slot < HOT_CUE_COUNT:
             return
         cue = next((c for c in self.track.cues if c.slot == slot), None)
-        if cue is None:
+        if cue is None and self.loop:
+            self.add_loop_cue(hot=True, slot=slot)
+        elif cue is None:
             self.add_cue(hot=True, slot=slot)
         elif cue.kind == "cue" and self._on_position(cue.start):
             self.delete_cue(cue)
@@ -451,14 +468,16 @@ class Deck:
             self._press(self._cue_point, fixed=False)
 
     def hot_press(self, slot):
-        """Zahlentaste eines Hot Cues: leerer Slot -> Cue setzen. Sonst wie die Cue-Taste, aber
+        """Zahlentaste eines Hot Cues: leerer Slot -> Cue setzen (läuft ein Loop: ihn sichern). Sonst wie die Cue-Taste, aber
         mit festem Bezug zu diesem Hot Cue: läuft die Wiedergabe, springt sie dorthin und läuft
         weiter; pausiert woanders: dorthin springen; pausiert darauf: Vorhören. Loop-Cues
         starten bzw. beenden ihre Schleife. Löschen: delete_hot_cue()."""
         if not self.track or not 0 <= slot < HOT_CUE_COUNT:
             return
         cue = next((c for c in self.track.cues if c.slot == slot), None)
-        if cue is None:
+        if cue is None and self.loop:
+            self.add_loop_cue(hot=True, slot=slot)
+        elif cue is None:
             cue = self.add_cue(hot=True, slot=slot)
             if cue is not None:
                 self.player.seek(cue.start)              # genau auf den (eingerasteten) Cue

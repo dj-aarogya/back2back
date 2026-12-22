@@ -148,7 +148,9 @@ class DeckStrip(Gtk.Box):
         self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
 
         head = Gtk.Box(spacing=8)
-        self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} anwählen")
+        self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} anwählen; "
+                                       "die Taste wechselt zwischen A und B")
+        tips.bind(self.select, "switch_deck")
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
         self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
@@ -306,8 +308,7 @@ class DeckStrip(Gtk.Box):
         first = None
         self._range_buttons = {}
         for column, value in enumerate(PITCH_RANGES, start=1):
-            button = Gtk.ToggleButton(label=f"±{value} %", active=value == self._range,
-                                      tooltip_text="Pitch-Bereich umstellen")
+            button = Gtk.ToggleButton(label=f"±{value} %", active=value == self._range)
             if first is None:
                 first = button
             else:
@@ -315,7 +316,7 @@ class DeckStrip(Gtk.Box):
             button.connect("toggled", lambda b, v=value: b.get_active() and self.set_range(v))
             self._range_buttons[value] = button
             grid.attach(button, column, 2, 1, 1)
-        original = Gtk.Button(label="Zurücksetzen", tooltip_text="Pitch zurücksetzen (wie Doppelklick auf den Fader)")
+        original = Gtk.Button(label="Zurücksetzen")
         original.connect("clicked", lambda _b: self.reset_pitch())
         grid.attach(original, 0, 3, 3, 1)
         popover = Gtk.Popover(child=grid)

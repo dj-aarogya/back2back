@@ -53,7 +53,7 @@ class DeckControls(Gtk.Box):
                 ("½", "Loop halbieren (J)", "loop_halve", lambda: deck.resize_loop(0.5)),
                 ("2×", "Loop verdoppeln (K)", "loop_double", lambda: deck.resize_loop(2.0)),
                 ("◀ M", "Voriger Memory-Cue (,)", "memory_prev", lambda: deck.jump_memory(-1)),
-                ("M", "Memory-Cue setzen (M); läuft ein Loop, wird er gesichert", "memory_add",
+                ("M", "Memory-Cue setzen (M); steht man auf einem, wird er gelöscht", "memory_add",
                  deck.add_memory_cue),
                 ("M ▶", "Nächster Memory-Cue (.)", "memory_next", lambda: deck.jump_memory(1))):
             button = tips.bind(Gtk.Button(label=label, tooltip_text=tip), action)
@@ -67,6 +67,10 @@ class DeckControls(Gtk.Box):
     def refresh(self):
         self._updating = True
         self._loop_button.set_active(self._player.loop is not None)
+        if self._player.loop is not None:
+            self._loop_button.add_css_class("loop-active")
+        else:
+            self._loop_button.remove_css_class("loop-active")
         self._loop_label.set_label(loop_label(self._deck, self._player.loop))
         self._updating = False
 

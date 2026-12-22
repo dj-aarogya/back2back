@@ -49,7 +49,9 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.
 - Bis zu 8 Hot Cues und 8 Memory Cues. „M“ setzt einen Memory Cue; läuft gerade ein Loop,
-  wird der Loop als Memory Cue gesichert (nochmal „M“ entfernt ihn).
+  wird der Loop als Memory Cue gesichert (nochmal „M“ entfernt ihn). Eine freie Hot-Cue-Taste
+  sichert einen laufenden Loop ebenso. Ein laufender Loop färbt die Loop-Taste grün.
+- Mit „Auf Beat einrasten“ steht ein frisch geladener Track am ersten Cue.
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
   (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick

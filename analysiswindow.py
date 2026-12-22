@@ -90,7 +90,8 @@ class AnalysisWindow(Gtk.Window):
                                        tooltip_text="Play / Pause")
         self._play_button.connect("clicked", lambda b: self._on_play())
         self._time_label = Gtk.Label(label="0:00.000 / 0:00.000", xalign=0, width_chars=20)
-        self._snap = Gtk.CheckButton(label="Auf Beat einrasten", active=True)
+        self._snap = Gtk.CheckButton(label="Auf Beat einrasten", active=True,
+                                     tooltip_text=tips.SNAP_TIP_ANALYSIS)
         root.append(self._row(
             self._play_button, self._time_label,
             self._button("◀ Beat", lambda: self._jump_beat(-1)),

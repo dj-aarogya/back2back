@@ -23,12 +23,12 @@ SHORTCUTS = [
     ("Hot Cue A–H löschen", [f"<Shift>{n}" for n in range(1, 9)], "hot_cue_delete"),
     ("Loop an/aus (Auto-Loop)", ["l"], "loop_toggle"),
     ("Loop-In setzen", ["i"], "loop_in"),
-    ("Loop-Out setzen (startet die Loop)", ["o"], "loop_out"),
+    ("Loop-Out setzen (startet den Loop)", ["o"], "loop_out"),
     ("Loop halbieren", ["j"], "loop_halve"),
     ("Loop verdoppeln", ["k"], "loop_double"),
     ("Loop nach links verschieben", ["<Control>Left"], "loop_left"),
     ("Loop nach rechts verschieben", ["<Control>Right"], "loop_right"),
-    ("Letzte Loop erneut starten", ["<Shift>l"], "reloop"),
+    ("Letzten Loop erneut starten", ["<Shift>l"], "reloop"),
     ("Beat zurück", ["<Alt>Left"], "beat_back"),
     ("Beat vor", ["<Alt>Right"], "beat_forward"),
     ("Takt zurück", ["<Alt><Shift>Left"], "bar_back"),
@@ -82,6 +82,7 @@ RAW = ("cue_button", "hot_cue", "hot_cue_delete")
 
 # Diese Aktionen gelten auch, wenn ein Textfeld den Fokus hat (dort haben ihre Tasten keine Bedeutung)
 EVERYWHERE = ("preferences",)
+# Kürzel für Menüs (MENU, dazu Etiketten und Einstellungen): mit Strg gelten sie auch in Textfeldern
 
 
 class Active:
@@ -374,7 +375,8 @@ class ShortcutManager:
                 trigger = Gtk.ShortcutTrigger.parse_string(key)
                 if trigger is None:
                     continue
-                everywhere = name in EVERYWHERE or (name in MENU and "<Control>" in key)
+                everywhere = name in EVERYWHERE or (
+                    (name in MENU or name == "labels") and "<Control>" in key)
                 action = Gtk.CallbackAction.new(
                     lambda widget, args, f=function, k=key, e=everywhere: self._run(f, k, e))
                 shortcut = Gtk.Shortcut.new(trigger, action)
@@ -396,7 +398,7 @@ def show_help_window(parent, manager, on_customize):
         key_label.add_css_class("monospace")
         grid.attach(key_label, 1, row, 1, 1)
     note = Gtk.Label(label="Die Kürzel gelten nicht, solange ein Textfeld den Fokus hat "
-                           "(außer „Einstellungen öffnen“ und Menü-Kürzel mit Strg).",
+                           "(außer Menü-Kürzel mit Strg).",
                      xalign=0, margin_start=16, margin_bottom=8)
     note.add_css_class("dim-label")
     customize = Gtk.Button(label="Anpassen …", halign=Gtk.Align.END,
