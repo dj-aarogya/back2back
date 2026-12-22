@@ -25,8 +25,45 @@ _KEY_IN_TEXT = re.compile(r"\s*\((" + _KEY + r")\)")
 _CLAUSE_END = re.compile(r"(;\s|:\s|\.\s|\s–\s|\s—\s|\n)")
 
 _state = {"mode": "full", "keys": None, "installed": False}
-_actions = weakref.WeakKeyDictionary()      # Widget -> Name der Aktion (Tastenkürzel)
-_texts = weakref.WeakKeyDictionary()        # Widget -> (ganzer Text, angezeigter Text)
+# Die Angaben hängen als Attribute am Widget: PyGObject hält ein Python-Objekt mit eigenen Attributen
+# so lange wie das Widget am Leben (ohne sie kann get_first_child() ein neues liefern, und eine
+# schwache Referenz wäre weg).
+ACTION_ATTR = "_b2b_tip_action"             # Name der Aktion (Tastenkürzel)
+TEXT_ATTR = "_b2b_tip_texts"                # (ganzer Text, angezeigter Text)
+_touched = weakref.WeakSet()                # Widgets mit geändertem Text (für restore)
+
+
+# Bedienelemente für Beatgrid und Loops (Deck-Details und Analysefenster): Beschriftung -> Text
+GRID_TIPS = {
+    "◀ Beat": "Einen Beat zurück", "Beat ▶": "Einen Beat vor",
+    "◀ Takt": "Einen Takt (4 Beats) zurück", "Takt ▶": "Einen Takt (4 Beats) vor",
+    "Rückgängig": "Letzte Änderung an Beatgrid oder Cues zurücknehmen",
+    "Wiederholen": "Zurückgenommene Änderung wiederholen",
+    "BPM ½": "BPM halbieren: halb so viele Beats, wenn die Analyse das doppelte Tempo erkannt hat",
+    "BPM 2×": "BPM verdoppeln: doppelt so viele Beats, wenn die Analyse das halbe Tempo erkannt hat",
+    "Tap": "Tap-Tempo: mehrmals im Takt klicken, daraus werden die BPM",
+    "Analysieren": "Tempo und Raster analysieren: ein festes Tempo für den ganzen Track "
+                   "(elektronische Musik)",
+    "Dynamisch analysieren": "Tempo und Raster analysieren: das Tempo darf schwanken "
+                             "(live gespielte Musik, Disco, Funk)",
+    "Raster löschen": "Beatgrid entfernen",
+    "Tonart analysieren": "Tonart des Tracks bestimmen",
+    "−10 ms": "Raster 10 ms früher", "−1 ms": "Raster 1 ms früher",
+    "+1 ms": "Raster 1 ms später", "+10 ms": "Raster 10 ms später",
+    "Beat hier": "Beat an die Abspielposition: das Raster wird so verschoben, dass hier ein Beat liegt",
+    "Takt 1 hier": "Taktanfang an die Abspielposition; mit Einrasten wird der nächste Beat zu Takt 1",
+    "Loop-In": "Loop-Anfang an der Abspielposition setzen",
+    "Loop-Out": "Loop-Ende setzen; mit gesetztem Anfang startet die Loop",
+    "Loop an/aus": "Loop an/aus: Auto-Loop mit der eingestellten Länge",
+    "Loop ½": "Loop halbieren", "Loop 2×": "Loop verdoppeln",
+    "Loop ◀": "Loop um ihre Länge nach links verschieben",
+    "Loop ▶": "Loop um ihre Länge nach rechts verschieben",
+    "Reloop": "Letzte Loop erneut starten",
+    "Loop als Memory-Cue sichern": "Aktive Loop (sonst eine Auto-Loop ab hier) als Memory-Cue speichern",
+    "Loop als Hot Cue sichern": "Aktive Loop (sonst eine Auto-Loop ab hier) als Hot Cue speichern",
+    "◀ M": "Voriger Memory-Cue", "M ▶": "Nächster Memory-Cue",
+    "Memory-Cue": "Memory-Cue setzen; läuft eine Loop, wird sie gesichert",
+}
 
 
 # ---------- Text ----------
@@ -67,7 +104,7 @@ def short_text(text, key=None):
 # ---------- Anbindung an GTK ----------
 def bind(widget, action):
     """Bedienelement mit einer Aktion der Tastenkürzel-Verwaltung verknüpfen; gibt widget zurück."""
-    _actions[widget] = action
+    setattr(widget, ACTION_ATTR, action)
     return widget
 
 
@@ -90,14 +127,16 @@ def set_mode(new_mode):
 
 
 def restore():
-    for widget, (full, shown) in list(_texts.items()):
+    for widget in list(_touched):
+        full, shown = getattr(widget, TEXT_ATTR)
+        delattr(widget, TEXT_ATTR)
         if widget.get_tooltip_text() in (shown, None):
             widget.set_tooltip_text(full)
-    _texts.clear()
+    _touched.clear()
 
 
 def _key_for(widget):
-    action = _actions.get(widget)
+    action = getattr(widget, ACTION_ATTR, None)
     if action is None or _state["keys"] is None:
         return None
     try:
@@ -109,7 +148,7 @@ def _key_for(widget):
 def _on_query(widget, *_args):
     """Emission-Hook: läuft vor GTKs eigener Anzeige; True = Hook bleibt aktiv."""
     current = widget.get_tooltip_text()
-    known = _texts.get(widget)
+    known = getattr(widget, TEXT_ATTR, None)
     if known is not None and current == known[1]:
         full = known[0]
     elif current:
@@ -120,7 +159,8 @@ def _on_query(widget, *_args):
     shown = {"full": lambda: full_text(full, key), "short": lambda: short_text(full, key),
              "off": lambda: None}[_state["mode"]]()
     if shown != current:
-        _texts[widget] = (full, shown)
+        setattr(widget, TEXT_ATTR, (full, shown))
+        _touched.add(widget)
         widget.set_tooltip_text(shown)                  # None: GTK zeigt nichts an
     return True
 

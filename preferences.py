@@ -149,7 +149,7 @@ class PreferencesWindow(Gtk.Window):
                      "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "paths",
                      "labels", "usb"]
         if manager is not None:
-            panel = shortcuts.ShortcutPanel(manager)
+            panel = shortcuts.ShortcutPanel(manager, self._expert)
             for side in ("top", "bottom", "start", "end"):
                 getattr(panel, f"set_margin_{side}")(14)
             pages.append(panel)

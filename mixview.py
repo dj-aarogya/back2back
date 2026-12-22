@@ -306,7 +306,8 @@ class DeckStrip(Gtk.Box):
         first = None
         self._range_buttons = {}
         for column, value in enumerate(PITCH_RANGES, start=1):
-            button = Gtk.ToggleButton(label=f"±{value} %", active=value == self._range)
+            button = Gtk.ToggleButton(label=f"±{value} %", active=value == self._range,
+                                      tooltip_text="Pitch-Bereich umstellen")
             if first is None:
                 first = button
             else:
@@ -314,7 +315,7 @@ class DeckStrip(Gtk.Box):
             button.connect("toggled", lambda b, v=value: b.get_active() and self.set_range(v))
             self._range_buttons[value] = button
             grid.attach(button, column, 2, 1, 1)
-        original = Gtk.Button(label="Zurücksetzen")
+        original = Gtk.Button(label="Zurücksetzen", tooltip_text="Pitch zurücksetzen (wie Doppelklick auf den Fader)")
         original.connect("clicked", lambda _b: self.reset_pitch())
         grid.attach(original, 0, 3, 3, 1)
         popover = Gtk.Popover(child=grid)

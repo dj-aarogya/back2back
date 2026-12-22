@@ -126,8 +126,10 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   Download-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
 - Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
   eigenen Farben.
-- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus. Die Deck-Tasten nennen
-  immer das aktuell eingestellte Tastenkürzel.
+- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus. Die Tasten im Deck und in
+  den Deck-Details nennen immer das aktuell eingestellte Tastenkürzel.
+- Die Menüs der Kopfleiste zeigen ihre Tastenkürzel (z. B. Strg+O importieren, Strg+N neuer
+  Track). Ändern lassen sie sich unter Einstellungen → Tastenkürzel (Experteneinstellung).
 
 ## Installation
 

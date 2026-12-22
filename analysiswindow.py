@@ -14,6 +14,7 @@ from gi.repository import Gtk, GLib
 
 import analysis
 import beatgrid
+import tips
 from models import Cue, HOT_CUE_COLORS, HOT_CUE_COUNT, MEMORY_CUE_COLOR
 from waveform import WaveformView, cue_color, cue_letter
 
@@ -108,8 +109,8 @@ class AnalysisWindow(Gtk.Window):
         self._grid_mode.add_css_class("dim-label")
         grid_box.append(self._row(
             Gtk.Label(label="BPM"), self._bpm_spin,
-            self._button("½", lambda: self._scale_bpm(0.5)),
-            self._button("2×", lambda: self._scale_bpm(2.0)),
+            self._button("½", lambda: self._scale_bpm(0.5), "BPM ½"),
+            self._button("2×", lambda: self._scale_bpm(2.0), "BPM 2×"),
             self._button("Tap", self._on_tap),
             self._grid_mode))
         self._analyze_button = self._button("Analysieren", lambda: self._analyze(dynamic=False))
@@ -164,8 +165,8 @@ class AnalysisWindow(Gtk.Window):
         return row
 
     @staticmethod
-    def _button(label, callback):
-        button = Gtk.Button(label=label)
+    def _button(label, callback, tip=None):
+        button = Gtk.Button(label=label, tooltip_text=tips.GRID_TIPS.get(tip or label))
         button.connect("clicked", lambda b: callback())
         return button
 
