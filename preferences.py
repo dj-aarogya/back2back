@@ -392,6 +392,9 @@ class PreferencesWindow(Gtk.Window):
         self._theme = Gtk.DropDown.new_from_strings([label for _key, label in theme.THEMES])
         current = settings.get("theme", theme.DEFAULT)
         self._theme.set_selected(theme.THEME_KEYS.index(current) if current in theme.THEME_KEYS else 0)
+        if theme.env_forced():
+            self._theme.set_tooltip_text("Die Umgebungsvariable GTK_THEME legt das Erscheinungsbild fest; "
+                                         "solange sie gesetzt ist, wirkt diese Auswahl nicht.")
         self._key_format = Gtk.DropDown.new_from_strings([label for _key, label in keys.FORMATS])
         current = settings.get("key_format", keys.DEFAULT_FORMAT)
         self._key_format.set_selected(keys.FORMAT_KEYS.index(current)

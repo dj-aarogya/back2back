@@ -53,7 +53,7 @@ class DeckControls(Gtk.Box):
                 ("½", "Loop halbieren (J)", "loop_halve", lambda: deck.resize_loop(0.5)),
                 ("2×", "Loop verdoppeln (K)", "loop_double", lambda: deck.resize_loop(2.0)),
                 ("◀ M", "Voriger Memory-Cue (,)", "memory_prev", lambda: deck.jump_memory(-1)),
-                ("M", "Memory-Cue setzen (M); steht man auf einem, wird er gelöscht", "memory_add",
+                ("M", "Memory-Cue setzen (M); löschen, wenn auf Memory-Cue pausiert", "memory_add",
                  deck.add_memory_cue),
                 ("M ▶", "Nächster Memory-Cue (.)", "memory_next", lambda: deck.jump_memory(1))):
             button = tips.bind(Gtk.Button(label=label, tooltip_text=tip), action)

@@ -60,7 +60,7 @@ GRID_TIPS = {
     "Loop ▶": "Loop um eine Länge nach rechts verschieben",
     "Reloop": "Letzten Loop erneut starten",
     "◀ M": "Voriger Memory-Cue", "M ▶": "Nächster Memory-Cue",
-    "Memory-Cue": "Memory-Cue setzen; steht man auf einem, wird er gelöscht",
+    "Memory-Cue": "Memory-Cue setzen; löschen, wenn auf Memory-Cue pausiert",
 }
 SNAP_TIP = ("Auf Beat einrasten: Cues und Loops landen auf dem nächsten Beat; beim Laden steht "
             "der Track am ersten Cue")
