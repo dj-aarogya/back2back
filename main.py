@@ -1813,9 +1813,27 @@ def on_activate(app):
                 browser.refresh_keys()
                 notify_decks()
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+            browser.set_organize_enabled(bool(settings.get("library_folder")))
             refresh_header_menus()
             schedule_save()
-        firstrun.SetupWindow(win, settings, done).present()
+
+        first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
+                      "itunes": "sync_itunes", "tidal": "sync_tidal", "navidrome": "sync_navidrome",
+                      "purchases": "take_purchases", "recordings": "take_recordings"}
+        def first_sync_of(part):
+            """Erster Abgleich aus dem Assistenten: mit dem dort eingetragenen Pfad, ohne Dateiwahl."""
+            path = syncdialog.saved_xml(settings, part) if part in syncdialog.XML_KEYS else None
+            if path:
+                start_sync(part, path=path)
+            else:
+                run_menu(first_sync[part])
+
+        ready = {"tidal": lambda: bool((settings.get(tidal.CLIENT_SETTING) or "").strip()),
+                 "navidrome": lambda: na.configured(settings)}
+        firstrun.SetupWindow(
+            win, settings, done, start_sync=first_sync_of,
+            open_settings=lambda window, tab, after: open_preferences(tab=tab, parent=window, after=after),
+            service_ready=lambda part: part in ready and ready[part]()).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
