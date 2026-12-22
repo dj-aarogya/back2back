@@ -1818,9 +1818,14 @@ def on_activate(app):
             schedule_save()
 
         first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
-                      "itunes": "sync_itunes", "purchases": "take_purchases", "recordings": "take_recordings"}
-        firstrun.SetupWindow(win, settings, done,
-                             start_sync=lambda part: run_menu(first_sync[part])).present()
+                      "itunes": "sync_itunes", "tidal": "sync_tidal", "navidrome": "sync_navidrome",
+                      "purchases": "take_purchases", "recordings": "take_recordings"}
+        ready = {"tidal": lambda: bool((settings.get(tidal.CLIENT_SETTING) or "").strip()),
+                 "navidrome": lambda: na.configured(settings)}
+        firstrun.SetupWindow(
+            win, settings, done, start_sync=lambda part: run_menu(first_sync[part]),
+            open_settings=lambda window, tab, after: open_preferences(tab=tab, parent=window, after=after),
+            service_ready=lambda part: part in ready and ready[part]()).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")

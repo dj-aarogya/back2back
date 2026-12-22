@@ -73,7 +73,9 @@ AUTO_ROWS = {
 AUTO_DEFAULT_ON = {"rekordbox": True}           # wie bisher: rekordbox prüft standardmäßig
 # Erster Abgleich auf der letzten Seite: Programmteil -> Beschriftung des Knopfs
 FIRST_SYNC = (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Von Traktor übernehmen"),
-              ("itunes", "iTunes"), ("purchases", "Neue Käufe"), ("recordings", "Vinyl-Aufnahmen"))
+              ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"),
+              ("purchases", "Neue Käufe"), ("recordings", "Vinyl-Aufnahmen"))
+SERVICES = (("tidal", "Tidal"), ("navidrome", "Navidrome"))     # Anmeldung in den Einstellungen
 
 
 def find_path(kind):
@@ -175,13 +177,18 @@ class SetupWindow(Gtk.Window):
 
     on_done(values) bekommt die neuen Einstellungen; beim Überspringen nur {DONE_SETTING: True}."""
 
-    def __init__(self, parent, settings, on_done, detected=None, start_sync=None):
-        """start_sync(teil): nach dem Sichern gleich den ersten Abgleich starten (Knöpfe am Ende)."""
+    def __init__(self, parent, settings, on_done, detected=None, start_sync=None, open_settings=None,
+                 service_ready=None):
+        """start_sync(teil): nach dem Sichern gleich den ersten Abgleich starten (Knöpfe am Ende).
+        open_settings(fenster, seite, danach): Einstellungen über dem Assistenten öffnen; danach()
+        nach dem Sichern dort. service_ready(teil): Tidal bzw. Navidrome ist eingerichtet."""
         super().__init__(title="Einrichtung", transient_for=parent, modal=True, default_width=620,
                          default_height=640)
         self._on_done = on_done
         self._settings = settings
         self._start_sync = start_sync
+        self._open_settings = open_settings
+        self._service_ready = service_ready or (lambda _part: False)
         self._finished = False
         self._detected = detect() if detected is None else list(detected)
         self._touched = False                  # Programme von Hand geändert: Medium ändert sie nicht mehr
@@ -194,7 +201,10 @@ class SetupWindow(Gtk.Window):
         self._sync_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
                                      column_spacing=6, row_spacing=6)
         self._sync_title = self._bold("Gleich loslegen: Einrichtung sichern und zum ersten Mal abgleichen")
-        self._stack.add_named(self._page("Fertig", self._summary, self._sync_title, self._sync_box), "summary")
+        self._service_box = Gtk.Box(spacing=6)
+        self._service_title = self._bold("Anmeldung (in den Einstellungen, danach geht es hier weiter)")
+        self._stack.add_named(self._page("Fertig", self._summary, self._service_title, self._service_box,
+                                         self._sync_title, self._sync_box), "summary")
         self._steps = ["medium", "parts", "paths", "summary"]
 
         self._back = Gtk.Button(label="Zurück")
@@ -325,9 +335,7 @@ class SetupWindow(Gtk.Window):
                 grid.attach(check, 1, row, 1, 1)
                 row += 1
             self._path_widgets.setdefault(part, []).extend(widgets)
-        self._services_note = self._dim("Tidal und Navidrome brauchen eine Anmeldung: Einstellungen → "
-                                        "Abgleich → Tidal bzw. Navidrome.")
-        children += [self._bold("Programme"), grid, self._services_note]
+        children += [self._bold("Programme"), grid]
         return self._page("Ordner und Dateien", *children)
 
     def _path_row(self, entry, kind):
@@ -358,7 +366,33 @@ class SetupWindow(Gtk.Window):
                 widget.set_visible(part in parts)
         if "purchases" not in parts and "recordings" in parts and "purchases" in self._autos:
             self._autos["purchases"].set_visible(True)          # gilt auch für die Aufnahmen
-        self._services_note.set_visible(bool(parts & {"tidal", "navidrome"}))
+
+    def _fill_service_buttons(self):
+        while self._service_box.get_first_child() is not None:
+            self._service_box.remove(self._service_box.get_first_child())
+        parts = set(self.parts())
+        shown = 0
+        if self._open_settings is not None:
+            for part, title in SERVICES:
+                if part not in parts:
+                    continue
+                ready = self._service_ready(part)
+                button = Gtk.Button(label=f"{title} einrichten " + ("✓" if ready else "…"))
+                button.connect("clicked", lambda _b, p=part: self._configure(p))
+                self._service_box.append(button)
+                shown += 1
+        self._service_title.set_visible(shown > 0)
+
+    def _configure(self, part):
+        """Einrichtung sichern (Assistent bleibt offen), Einstellungen auf der Seite des Dienstes
+        öffnen; nach dem Sichern dort die letzte Seite auffrischen."""
+        self._on_done(self.result())
+        self._open_settings(self, part, self._refresh_summary)
+
+    def _refresh_summary(self):
+        self._summary.set_label(self.summary())
+        self._fill_service_buttons()
+        self._fill_sync_buttons()
 
     def _fill_sync_buttons(self):
         while self._sync_box.get_first_child() is not None:
@@ -372,7 +406,7 @@ class SetupWindow(Gtk.Window):
             if part not in parts:
                 continue
             key = next((k for p, k, *_r in PATH_ROWS if p == part), None)
-            has_path = (part == "mixxx" and find_path("mixxx")) or (
+            has_path = (part == "mixxx" and find_path("mixxx")) or self._service_ready(part) or (
                 key and (setting_value(values_, key) if not isinstance(key, tuple)
                          else any((values_.get(key[0]) or {}).values())))
             if not has_path:
@@ -407,8 +441,7 @@ class SetupWindow(Gtk.Window):
         if name == "paths":
             self._show_paths()
         if name == "summary":
-            self._summary.set_label(self.summary())
-            self._fill_sync_buttons()
+            self._refresh_summary()
         self._stack.set_visible_child_name(name)
         self._update_buttons()
 
