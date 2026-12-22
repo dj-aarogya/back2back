@@ -1,6 +1,6 @@
 """Gemeinsame Audio-Engine für alle Decks: eine GStreamer-Pipeline, ein Mixer, eine Ausgabe.
 
-Jedes Deck ist ein Zweig (Datei → Dekoder → scaletempo → Lautstärke) am selben Mixer
+Jedes Deck ist ein Zweig (Datei → Dekoder → Vinyl-Stufe → scaletempo → Lautstärke) am selben Mixer
 (audiomixer). Es gibt nur eine Ausgabe und damit nur eine Uhr: Die Decks laufen sampelgenau
 gleich schnell, ohne dass eine Ausgabe einer fremden Uhr nachgeführt werden muss (das knackt
 oder leiert). Die Audio-Verarbeitung läuft in GStreamers eigenen Threads, nicht in Python.
@@ -15,6 +15,8 @@ direkt vergleichbar.
 """
 import os
 import threading
+
+import numpy as np
 
 import gi
 from gi.repository import GLib
@@ -91,21 +93,80 @@ def _stretch_rate(rate):
     return 1.0 + 1e-7 if rate == 1.0 else rate
 
 
-_stretching = None                       # scaletempo vorhanden (einmal nachgesehen)
+def stretch_delay(rate, keylock=True):
+    """Ausgleich (ns) für eine Verzögerung des Tons durch scaletempo gegenüber dem Plan
+    (Segmentanfang, mitgezählter Vorrat). Gemessen mit Klicktracks am Ausgang des Mixers, zwei
+    Decks zur selben Zeit gestartet (GStreamer 1.24): Ein Deck mit Keylock liegt ohne Ausgleich
+    innerhalb von ±3 ms neben einem ohne Keylock (die Vinyl-Stufe hat keine Verzögerung), je nach
+    Tempo und Inhalt; zwei Decks mit Keylock bei 0.92/1.08 um 3 ms, bei 0.84/1.16 um 8 ms. Der
+    frühere feste Ausgleich (34,5 ms, je Tempo etwas weniger) plante Decks mit Keylock um so viel zu
+    früh ein – das fiel nicht auf, solange beide Decks Keylock hatten, und lag bei verschiedenen
+    Tempi weiter daneben (5,6 bzw. 13,6 ms). Deshalb: kein Ausgleich."""
+    return 0
 
 
-def stretch_delay(rate):
-    """Wie viel später (ns) der Ton durch scaletempo kommt, als die Zeitstempel sagen – im Mittel:
-    Das Verfahren (WSOLA) verschiebt jedes Stück um bis zu einige ms, damit die Übergänge passen.
-    Gemessen mit Klicktracks (GStreamer 1.24, Standardwerte von scaletempo): 39 ms bei Tempo 0.84,
-    37 ms bei 1.0, 34 ms bei 1.16, je Start bis zu ±10 ms gestreut. Ohne Ausgleich lägen zwei Decks
-    mit verschiedenem Tempo nach Sync um einige ms auseinander, und die Anzeige liefe dem Ton voraus."""
-    global _stretching
-    if _stretching is None:
-        _stretching = tempo_available()
-    if not _stretching:
-        return 0
-    return int((0.0345 - 0.017 * (abs(rate) - 1.0)) * Gst.SECOND)
+class Resampler:
+    """Vinyl-Modus (Keylock aus): spielt den Ton schneller bzw. langsamer ab, die Tonhöhe ändert
+    sich mit – wie am Plattenspieler. Nimmt das Tempo aus dem Segment (step); je `step`
+    Eingangs-Samples kommt ein Ausgangs-Sample. Gefensterte Sinc-Interpolation (16 Stützstellen,
+    Kaiser-Fenster, 1024 Zwischenstellen je Sample), beim Schnellerspielen mit tieferer Grenze
+    gegen Aliasing; stufenlos über Puffer- und Segmentgrenzen hinweg (Tempowechsel und Schleifen
+    ohne Knacken). Verzögerung: 8 Samples (0,17 ms)."""
+
+    HALF = 8                                   # Stützstellen je Seite
+    PHASES = 1024
+
+    def __init__(self):
+        self.step = 1.0
+        self._cutoff = None
+        self._table = None
+        self._offsets = np.arange(-self.HALF + 1, self.HALF + 1)      # -7 … 8
+        self.reset()
+
+    def reset(self):
+        self._hist = np.zeros((self.HALF - 1, 2), dtype=np.float32)   # Stille vor dem ersten Sample
+        self._pos = float(self.HALF - 1)
+
+    def _weights(self):
+        """Tabelle [Zwischenstelle, Stützstelle]; neu bei anderer Grenzfrequenz."""
+        cutoff = 0.95 / max(1.0, self.step)
+        if self._table is None or abs(cutoff - self._cutoff) > 0.002:
+            frac = np.arange(self.PHASES)[:, None] / self.PHASES
+            x = self._offsets[None, :] - frac
+            # Kaiser-Fenster an der Stelle x (−HALF … HALF)
+            beta = 8.0
+            arg = np.clip(1.0 - (x / self.HALF) ** 2, 0.0, None)
+            window = np.i0(beta * np.sqrt(arg)) / np.i0(beta)
+            table = cutoff * np.sinc(cutoff * x) * window
+            table /= table.sum(axis=1, keepdims=True)                  # Gleichanteil bleibt
+            self._table, self._cutoff = table.astype(np.float32), cutoff
+        return self._table
+
+    def process(self, samples):
+        """samples: (n, 2) float32 -> umgerechnete (m, 2) float32 (m ≈ n / step)."""
+        buf = np.concatenate((self._hist, samples))
+        n = len(buf)
+        step = self.step
+        last = n - 1 - self.HALF                  # größte Lesestelle, für die alle Stützstellen da sind
+        count = int(np.floor((last - self._pos) / step)) + 1 if last >= self._pos else 0
+        if count > 0:
+            p = self._pos + np.arange(count) * step
+            i = p.astype(np.int64)
+            phase = ((p - i) * self.PHASES).astype(np.int64)
+            weights = self._weights()[np.minimum(phase, self.PHASES - 1)]          # (m, 16)
+            taps = i[:, None] + self._offsets[None, :]                              # (m, 16)
+            # je Kanal getrennt: deutlich schneller als ein gemeinsames einsum über (m, 16, 2)
+            left = np.ascontiguousarray(buf[:, 0])
+            right = np.ascontiguousarray(buf[:, 1])
+            out = np.stack(((weights * left[taps]).sum(axis=1),
+                            (weights * right[taps]).sum(axis=1)), axis=1)
+            self._pos += count * step
+        else:
+            out = np.zeros((0, 2), dtype=np.float32)
+        keep = int(self._pos) - (self.HALF - 1)   # ab der ersten Stützstelle der nächsten Stelle
+        self._hist = buf[keep:]
+        self._pos -= keep
+        return out.astype(np.float32, copy=False)
 
 
 def _caps():
@@ -266,6 +327,12 @@ class Engine:
     def remove_channel(self, channel):
         self._channels.discard(channel)
 
+    def others_playing(self, channel):
+        """Spielt außer `channel` noch ein Zweig? Nur dann bleibt die Laufzeit über einen Sprung
+        von `channel` gleich: Ist er der einzige aktive Eingang, reicht der Mixer dessen Flush bis
+        zum Ausgang durch, und die Laufzeit der Pipeline beginnt von vorn."""
+        return any(other is not channel and other.playing for other in self._channels)
+
     def _channel_of(self, message):
         for channel in self._channels:
             if message.src is channel.bin or message.src.has_ancestor(channel.bin):
@@ -357,13 +424,14 @@ class Channel:
         resample = Gst.ElementFactory.make("audioresample", None)
         incaps = Gst.ElementFactory.make("capsfilter", None)     # festes Format: Schneiden geht
         incaps.set_property("caps", _caps())                     # nach Samples
+        vinyl = Gst.ElementFactory.make("identity", None)        # Vinyl-Stufe (Keylock aus)
         tempo = Gst.ElementFactory.make("scaletempo", None) or Gst.ElementFactory.make("identity", None)
         convert2 = Gst.ElementFactory.make("audioconvert", None)
         resample2 = Gst.ElementFactory.make("audioresample", None)
         capsfilter = Gst.ElementFactory.make("capsfilter", None)
         capsfilter.set_property("caps", _caps())
         self._volume = Gst.ElementFactory.make("volume", None)
-        chain = (convert, resample, incaps, tempo, convert2, resample2, capsfilter, self._volume)
+        chain = (convert, resample, incaps, vinyl, tempo, convert2, resample2, capsfilter, self._volume)
         self.bin.add(decode)
         for element in chain:
             self.bin.add(element)
@@ -390,6 +458,21 @@ class Channel:
                 Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_stretch_in)
             tempo.get_static_pad("src").add_probe(
                 Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM, self._on_stretch_out)
+        # Keylock: scaletempo hält die Tonhöhe. Aus: die Vinyl-Stufe rechnet das Tempo um und gibt
+        # scaletempo Tempo 1,0000001 – nicht genau 1: dann reichte es durch und verwürfe beim
+        # Zurückschalten seinen Vorrat (der Ton käme um den neu gefüllten Vorrat zu spät). So
+        # arbeitet es in beiden Modi gleich, und die Zählung seines Vorrats stimmt weiter. scaletempo
+        # schreibt sein Tempo ins Segment (applied_rate); das der Vinyl-Stufe kommt am Ausgang über
+        # die Segmentnummer dazu (_vinyl_rates). Umgeschaltet wird mit einem Sprung (Flush):
+        # _keylock_next gilt ab dem nächsten Flush, _keylock ist der Stand im Streaming-Thread
+        self._keylock = self._keylock_next = True
+        self._resampler = Resampler()
+        self._vinyl_pushing = False
+        self._vinyl_start = 0                    # Anfang des Segments (Zeitstempel umrechnen)
+        self._vinyl_rates = {}                   # Segmentnummer -> Tempo der Vinyl-Stufe
+        self._vinyl_src = vinyl.get_static_pad("src")
+        self._vinyl_src.add_probe(Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM
+                                  | Gst.PadProbeType.EVENT_FLUSH, self._on_vinyl)
         self._in = incaps.get_static_pad("src")
         self._in.add_probe(Gst.PadProbeType.BUFFER | Gst.PadProbeType.EVENT_DOWNSTREAM
                            | Gst.PadProbeType.EVENT_FLUSH, self._on_decoded)
@@ -423,6 +506,10 @@ class Channel:
     @property
     def blocked(self):
         return self._block_id is not None
+
+    @property
+    def playing(self):
+        return self._active and not self.blocked
 
     def _on_blocked(self, _pad, _info):
         if not self._ready:
@@ -463,7 +550,8 @@ class Channel:
                     target = self._start_at
                     if target is None or not earliest - 5 * Gst.SECOND < target < earliest + 5 * Gst.SECOND:
                         target = earliest
-                    rate = abs(segment.applied_rate * segment.rate) or 1.0
+                    stretch = abs(segment.applied_rate * segment.rate) or 1.0     # scaletempo
+                    rate = stretch * self._vinyl_rate(event)                    # insgesamt
                     lead = int(self._preroll / rate * Gst.SECOND)
                     # vor dem neuen Ton kommt, was scaletempo noch vom alten hält (mit dem neuen Tempo)
                     # Mehr als den vollen Vorrat hält scaletempo nie: Kam kurz vor dem Flush noch
@@ -473,7 +561,7 @@ class Channel:
                     while held >= self._full:
                         held -= self._stride * self._held_rate
                     self._held = held
-                    stale = int(held / RATE / rate * Gst.SECOND)
+                    stale = int(held / RATE / stretch * Gst.SECOND)
                     first = max(target, earliest)        # ab hier zu hören
                     start = target - lead - stale        # hier käme das erste Sample nach dem Sprung
                     self._skip = (first - start) * RATE // Gst.SECOND     # alter Ton und Vorlauf
@@ -481,7 +569,7 @@ class Channel:
                     self._mixpad.set_offset(start - segment.to_running_time(Gst.Format.TIME, segment.position))
                     # zu hören ist der Segmentanfang nach dem alten Ton, um die Verzögerung von
                     # scaletempo später
-                    self._map = [(start + stale + stretch_delay(rate), segment.position, rate)]
+                    self._map = [(start + stale + stretch_delay(rate, self._keylock), segment.position, rate)]
                     self._last_segment = segment
                     # Bezug ist der Segmentanfang, nicht der Zeitstempel des ersten Puffers: den rechnet
                     # scaletempo aus dem Eingangspuffer, der seinen Vorrat gefüllt hat – je nach dessen
@@ -501,7 +589,8 @@ class Channel:
                     # zwischen dem, was hier am Ausgang zu hören ist, und dem, wie weit vorher dekodiert
                     # war. Bei einem Tempowechsel geht der Ton so nahtlos weiter, bei einer Schleife
                     # springt er, wenn der Vorrat aufgebraucht ist
-                    rate = abs(segment.applied_rate * segment.rate) or 1.0
+                    stretch = abs(segment.applied_rate * segment.rate) or 1.0
+                    rate = stretch * self._vinyl_rate(event)
                     start = self._out_end
                     if start is None:
                         start = segment.to_running_time(Gst.Format.TIME, segment.position) \
@@ -510,8 +599,12 @@ class Channel:
                     until = self._wrap_from.pop(event.get_seqnum(), None)
                     entries = []
                     if here is not None and until is not None and until > here:
-                        entries.append((start, here, rate))
-                        start += int((until - here) / rate)
+                        # erst der Vorrat (alter Ton): scaletempo streckt ihn schon mit dem neuen
+                        # Tempo; ohne Keylock hat ihn die Vinyl-Stufe aber noch mit dem alten
+                        # umgerechnet – dann läuft er mit dem bisherigen Gesamttempo ab
+                        old = self._map[-1][2] if not self._keylock and self._map else rate
+                        entries.append((start, here, old))
+                        start += int((until - here) / old)
                     entries.append((start, segment.position, rate))
                     self._map = self._prune(self._map + entries)
                     self._last_segment = segment
@@ -594,6 +687,62 @@ class Channel:
             segment = info.get_event().parse_segment()
             self._held_rate = abs(segment.applied_rate * segment.rate) or 1.0
         return Gst.PadProbeReturn.OK
+
+    def _on_vinyl(self, pad, info):
+        """Vinyl-Stufe (Streaming-Thread): bei Keylock aus Tempo umrechnen statt scaletempo."""
+        if self._vinyl_pushing:
+            return Gst.PadProbeReturn.OK
+        if info.type & Gst.PadProbeType.BUFFER:
+            if self._keylock:
+                return Gst.PadProbeReturn.OK
+            buffer = info.get_buffer()
+            if buffer is None:
+                return Gst.PadProbeReturn.OK
+            data = buffer.extract_dup(0, buffer.get_size())
+            samples = np.frombuffer(data, dtype=np.float32).reshape(-1, 2)
+            out = self._resampler.process(samples)
+            if len(out):
+                new = Gst.Buffer.new_wrapped(out.tobytes())
+                # Zeitstempel im umgerechneten Segment (am Ausgang ohnehin fortlaufend neu gestempelt)
+                if buffer.pts not in (-1, Gst.CLOCK_TIME_NONE):
+                    new.pts = self._vinyl_start + int((buffer.pts - self._vinyl_start) / self._resampler.step)
+                new.duration = len(out) * Gst.SECOND // RATE
+                self._push_vinyl(lambda: pad.push(new))
+            return Gst.PadProbeReturn.DROP
+        event = info.get_event()
+        if event.type == Gst.EventType.FLUSH_STOP:
+            # erst hier umschalten: alles davor gehört noch zum alten Modus
+            with self._lock:
+                self._keylock = self._keylock_next
+            self._resampler.reset()
+        elif event.type == Gst.EventType.SEGMENT and not self._keylock:
+            segment = event.parse_segment().copy()
+            rate = abs(segment.rate) or 1.0
+            self._resampler.step = rate
+            self._vinyl_start = segment.start
+            with self._lock:
+                self._vinyl_rates[event.get_seqnum()] = rate
+                while len(self._vinyl_rates) > 32:
+                    self._vinyl_rates.pop(next(iter(self._vinyl_rates)))
+            if segment.stop not in (-1, Gst.CLOCK_TIME_NONE):
+                segment.stop = int((segment.stop - segment.start) / rate + segment.start)
+            segment.rate = _stretch_rate(1.0)        # scaletempo: strecken um (fast) nichts
+            new = Gst.Event.new_segment(segment)
+            new.set_seqnum(event.get_seqnum())      # Zuordnung (Schleifen, Tempo) über die Nummer
+            self._push_vinyl(lambda: pad.push_event(new))
+            return Gst.PadProbeReturn.DROP
+        return Gst.PadProbeReturn.OK
+
+    def _vinyl_rate(self, event):
+        """Tempo der Vinyl-Stufe für das Segment `event` (1, wenn es nicht durch sie kam). Mit Lock."""
+        return self._vinyl_rates.get(event.get_seqnum(), 1.0)
+
+    def _push_vinyl(self, push):
+        self._vinyl_pushing = True
+        try:
+            push()
+        finally:
+            self._vinyl_pushing = False
 
     def _on_decoded(self, pad, info):
         """Vor scaletempo (Streaming-Thread): merkt, wie weit der Dekoder ist, schneidet am
@@ -688,7 +837,7 @@ class Channel:
         with self._lock:
             self._rate = rate
             # at gilt für den Ton; geplant wird um die Verzögerung von scaletempo früher
-            self._start_at = at - stretch_delay(rate) if play and at is not None else None
+            self._start_at = at - stretch_delay(rate, self._keylock_next) if play and at is not None else None
         if not self._ready:
             self._pending = (position, rate, play, at)
             return True
@@ -719,6 +868,12 @@ class Channel:
                 return False
             self._wrap(self._in_end)
         return True
+
+    def set_keylock(self, on):
+        """Keylock an (scaletempo) oder aus (Vinyl). Gilt ab dem nächsten Sprung (seek); der
+        Aufrufer springt an die aktuelle Stelle, wenn gerade gespielt wird."""
+        with self._lock:
+            self._keylock_next = bool(on)
 
     def set_loop(self, start=None, end=None):
         """Schleife start..end (Sekunden) oder keine (None). Ist der Dekoder schon hinter dem

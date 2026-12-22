@@ -21,6 +21,7 @@ from gi.repository import Gdk, Gtk, GLib, GObject, Pango
 import analysis
 import beatsync
 import covers
+import keys
 from deckcontrols import DeckControls
 from dnd import text_drop_target
 import tips
@@ -195,10 +196,10 @@ class DeckStrip(Gtk.Box):
                                      tooltip_text="Tempo: genauer Wert, Bereich des Faders")
         self._tempo_text = None
         self.keylock = Gtk.ToggleButton(label="Key", active=bool(tempo.get("keylock", True)),
-                                        tooltip_text="Keylock: Tonhöhe beim Ändern des Tempos halten "
-                                                     "(aus: wie Vinyl, schneller klingt höher)")
-        # Die gemeinsame Engine hält die Tonhöhe immer (Vinyl-Modus fehlt noch): Taste nur zeigen,
-        # wenn der Player das Umschalten kann
+                                        tooltip_text="Keylock: Tonhöhe beim Ändern des Tempos halten; "
+                                                     "aus: wie Vinyl, schneller klingt höher")
+        tips.bind(self.keylock, "keylock")
+        # Taste nur zeigen, wenn der Player das Umschalten kann
         self.keylock.set_visible(getattr(player, "keylock_available", lambda: False)())
         player.set_keylock(self.keylock.get_active())
         if not getattr(player, "tempo_available", lambda: True)():
@@ -514,10 +515,24 @@ class DeckStrip(Gtk.Box):
         percent = self._percent
         original = self._track_bpm(position)
         bpm = f"{original * (1.0 + percent / 100.0):.1f} BPM" if original else "– BPM"
-        text = f"<small>{percent:+.2f} %\n{bpm}</small>"
+        text = f"<small>{percent:+.2f} %\n{bpm}{self._key_line(percent)}</small>"
         if text != self._tempo_text:
             self._tempo_text = text
             self._tempo_label.set_markup(text)
+
+    def _key_line(self, percent):
+        """Dritte Zeile: Tonart; ohne Keylock die klingende, z. B. „Am → Bbm“ bei +6 %."""
+        track = self.player.track
+        key = (getattr(track, "musical_key", "") or "") if track is not None else ""
+        if not key:
+            return ""
+        shown = keys.convert(key)
+        steps = 0 if self.keylock.get_active() else round(keys.semitones(1.0 + percent / 100.0))
+        if steps:
+            shifted = keys.transpose(key, steps)
+            if shifted:
+                shown = f"{shown} → {shifted}"
+        return "\n" + GLib.markup_escape_text(shown)
 
     # ---------- Bedienung ----------
     def _toggle(self):
