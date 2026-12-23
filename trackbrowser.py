@@ -7,6 +7,8 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
 import keys
+import matching
+import tips
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
@@ -347,6 +349,8 @@ class TrackBrowser(Gtk.Paned):
         "tracks-edited":    (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Sortierung, Spaltenbreite oder -sichtbarkeit wurden geändert (zum Speichern)
         "table-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # „Passend“ wurde ein- oder ausgeschaltet (main liefert dann den Bezug)
+        "match-toggled":    (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
     }
 
     def __init__(self, library):
@@ -420,6 +424,7 @@ class TrackBrowser(Gtk.Paned):
         self.filter_toggle.connect("toggled", self._on_filter_toggled)
         bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
         bar.append(self.filter_toggle)
+        self._setup_match(bar)
         bar.append(self.search)
         bar.append(self._scope_menu)
         bar.append(self._hits)
@@ -446,6 +451,7 @@ class TrackBrowser(Gtk.Paned):
         self._results_revealer = Gtk.Revealer(child=self.results, reveal_child=False,
                                               transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
         table_box.append(bar)
+        table_box.append(self._match_revealer)
         table_box.append(self._results_revealer)
         table_box.append(scroll)
         # Statuszeile: Anzahl und Gesamtdauer der angezeigten (und markierten) Tracks
@@ -676,6 +682,10 @@ class TrackBrowser(Gtk.Paned):
     def _refresh(self, start):
         """Berechnet die Browser-Spalten ab Index `start` und die Track-Tabelle neu."""
         tracks = self._searched()
+        if self.match_active:
+            matches = matching.matcher(self._match_ref, self._match_opts)
+            tracks = [t for t in tracks if matches(t)] if matches else []
+            self._match_label.set_markup(matching.describe(self._match_ref, self._match_opts, len(tracks)))
         for i, col in enumerate(self._visible_columns()):
             attr = col.attr
             if i >= start:
@@ -716,6 +726,95 @@ class TrackBrowser(Gtk.Paned):
         visible = self._visible_columns()
         if col in visible:
             self._refresh(visible.index(col) + 1)
+
+    # ---------- Passend (zum laufenden Deck) ----------
+    def _setup_match(self, bar):
+        self.match_button = Gtk.ToggleButton(label="≈ Passend", tooltip_text=(
+            "Passend: nur Tracks, die zum laufenden Deck passen (Tonart und Tempo); "
+            "Rechtsklick: Einstellungen"))
+        tips.bind(self.match_button, "match")
+        self.match_button.connect("toggled", self._on_match_toggled)
+        bar.append(self.match_button)
+        self._match_ref = None
+        self._match_opts = matching.options(None)
+        self._match_label = Gtk.Label(xalign=0, hexpand=True, use_markup=True,
+                                      ellipsize=Pango.EllipsizeMode.END)
+        close = Gtk.Button(icon_name="window-close-symbolic", has_frame=False, tooltip_text="Passend aus")
+        close.connect("clicked", lambda b: self.match_button.set_active(False))
+        info = Gtk.Box(spacing=8, margin_start=8, margin_end=4, margin_bottom=2)
+        info.append(self._match_label)
+        info.append(close)
+        self._match_revealer = Gtk.Revealer(child=info, reveal_child=False,
+                                            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        # Einstellungen per Rechtsklick
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=8,
+                      margin_bottom=8, margin_start=8, margin_end=8)
+        box.append(Gtk.Label(label="<b>Tempo</b>", use_markup=True, xalign=0))
+        self._match_radios = {}
+        group = None
+        for value in matching.TOLERANCES + (0,):
+            radio = Gtk.CheckButton(label=f"±{value} %" if value else "Tempo egal", group=group)
+            group = group or radio
+            radio.connect("toggled", lambda r, v=value: r.get_active() and self._set_match_opt("tolerance", v))
+            self._match_radios[("tolerance", value)] = radio
+            box.append(radio)
+        self._match_half = Gtk.CheckButton(label="Auch halbes/doppeltes Tempo")
+        self._match_half.connect("toggled", lambda c: self._set_match_opt("halfdouble", c.get_active()))
+        box.append(self._match_half)
+        box.append(Gtk.Label(label="<b>Tonart</b>", use_markup=True, xalign=0, margin_top=6))
+        group = None
+        for value, label in matching.KEY_MODES:
+            radio = Gtk.CheckButton(label=label, group=group)
+            group = group or radio
+            radio.connect("toggled", lambda r, v=value: r.get_active() and self._set_match_opt("key", v))
+            self._match_radios[("key", value)] = radio
+            box.append(radio)
+        done = Gtk.Button(label="Fertig", css_classes=["suggested-action"], margin_top=8)
+        box.append(done)
+        popover = Gtk.Popover(child=box, has_arrow=True)
+        popover.set_parent(self.match_button)
+        done.connect("clicked", lambda b: popover.popdown())
+        self._match_popover = popover
+        self._show_match_opts()
+        click = Gtk.GestureClick(button=3)
+        click.connect("pressed", lambda g, *_a: (g.set_state(Gtk.EventSequenceState.CLAIMED),
+                                                 popover.popup()))
+        self.match_button.add_controller(click)
+
+    def _show_match_opts(self):
+        opts = self._match_opts
+        self._quiet_match = True
+        self._match_radios[("tolerance", opts["tolerance"])].set_active(True)
+        self._match_radios[("key", opts["key"])].set_active(True)
+        self._match_half.set_active(opts["halfdouble"])
+        self._quiet_match = False
+
+    def _set_match_opt(self, name, value):
+        if getattr(self, "_quiet_match", False) or self._match_opts.get(name) == value:
+            return
+        self._match_opts[name] = value
+        if self.match_active:
+            self._refresh(0)
+        self.emit("table-changed")
+
+    @property
+    def match_active(self):
+        return hasattr(self, "match_button") and self.match_button.get_active()
+
+    def _on_match_toggled(self, button):
+        on = button.get_active()
+        (button.add_css_class if on else button.remove_css_class)("suggested-action")
+        self._match_revealer.set_reveal_child(on)
+        self.emit("match-toggled", on)                  # main setzt den Bezug
+        self._refresh(0)
+
+    def set_match_reference(self, ref):
+        """Bezug für „Passend“ (matching.Reference oder None). Filtert nur bei Änderung neu."""
+        if ref == self._match_ref:
+            return
+        self._match_ref = ref
+        if self.match_active:
+            self._refresh(0)
 
     # ---------- Auswahl der Filterspalten ----------
     def _visible_columns(self):
@@ -805,7 +904,8 @@ class TrackBrowser(Gtk.Paned):
         columns = self.view.get_columns()
         order = [self._column_attrs.get(columns.get_item(i)) for i in range(columns.get_n_items())]
         state = {"widths": widths, "hidden": hidden, "order": [a for a in order if a],
-                 "status": self._status.get_visible(), "filters": self.shown_filters}
+                 "status": self._status.get_visible(), "filters": self.shown_filters,
+                 "match": dict(self._match_opts)}
         sorter = self.view.get_sorter()
         sorts = []                          # alle Sortierstufen, die primäre zuerst
         if sorter is not None:
@@ -843,6 +943,9 @@ class TrackBrowser(Gtk.Paned):
             self.set_status_visible(state["status"], save=False)
         if isinstance(state.get("filters"), list):
             self.set_shown_filters(state["filters"], save=False)
+        if "match" in state:
+            self._match_opts = matching.options(state["match"])
+            self._show_match_opts()
         for attr, width in (state.get("widths") or {}).items():
             if attr in by_attr and isinstance(width, int) and width > 0:
                 by_attr[attr].set_fixed_width(width)
@@ -1351,8 +1454,8 @@ class TrackBrowser(Gtk.Paned):
 
     def refresh_keys(self):
         """Nach Änderung der Tonart-Darstellung: Zellen der Tonart-Spalte neu zeichnen."""
-        if "musical_key" in self._shown_filters:
-            self._refresh(0)                            # Filterspalte „Tonart“ neu beschriften
+        if "musical_key" in self._shown_filters or self.match_active:
+            self._refresh(0)                            # Filterspalte „Tonart“, Hinweis „Passend“
         for i in range(self.track_store.get_n_items()):
             track = self.track_store.get_item(i)
             if track.musical_key:
