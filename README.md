@@ -39,7 +39,14 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
     zusammenführen oder entfernen).
 
   Einzelne Sources lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
-- Browser nach Genre, Interpret und Album. Die Track-Tabelle hat frei wählbare
+- Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,
+  Artist, Tonart (gleiche Tonart in jeder Schreibweise zusammengefasst, nach Quintenzirkel),
+  BPM-Bereiche, Jahrzehnt, Jahr, Bewertung und Farbe.
+- **≈ Passend** (Umschalt+P): zeigt nur Tracks, die zum laufenden Deck passen – Tonart
+  harmonisch verträglich (gleich, ±1 im Camelot-Rad, Parallel-Tonart) und Tempo im Bereich
+  (±6 %), mit Pitch und ohne Keylock mit der klingenden Tonart. Laufen beide Decks, bleibt der
+  Bezug beim bisherigen, bis es stoppt. Rechtsklick: Tempo-Bereich, halbes/doppeltes Tempo,
+  Tonart streng oder egal. Die Track-Tabelle hat frei wählbare
   Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags.
 - Eigene Tags je Track, über das Kontextmenü oder den Editor. Die „My Tags“ aus
   Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
