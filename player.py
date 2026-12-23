@@ -115,6 +115,7 @@ class PlayerBar(Gtk.Box):
         self._device = ""                       # Ausgabegerät (leer = Systemstandard)
         self._gain = 1.0                        # zusätzlicher Faktor, z. B. vom Crossfader
         self._rate = 1.0                        # Tempo (1.0 = Originaltempo, 1.08 = +8 %)
+        self._keylock = True                    # aus: Vinyl-Modus, die Tonhöhe ändert sich mit
         self._shown = None                      # (Position, Zeitpunkt) der geglätteten Anzeige
         self._mode = "stopped"                  # "playing", "paused" oder "stopped"
         self._tick_id = 0
@@ -254,6 +255,7 @@ class PlayerBar(Gtk.Box):
             return None
         channel = audioengine.Channel(engine, path, self._on_eos, self._on_channel_error)
         self._channel = channel
+        channel.set_keylock(self._keylock)
         self._apply_volume()
         return channel
 
@@ -302,12 +304,12 @@ class PlayerBar(Gtk.Box):
 
     @property
     def keylock(self):
-        return True                              # Tempo ändert nie die Tonhöhe (scaletempo)
+        return self._keylock
 
     @staticmethod
     def keylock_available():
-        """Abschalten (Vinyl-Modus) geht mit der gemeinsamen Engine noch nicht."""
-        return False
+        """Keylock abschalten (Vinyl-Modus): die Engine rechnet das Tempo dann selbst um."""
+        return audioengine.HAVE_GST
 
     @staticmethod
     def tempo_available():
@@ -328,7 +330,34 @@ class PlayerBar(Gtk.Box):
             self._seek_to(self.position())          # Rückfall: kurzer Sprung an dieselbe Stelle
 
     def set_keylock(self, on):
-        """Ohne Wirkung: die Tonhöhe bleibt immer (siehe keylock_available)."""
+        """Keylock an (Tonhöhe bleibt) oder aus (Vinyl). Beim Abspielen geht es an derselben
+        Stelle im neuen Modus weiter (kurzer Sprung, im Takt wie beim Sync-Start)."""
+        on = bool(on)
+        if on == self._keylock:
+            return
+        self._keylock = on
+        if self._channel is None:
+            return
+        self._channel.set_keylock(on)
+        if self._mode == "playing":
+            self._resume_here()
+
+    def _resume_here(self):
+        """Mit Flush an die aktuelle Stelle springen (Keylock umgeschaltet). Spielt ein anderes
+        Deck, setzt der Ton im Takt dort wieder ein, wo er ohne Sprung wäre: Die Stelle wird für
+        den Zeitpunkt nach dem Vorlauf der Engine vorausberechnet. Allein geht es sofort weiter
+        (die Laufzeit der Pipeline beginnt dann neu, ein Zeitpunkt davor gälte nicht mehr)."""
+        channel = self._channel
+        now = channel.engine.running_time()
+        at = None if now is None else now + channel.engine.margin * 1_000_000   # wie jeder Sprung
+        position = channel.position_at(at) if at is not None else None
+        if position is None:
+            self._seek_to(self.position())
+            return
+        if not channel.engine.others_playing(channel):
+            at = None
+        channel.set_loop(*(self._loop or (None, None)))
+        channel.seek(position, self._rate, True, at, bridge=True)
 
     def _seek_to(self, seconds, play=None):
         """Springt (mit Flush) an die Stelle; behält Tempo, Schleife und Abspielzustand."""

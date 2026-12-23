@@ -60,7 +60,10 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt
   R/F für Cue/Play von Deck A und T/G für Deck B (wie zwei CDJs: Cue über Play).
 - Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben (bis ±50 %, der
-  Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Die Tonhöhe bleibt dabei immer gleich (Keylock).
+  Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Mit Keylock (Key-Taste
+  je Deck, blau = an, Umschalt+K) bleibt die Tonhöhe gleich; ohne Keylock ändert sie sich mit wie
+  am Plattenspieler. Die Key-Taste zeigt die Tonart des Tracks, ohne Keylock die klingende
+  (verschoben in Orange, z. B. „Bbm“ statt „Am“ bei +6 %).
 - Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
   bleiben synchron, Loops laufen lückenlos.
 - Sync (Taste zwischen ◀ und ▶ oder S): Das Deck übernimmt über das Beatgrid das Tempo des anderen

@@ -24,6 +24,9 @@ button.loop-active, button.loop-active:checked {{ background-image: none; backgr
                                                   color: white; }}
 button.loop-active:hover {{ background-color: #3fb950; }}
 
+/* Key-Taste ohne Keylock: verschobene (klingende) Tonart orange */
+button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
+
 /* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}
