@@ -293,6 +293,11 @@ class Engine:
             return None
         return clock.get_time() - self.pipeline.get_base_time()
 
+    def base_time(self):
+        """Basiszeit der Pipeline (ns, Uhrzeit bei Laufzeit 0); ändert sich, wenn die Laufzeit
+        neu beginnt."""
+        return self.pipeline.get_base_time() if self.pipeline is not None else 0
+
     def audible_time(self):
         """Laufzeit, die gerade zu hören ist (Laufzeit minus Latenz der Ausgabe)."""
         now = self.running_time()
@@ -839,8 +844,12 @@ class Channel:
             # bridge: Die Stelle geht nahtlos weiter (Keylock umgeschaltet) – bis der neue Ton zu
             # hören ist, gilt für die Anzeige der bisherige Plan weiter, statt auf die Zielstelle
             # zu springen und dort zu warten
+            # Gemerkt in Uhrzeit (Laufzeit + Basiszeit der Pipeline): Ist dieser Zweig der einzige
+            # aktive Eingang, beginnt die Laufzeit mit dem Sprung neu (siehe others_playing)
             now = self.engine.running_time() if bridge else None
-            self._bridge = self._entry(self._map, now) if now is not None else None
+            entry = self._entry(self._map, now) if now is not None else None
+            self._bridge = None if entry is None else (
+                entry[0] + self.engine.base_time(), entry[1], entry[2])
             self._rate = rate
             # at gilt für den Ton; geplant wird um die Verzögerung von scaletempo früher
             self._start_at = at - stretch_delay(rate, self._keylock_next) if play and at is not None else None
@@ -960,9 +969,10 @@ class Channel:
             bridge = self._bridge
         current = self._entry(entries, running) if running >= audible_from else None
         if current is None:                       # Sprung noch nicht zu hören
-            current = bridge                      # nur nach seek(bridge=True), sonst None
-            if current is None:
+            if bridge is None:                    # nur nach seek(bridge=True)
                 return None
+            start, position, rate = bridge
+            return max(0, position + (running + self.engine.base_time() - start) * rate) / Gst.SECOND
         start, position, rate = current
         return max(0, position + (running - start) * rate) / Gst.SECOND
 
