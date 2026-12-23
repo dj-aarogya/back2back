@@ -737,6 +737,7 @@ class TrackBrowser(Gtk.Paned):
         bar.append(self.match_button)
         self._match_ref = None
         self._match_opts = matching.options(None)
+        self._match_settle = 0          # Timer: wartet, bis der Pitch-Regler ruht
         self._match_label = Gtk.Label(xalign=0, hexpand=True, use_markup=True,
                                       ellipsize=Pango.EllipsizeMode.END)
         close = Gtk.Button(icon_name="window-close-symbolic", has_frame=False, tooltip_text="Passend aus")
@@ -808,13 +809,33 @@ class TrackBrowser(Gtk.Paned):
         self.emit("match-toggled", on)                  # main setzt den Bezug
         self._refresh(0)
 
+    MATCH_SETTLE_MS = 400               # so lange muss das Tempo ruhen, bevor neu gefiltert wird
+
     def set_match_reference(self, ref):
-        """Bezug für „Passend“ (matching.Reference oder None). Filtert nur bei Änderung neu."""
+        """Bezug für „Passend“ (matching.Reference oder None). Filtert nur bei Änderung neu:
+        anderes Deck oder anderer Track sofort; ändern sich nur Tempo bzw. klingende Tonart
+        (Pitch-Regler), erst wenn sie MATCH_SETTLE_MS lang ruhen."""
         if ref == self._match_ref:
             return
+        old = self._match_ref
         self._match_ref = ref
+        if not self.match_active:
+            return
+        if self._match_settle:
+            GLib.source_remove(self._match_settle)
+            self._match_settle = 0
+        pitch_only = (old is not None and ref is not None and old.deck == ref.deck
+                      and old.track is ref.track)
+        if pitch_only:
+            self._match_settle = GLib.timeout_add(self.MATCH_SETTLE_MS, self._match_settled)
+        else:
+            self._refresh(0)
+
+    def _match_settled(self):
+        self._match_settle = 0
         if self.match_active:
             self._refresh(0)
+        return False
 
     # ---------- Auswahl der Filterspalten ----------
     def _visible_columns(self):
