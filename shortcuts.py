@@ -40,6 +40,8 @@ SHORTCUTS = [
     ("Takt vor", ["<Alt><Shift>Right"], "bar_forward"),
     ("Tap-Tempo", ["<Shift>t"], "tap"),
     ("Auf Beat einrasten an/aus (beide Decks)", ["q"], "snap"),
+    ("Keylock an/aus (angewähltes Deck)", ["<Shift>k"], "keylock"),
+    ("Passend zum laufenden Deck an/aus", ["<Shift>p"], "match"),
     ("Sync des aktiven Decks an/aus", ["s"], "sync"),
     ("Details des aktiven Decks ein-/ausblenden", ["d"], "toggle_deck"),
     ("Markierten Track in Deck A laden", ["<Shift>a"], "load_a"),
@@ -104,7 +106,7 @@ class Active:
 
 def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None,
                  load_deck=None, switch_deck=None, zoom=None, sync=None, menu=None, snap=None,
-                 deck_at=None):
+                 deck_at=None, keylock=None, match=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste.
     deck und player dürfen Active-Stellvertreter sein. menu: {Aktion aus MENU: Funktion ohne Argument}.
     deck_at(index): Deck A (0) bzw. B (1) unabhängig von der Deck-Wahl, None wenn nicht sichtbar."""
@@ -150,6 +152,8 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
         "bar_forward": lambda key: deck.jump_beats(4),
         "tap": lambda key: deck.tap(),
         "snap": lambda key: snap and snap(),
+        "keylock": lambda key: keylock and keylock(),
+        "match": lambda key: match and match(),
         "sync": lambda key: sync and sync(),
         "toggle_deck": lambda key: toggle_deck(),
         "load_a": lambda key: load_deck and load_deck(0),

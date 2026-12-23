@@ -21,6 +21,7 @@ from gi.repository import Gdk, Gtk, GLib, GObject, Pango
 import analysis
 import beatsync
 import covers
+import keys
 from deckcontrols import DeckControls
 from dnd import text_drop_target
 import tips
@@ -195,10 +196,10 @@ class DeckStrip(Gtk.Box):
                                      tooltip_text="Tempo: genauer Wert, Bereich des Faders")
         self._tempo_text = None
         self.keylock = Gtk.ToggleButton(label="Key", active=bool(tempo.get("keylock", True)),
-                                        tooltip_text="Keylock: Tonhöhe beim Ändern des Tempos halten "
-                                                     "(aus: wie Vinyl, schneller klingt höher)")
-        # Die gemeinsame Engine hält die Tonhöhe immer (Vinyl-Modus fehlt noch): Taste nur zeigen,
-        # wenn der Player das Umschalten kann
+                                        tooltip_text="Keylock: Tonhöhe beim Ändern des Tempos halten; "
+                                                     "aus: wie Vinyl, schneller klingt höher")
+        tips.bind(self.keylock, "keylock")
+        # Taste nur zeigen, wenn der Player das Umschalten kann
         self.keylock.set_visible(getattr(player, "keylock_available", lambda: False)())
         player.set_keylock(self.keylock.get_active())
         if not getattr(player, "tempo_available", lambda: True)():
@@ -503,6 +504,7 @@ class DeckStrip(Gtk.Box):
 
     def _on_keylock(self, button):
         self.player.set_keylock(button.get_active())
+        self._update_key_button(self._percent)
         self._save_tempo()
 
     def _save_tempo(self):
@@ -515,9 +517,39 @@ class DeckStrip(Gtk.Box):
         original = self._track_bpm(position)
         bpm = f"{original * (1.0 + percent / 100.0):.1f} BPM" if original else "– BPM"
         text = f"<small>{percent:+.2f} %\n{bpm}</small>"
+        self._update_key_button(percent)
         if text != self._tempo_text:
             self._tempo_text = text
             self._tempo_label.set_markup(text)
+
+    def _update_key_button(self, percent):
+        """Key-Taste: zeigt die Tonart des Tracks; ohne Keylock die klingende, verschoben orange
+        (z. B. „Bbm“ bei +6 % für Am). Blau, solange Keylock an ist. Ohne Tonart: „Key“."""
+        track = self.player.track
+        key = (getattr(track, "musical_key", "") or "") if track is not None else ""
+        lock = self.keylock.get_active()
+        steps = 0 if lock else round(keys.semitones(1.0 + percent / 100.0))
+        original = keys.convert(key) if key else ""
+        shifted = keys.transpose(key, steps) if key and steps else ""
+        label = shifted or original or "Key"
+        if not key:
+            tip = "Keylock: Tonhöhe beim Ändern des Tempos halten; aus: wie Vinyl, schneller klingt höher"
+        elif lock:
+            tip = f"Keylock an: Tonart {original}, bleibt beim Ändern des Tempos; aus: wie Vinyl"
+        elif shifted:
+            tip = (f"Keylock aus: klingt {shifted} statt {original}, {abs(steps)} Halbt"
+                   f"{'on' if abs(steps) == 1 else 'öne'} {'höher' if steps > 0 else 'tiefer'}; "
+                   f"an: Tonhöhe halten")
+        else:
+            tip = f"Keylock aus: Tonart {original}, beim jetzigen Tempo noch unverschoben; an: Tonhöhe halten"
+        state = (label, lock, bool(shifted), tip)
+        if state == getattr(self, "_key_state", None):
+            return
+        self._key_state = state
+        self.keylock.set_label(label)
+        self.keylock.set_tooltip_text(tip)
+        for name, on in (("suggested-action", lock), ("key-shifted", bool(shifted))):
+            (self.keylock.add_css_class if on else self.keylock.remove_css_class)(name)
 
     # ---------- Bedienung ----------
     def _toggle(self):

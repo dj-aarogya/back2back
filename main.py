@@ -21,6 +21,7 @@ import inventoryview
 import autolists
 import importer
 import shortcuts
+import matching
 import storage
 import syncdialog
 import merge3
@@ -2411,7 +2412,10 @@ def on_activate(app):
         zoom=lambda factor: mix_view and mix_view.zoom(factor),
         sync=lambda: mix_view and mix_view.toggle_sync(active["index"]),
         snap=lambda: set_snap(not decks[0].snap),
+        keylock=lambda: mix_view is not None and mix_view.strips[active["index"]].keylock.set_active(
+            not mix_view.strips[active["index"]].keylock.get_active()),
         deck_at=lambda i: decks[i] if i == 0 or (mix_view is not None and mix_view.two) else None,
+        match=lambda: browser.match_button.set_active(not browser.match_button.get_active()),
         menu={name: (lambda n=name: run_menu(n)) for name in shortcuts.MENU}),
         settings, schedule_save)
     tips.set_key_lookup(lambda name: "  oder  ".join(
@@ -2419,6 +2423,35 @@ def on_activate(app):
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
     browser.connect("track-activated", lambda w, t: players[active["index"]].play_track(t))
+
+    # „Passend“: Bezug ist das laufende Deck (Regel in matching.Follower); geprüft wird nur,
+    # solange „Passend“ an ist. Das Tempo zählt auf 0,1 BPM, damit Pitch-Bewegungen nicht bei
+    # jedem Schritt neu filtern.
+    match_follow = matching.Follower()
+    match_timer = {"id": 0}
+
+    def match_reference():
+        count = 2 if (mix_view is not None and mix_view.two) else 1
+        states = [(players[i].mode == "playing", players[i].track) for i in range(count)]
+        index = match_follow.update(states, active["index"])
+        if index is None:
+            return None
+        player = players[index]
+        bpm, key = matching.sounding(player.track, player.rate, player.keylock)
+        return matching.Reference(index, player.track, round(bpm, 1), key)
+
+    def match_tick():
+        browser.set_match_reference(match_reference())
+        return True
+
+    def on_match_toggled(_browser, on):
+        if on and not match_timer["id"]:
+            match_tick()
+            match_timer["id"] = GLib.timeout_add(250, match_tick)
+        elif not on and match_timer["id"]:
+            GLib.source_remove(match_timer["id"])
+            match_timer["id"] = 0
+    browser.connect("match-toggled", on_match_toggled)
     for p in players:
         p.connect("error", lambda w, msg: show_info("Wiedergabe nicht möglich", msg))
 

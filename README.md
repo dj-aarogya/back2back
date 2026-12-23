@@ -39,7 +39,14 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
     zusammenführen oder entfernen).
 
   Einzelne Sources lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
-- Browser nach Genre, Interpret und Album. Die Track-Tabelle hat frei wählbare
+- Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,
+  Artist, Tonart (gleiche Tonart in jeder Schreibweise zusammengefasst, nach Quintenzirkel),
+  BPM-Bereiche, Jahrzehnt, Jahr, Bewertung und Farbe.
+- **≈ Passend** (Umschalt+P): zeigt nur Tracks, die zum laufenden Deck passen – Tonart
+  harmonisch verträglich (gleich, ±1 im Camelot-Rad, Parallel-Tonart) und Tempo im Bereich
+  (±6 %), mit Pitch und ohne Keylock mit der klingenden Tonart. Laufen beide Decks, bleibt der
+  Bezug beim bisherigen, bis es stoppt. Rechtsklick: Tempo-Bereich, halbes/doppeltes Tempo,
+  Tonart streng oder egal. Die Track-Tabelle hat frei wählbare
   Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags.
 - Eigene Tags je Track, über das Kontextmenü oder den Editor. Die „My Tags“ aus
   Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
@@ -60,7 +67,10 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt
   R/F für Cue/Play von Deck A und T/G für Deck B (wie zwei CDJs: Cue über Play).
 - Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben (bis ±50 %, der
-  Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Die Tonhöhe bleibt dabei immer gleich (Keylock).
+  Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Mit Keylock (Key-Taste
+  je Deck, blau = an, Umschalt+K) bleibt die Tonhöhe gleich; ohne Keylock ändert sie sich mit wie
+  am Plattenspieler. Die Key-Taste zeigt die Tonart des Tracks, ohne Keylock die klingende
+  (verschoben in Orange, z. B. „Bbm“ statt „Am“ bei +6 %).
 - Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
   bleiben synchron, Loops laufen lückenlos.
 - Sync (Taste zwischen ◀ und ▶ oder S): Das Deck übernimmt über das Beatgrid das Tempo des anderen
