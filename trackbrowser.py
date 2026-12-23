@@ -347,6 +347,8 @@ class TrackBrowser(Gtk.Paned):
         "labels-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Tracks wurden hier geändert (z. B. Favorit), zum Speichern
         "tracks-edited":    (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Nur Bewertung oder Farbe geändert: betrifft keine Listen der Seitenleiste, nur Speichern
+        "tracks-retouched": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Sortierung, Spaltenbreite oder -sichtbarkeit wurden geändert (zum Speichern)
         "table-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),
         # „Passend“ wurde ein- oder ausgeschaltet (main liefert dann den Bezug)
@@ -1453,8 +1455,7 @@ class TrackBrowser(Gtk.Paned):
         flag = not all(t.favorite for t in tracks)
         for track in tracks:
             track.favorite = flag
-        if self.context is not None:
-            self.show_item(self.context, keep_selection=True)
+        # Tabelle und Seitenleiste baut main danach neu auf (library_changed)
         self.emit("tracks-edited", tracks)
 
     def refresh_color_names(self):
@@ -1511,14 +1512,16 @@ class TrackBrowser(Gtk.Paned):
         self._set_attr(tracks, "color", color if color in COLOR_LABELS else "")
 
     def _set_attr(self, tracks, attr, value):
+        """Bewertung oder Farbe setzen. Die Zellen zeigen den neuen Wert von selbst (notify); neu
+        gefiltert wird nur, wenn eine eingeblendete Filterspalte davon abhängt."""
         changed = [t for t in tracks if getattr(t, attr) != value]
         if not changed:
             return
         for track in changed:
             setattr(track, attr, value)
-        if self.context is not None:
+        if self.context is not None and attr in self._shown_filters:
             self.show_item(self.context, keep_selection=True)
-        self.emit("tracks-edited", changed)
+        self.emit("tracks-retouched", changed)
 
     def _on_table_right_click(self, gesture, n_press, x, y):
         """Rechtsklick in der Tabelle außerhalb einer Beschriftung (Rand einer Zelle, Fläche unter
@@ -1572,8 +1575,7 @@ class TrackBrowser(Gtk.Paned):
             track.update_summary()
             changed.append(track)
         if changed:
-            if self.context is not None:
-                self.show_item(self.context, keep_selection=True)
+            # Tabelle und Seitenleiste baut main danach neu auf (library_changed)
             self.emit("tracks-edited", changed)
         elif skipped:
             dialog = Gtk.AlertDialog()
@@ -1626,8 +1628,7 @@ class TrackBrowser(Gtk.Paned):
                 changed.append(track)
         if not changed:
             return
-        if self.context is not None:
-            self.show_item(self.context, keep_selection=True)
+        # Tabelle und Seitenleiste baut main danach neu auf (library_changed)
         self.emit("tracks-edited", changed)
 
     def _prompt_tag(self, tracks):

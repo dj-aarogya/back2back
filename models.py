@@ -189,7 +189,13 @@ class Cue:
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def to_dict(self):
-        return dataclasses.asdict(self)
+        # nur einfache Werte: so viel schneller als dataclasses.asdict (zählt beim Speichern)
+        names = self.__class__.__dict__.get("_field_names")
+        if names is None:
+            names = tuple(f.name for f in dataclasses.fields(self))
+            setattr(self.__class__, "_field_names", names)
+        values = self.__dict__
+        return {name: values[name] for name in names}
 
 
 @dataclass
@@ -215,7 +221,13 @@ class Copy:
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def to_dict(self):
-        return dataclasses.asdict(self)
+        # nur einfache Werte: so viel schneller als dataclasses.asdict (zählt beim Speichern)
+        names = self.__class__.__dict__.get("_field_names")
+        if names is None:
+            names = tuple(f.name for f in dataclasses.fields(self))
+            setattr(self.__class__, "_field_names", names)
+        values = self.__dict__
+        return {name: values[name] for name in names}
 
     def matches(self, fmt=None, status=None):
         """Passt das Exemplar zur Auswahl (None = egal)?"""

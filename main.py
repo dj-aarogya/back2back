@@ -279,12 +279,17 @@ def on_activate(app):
     pending = {"id": 0}
     saved_hooks = []                                            # nach jedem Speichern gerufen
 
-    def do_save():
+    def do_save(background=False):
+        """Speichern. background: nur der Schnappschuss im Hauptthread, Schreiben im Hintergrund
+        (geplantes Speichern nach Änderungen); sonst sofort und erst danach zurück."""
         pending["id"] = 0
         for hook in saved_hooks:
             hook()
         try:
-            storage.save(DATA_FILE, library, sl, settings)
+            if background:
+                storage.save_in_background(DATA_FILE, library, sl, settings)
+            else:
+                storage.save(DATA_FILE, library, sl, settings)
         except OSError as err:
             print("Speichern fehlgeschlagen:", err)
         return GLib.SOURCE_REMOVE
@@ -299,7 +304,7 @@ def on_activate(app):
     def schedule_save(*_args):
         if pending["id"]:
             GLib.source_remove(pending["id"])
-        pending["id"] = GLib.timeout_add_seconds(1, do_save)
+        pending["id"] = GLib.timeout_add_seconds(1, do_save, True)
 
     def remember_window_state():
         """Fenstergröße, Breite der Seitenleiste, Höhe der Filtertabellen und Spalten merken."""
@@ -331,10 +336,13 @@ def on_activate(app):
     win.connect("close-request", on_close)
 
     # ---- Änderungen an der Mediathek ----
-    def library_changed():
-        """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen."""
+    def library_changed(check_files=True):
+        """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen.
+        check_files: danach prüfen, ob die Audiodateien noch da sind (nicht nötig, wenn sich nur
+        Angaben wie Favorit oder Tags geändert haben)."""
         refresh_groups()
-        schedule_file_check()
+        if check_files:
+            schedule_file_check()
         item = sl.selected_item() or browser.context
         if item is not None and item.key == INVENTORY:
             pass                                                # refresh_inventory zeigt es neu
@@ -2023,7 +2031,9 @@ def on_activate(app):
 
     sl.connect("tag-requested", on_tag_requested)
     browser.connect("playlist-edited", schedule_save)
-    browser.connect("tracks-edited", lambda w, tracks: library_changed())   # Favoriten ändern Listen
+    # Favoriten, Exemplare, Tags ändern Listen der Seitenleiste; die Dateien bleiben dieselben
+    browser.connect("tracks-edited", lambda w, tracks: library_changed(check_files=False))
+    browser.connect("tracks-retouched", schedule_save)              # Bewertung, Farbe: nur speichern
 
     def on_organize_requested(_w, tracks):
         organize(tracks, announce=True)

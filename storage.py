@@ -7,6 +7,7 @@ Listen je Quelle; sie bleiben auf diesem Gerät) und Einstellungen. Die Gruppen 
 """
 import json
 import os
+import threading
 
 from gi.repository import GLib
 
@@ -50,25 +51,96 @@ def _export_sync(sidebar):
     return out
 
 
-def save(path, library, sidebar, settings=None):
-    """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen)."""
-    data = {
-        "settings": dict(settings or {}),
+def _plain(value):
+    """Unabhängige Kopie verschachtelter dicts/Listen (z. B. Beatgrid), damit spätere Änderungen
+    im Programm das Speichern im Hintergrund nicht stören."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def snapshot(library, sidebar, settings=None):
+    """Alle zu speichernden Daten als eigenständige Kopie (schnell, im Hauptthread)."""
+    return {
+        "settings": _plain(dict(settings or {})),
         "tracks": [
             {"id": t.id, "uid": t.uid,
              **{f: getattr(t, f) for f in TRACK_FIELDS},
              "copies": [c.to_dict() for c in t.copies],
-             "grid": t.grid,
+             "grid": _plain(t.grid),
              "cues": [c.to_dict() for c in t.cues]}
             for t in library.values()
         ],
         "playlists": _export_nodes(sidebar.sources[PLAYLISTS]),
         "sync": _export_sync(sidebar),
     }
+
+
+def write(path, data):
+    """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen). Kompakt, ohne Einrückung:
+    etwa halb so groß und deutlich schneller als eingerückt."""
+    text = json.dumps(data, ensure_ascii=False)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
+        fh.write(text)
     os.replace(tmp, path)
+
+
+def save(path, library, sidebar, settings=None):
+    """Sofort speichern (wartet auf ein laufendes Speichern im Hintergrund)."""
+    data = snapshot(library, sidebar, settings)
+    background.wait()
+    write(path, data)
+
+
+class BackgroundSaver:
+    """Schreibt im Hintergrund; der Hauptthread liefert nur den Schnappschuss. Kommen neue Daten,
+    während noch geschrieben wird, folgt danach nur der neueste Stand."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next = None                  # (Pfad, Daten) oder None
+        self._thread = None
+        self.error = None                  # letzter Fehler (OSError) oder None
+
+    def save(self, path, data):
+        with self._lock:
+            self._next = (path, data)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def _run(self):
+        while True:
+            with self._lock:
+                job, self._next = self._next, None
+                if job is None:
+                    self._thread = None
+                    return
+            try:
+                write(*job)
+                self.error = None
+            except OSError as err:
+                self.error = err
+                print("Speichern fehlgeschlagen:", err)
+
+    def wait(self):
+        """Bis alles geschrieben ist (vor sofortigem Speichern, Sicherung und Beenden)."""
+        while True:
+            with self._lock:
+                thread = self._thread
+            if thread is None:
+                return
+            thread.join()
+
+
+background = BackgroundSaver()
+
+
+def save_in_background(path, library, sidebar, settings=None):
+    background.save(path, snapshot(library, sidebar, settings))
 
 
 # ---------- Laden ----------
