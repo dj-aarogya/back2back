@@ -360,7 +360,7 @@ class TrackBrowser(Gtk.Paned):
         "inventory-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        # Nutzer will Labels für die Tracks drucken
+        # Nutzer will Etiketten für die Tracks drucken
         "labels-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Tracks wurden hier geändert (z. B. Favorit), zum Speichern
         "tracks-edited":    (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -1533,7 +1533,7 @@ class TrackBrowser(Gtk.Paned):
         menu.append_section(None, edit)
         output = Gio.Menu()
         output.append("Im Inventar zeigen", "tracks.inventory")
-        output.append("Labels drucken …", "tracks.labels")
+        output.append("Etiketten drucken …", "tracks.labels")
         menu.append_section(None, output)
         remove = Gio.Menu()
         if in_playlist:

@@ -924,12 +924,12 @@ class PreferencesWindow(Gtk.Window):
         self._label_scale.set_value(settings.get("label_paper_scale", 100))
         self._label_scale.set_tooltip_text("100 % = je Zeile 6 mm hoch")
         grid = Gtk.Grid(row_spacing=8, column_spacing=12)
-        for row, (text, widget, unit) in enumerate((("Zeilen je Label", self._label_rows, ""),
+        for row, (text, widget, unit) in enumerate((("Zeilen je Etikett", self._label_rows, ""),
                                                     ("Größe", self._label_scale, "%"))):
             grid.attach(Gtk.Label(label=text, xalign=1), 0, row, 1, 1)
             grid.attach(widget, 1, row, 1, 1)
             grid.attach(Gtk.Label(label=unit, xalign=0), 2, row, 1, 1)
-        self._label_uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Labels",
+        self._label_uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Etiketten",
                                               active=settings.get("label_uniform", True))
         self._label_color = Gtk.CheckButton(label="Farbpunkt farbig drucken",
                                             active=settings.get("label_paper_color", True))

@@ -2295,7 +2295,7 @@ def on_activate(app):
     browser.connect("inventory-requested", on_inventory_requested)
 
     def on_inventory_labels(units):
-        """Labels für genau die markierten Album-Exemplare (Inhalt „Alben“)."""
+        """Etiketten für genau die markierten Album-Exemplare (Inhalt „Alben“)."""
         albums = [labelrender.AlbumItem(u.tracks, u.copies[0]) for u in units]
         labelprint.LabelPrintWindow(win, inventory.tracks_of(units), settings, schedule_save,
                                     albums=albums).present()
@@ -2608,7 +2608,7 @@ def on_activate(app):
     header_menu("Export", "Mediathek und Playlists exportieren",
                 [("USB-Stick (Pioneer) …", "export_usb"),
                  ("Playlists (M3U) …", "export_m3u"),
-                 ("Labels drucken …", "labels")])
+                 ("Etiketten drucken …", "labels")])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)

@@ -1,7 +1,7 @@
-"""Labels auf Papier über einen normalen Drucker (GTK-Druckdialog, unter Windows der des Systems).
+"""Etiketten auf Papier über einen normalen Drucker (GTK-Druckdialog, unter Windows der des Systems).
 
-Bei 100 % ist jede Zeile eines Labels 6 mm hoch (wahlweise vergrößert oder verkleinert) und bekommt einen dünnen grauen Rahmen als Schnittlinie. Die Labels liegen ohne
-Abstand nebeneinander und untereinander, damit ein Schnitt zwei Labels trennt. Ein Label,
+Bei 100 % ist jede Zeile eines Etiketts 6 mm hoch (wahlweise vergrößert oder verkleinert) und bekommt einen dünnen grauen Rahmen als Schnittlinie. Die Labels liegen ohne
+Abstand nebeneinander und untereinander, damit ein Schnitt zwei Etiketten trennt. Ein Etikett,
 das breiter als die Seite ist, wird mit allen anderen zusammen auf Seitenbreite verkleinert.
 """
 import gi
@@ -18,23 +18,23 @@ _print_settings = None          # Auswahl im Druckdialog (Drucker, Papier …) f
 
 
 def frame_height_mm(renderer):
-    """Höhe eines Labels bei 100 %: je Zeile 6 mm."""
+    """Höhe eines Etiketts bei 100 %: je Zeile 6 mm."""
     return ROW_MM * renderer.rows
 
 
 def label_size_mm(renderer, widths, scale=1.0):
-    """(Breite, Höhe) eines Labels auf Papier in mm."""
+    """(Breite, Höhe) eines Etiketts auf Papier in mm."""
     return lr.dots_to_mm(renderer.label_width(widths)) * scale, frame_height_mm(renderer) * scale
 
 
 def fit_scale(sizes_at_1, scale, page_width):
-    """Gewünschter Maßstab, höchstens so groß, dass das breiteste Label auf die Seite passt."""
+    """Gewünschter Maßstab, höchstens so groß, dass das breiteste Etikett auf die Seite passt."""
     widest = max((w for w, _h in sizes_at_1), default=0)
     return min(scale, page_width / widest) if widest else scale
 
 
 def arrange(sizes, page_width, page_height):
-    """Verteilt Labels (Größen in mm) zeilenweise auf Seiten: links nach rechts, dann die
+    """Verteilt Etiketten (Größen in mm) zeilenweise auf Seiten: links nach rechts, dann die
     nächste Zeile. Ergebnis: [[(Index, x, y), …] je Seite]."""
     pages, page = [], []
     x = y = row_height = 0.0
@@ -54,7 +54,7 @@ def arrange(sizes, page_width, page_height):
 
 
 def draw_label(cr, renderer, tracks, widths, x, y, scale, color):
-    """Ein Label samt Schnittrahmen an (x, y) in mm."""
+    """Ein Etikett samt Schnittrahmen an (x, y) in mm."""
     width, height = label_size_mm(renderer, widths, scale)
     cr.save()
     cr.translate(x, y)
@@ -97,7 +97,7 @@ def print_labels(parent, renderer, labels, scale=1.0, color=True, export_pdf=Non
     export_pdf: Pfad -> ohne Dialog als PDF schreiben (für Tests).
     Rückgabe: (Seitenzahl oder None bei Abbruch, Fehlertext oder None)."""
     global _print_settings
-    op = Gtk.PrintOperation(job_name="Back2Back Labels", embed_page_setup=True)
+    op = Gtk.PrintOperation(job_name="Back2Back Etiketten", embed_page_setup=True)
     op.set_unit(Gtk.Unit.MM)
     if _print_settings is not None:
         op.set_print_settings(_print_settings)

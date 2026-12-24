@@ -1,4 +1,4 @@
-"""Fenster „Labels drucken“ auf einem normalen Drucker (Papier).
+"""Fenster „Etiketten drucken“ auf einem normalen Drucker (Papier).
 
 Je Label wählbar viele Tracks (in Tabellenreihenfolge) oder ein Album-Exemplar. Vorschau, Vorlagen,
 Spalten und Optionen; gedruckt wird über den Druckdialog (labelsheet.py). Das Zeichnen steckt in
@@ -13,7 +13,7 @@ import labelrender as lr
 import labelsheet
 
 PREVIEW_SCALE = 1.0             # Vorschau: Druckpunkte -> Bildschirmpixel
-PNG_GAP = 20                    # Abstand der Labels in der gespeicherten PNG
+PNG_GAP = 20                    # Abstand der Etiketten in der gespeicherten PNG
 
 
 def _label(text="", **props):
@@ -34,7 +34,7 @@ def _texture(surface):
 class LabelPrintWindow(Gtk.Window):
     def __init__(self, parent, tracks, settings, schedule_save, albums=None):
         """albums: fertige AlbumItems (aus dem Inventar); dann startet „Inhalt“ mit Alben."""
-        super().__init__(title="Labels drucken", transient_for=parent, modal=True)
+        super().__init__(title="Etiketten drucken", transient_for=parent, modal=True)
         self.set_default_size(1000, 560)
         self.tracks, self.settings, self.schedule_save = list(tracks), settings, schedule_save
 
@@ -110,7 +110,7 @@ class LabelPrintWindow(Gtk.Window):
         self._columns_button.set_halign(Gtk.Align.START)
         grid.attach(self._columns_button, 1, 2, 4, 1)
 
-        self._uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Labels",
+        self._uniform = Gtk.CheckButton(label="Gleiche Spaltenbreiten auf allen Etiketten",
                                         active=settings.get("label_uniform", True))
         grid.attach(self._uniform, 0, 3, 5, 1)
 
@@ -125,11 +125,11 @@ class LabelPrintWindow(Gtk.Window):
         self._scale.connect("value-changed", lambda *_a: self._refresh())
         size_row.append(self._scale)
         size_row.append(Gtk.Label(label="%", margin_end=16))
-        self._rows_label = Gtk.Label(label="Zeilen je Label")
+        self._rows_label = Gtk.Label(label="Zeilen je Etikett")
         size_row.append(self._rows_label)
         self._rows_spin = Gtk.SpinButton.new_with_range(1, lr.MAX_PAPER_ROWS, 1)
         self._rows_spin.set_value(self._rows)
-        self._rows_spin.set_tooltip_text("Tracks je Label, z. B. alle Tracks einer Plattenseite.")
+        self._rows_spin.set_tooltip_text("Tracks je Etikett, z. B. alle Tracks einer Plattenseite.")
         self._rows_spin.connect("value-changed", self._on_rows_changed)
         size_row.append(self._rows_spin)
         size_label = Gtk.Label(label="Größe", xalign=0)
@@ -158,12 +158,12 @@ class LabelPrintWindow(Gtk.Window):
         self.connect("close-request", self._on_close_request)
         self._refresh()
 
-    # ---------- Labels ----------
+    # ---------- Etiketten ----------
     def _renderer(self):
         return lr.LabelRenderer(self._layout, rows=self._rows, mode=self._mode)
 
     def _items(self):
-        """Zeilen der Labels: die Tracks oder je Album-Exemplar ein AlbumItem."""
+        """Zeilen der Etiketten: die Tracks oder je Album-Exemplar ein AlbumItem."""
         if self._mode != "albums":
             return self.tracks
         cached = getattr(self, "_album_cache", None)
@@ -172,7 +172,7 @@ class LabelPrintWindow(Gtk.Window):
         return cached
 
     def _labels(self, renderer):
-        """[(Zeilen, Spaltenbreiten)] je Label."""
+        """[(Zeilen, Spaltenbreiten)] je Etikett."""
         items = self._items()
         shared = renderer.column_widths(items) if self._uniform.get_active() else None
         return [(group, shared or renderer.column_widths(group))
@@ -234,7 +234,7 @@ class LabelPrintWindow(Gtk.Window):
             if "line" in entry:
                 line = Gtk.DropDown.new_from_strings(["oben", "unten"])
                 line.set_selected(entry["line"] - 1)
-                line.set_tooltip_text("Zeile auf dem Label")
+                line.set_tooltip_text("Zeile auf dem Etikett")
                 line.connect("notify::selected", self._on_column_line, entry)
                 grid.attach(line, 4, row, 1, 1)
             if "variant" in entry:
@@ -374,7 +374,7 @@ class LabelPrintWindow(Gtk.Window):
             picture.set_size_request(int(surface.get_width() * PREVIEW_SCALE),
                                      int(surface.get_height() * PREVIEW_SCALE))
             frame = Gtk.Frame(child=picture, halign=Gtk.Align.START)
-            caption = _label(f"Label {index}: {_cm(surface.get_width())}")
+            caption = _label(f"Etikett {index}: {_cm(surface.get_width())}")
             caption.add_css_class("dim-label")
             self._previews.append(caption)
             self._previews.append(frame)
@@ -389,19 +389,19 @@ class LabelPrintWindow(Gtk.Window):
             names = {id(i.tracks[0]) for i in items}
             without = sum(1 for i in items if i.copy is None)
             text += f" aus {len(names)} " + ("Album" if len(names) == 1 else "Alben")
-        text += f" auf {count} Label{'s' if count != 1 else ''}"
+        text += f" auf {count} Etikett{'en' if count != 1 else ''}"
         renderer = self._renderer()
         width, height = labelsheet.default_page_size()
         wanted = self._scale.get_value() / 100
         pages, scale = labelsheet.page_count(renderer, self._labels(renderer), wanted, width, height)
         if albums:
-            text += " (ein Exemplar je Label auf zwei Zeilen)"
+            text += " (ein Exemplar je Etikett auf zwei Zeilen)"
         else:
-            text += f" ({self._rows} {one if self._rows == 1 else many} je Label)"
-        text += (f", etwa {pages} Seite{'n' if pages != 1 else ''}. Jedes Label bekommt einen grauen "
+            text += f" ({self._rows} {one if self._rows == 1 else many} je Etikett)"
+        text += (f", etwa {pages} Seite{'n' if pages != 1 else ''}. Jedes Etikett bekommt einen grauen "
                  "Rahmen zum Ausschneiden; Papier und Drucker wählst du im Druckdialog.")
         if scale < wanted - 1e-6:
-            text += (f"\nDie Labels sind breiter als die Seite und werden auf {scale * 100:.0f} % "
+            text += (f"\nDie Etiketten sind breiter als die Seite und werden auf {scale * 100:.0f} % "
                      "verkleinert (kleinere Höchstbreiten oder Querformat helfen).")
         if not self._color.get_active():
             text += " Ohne Farbe wird der Farbpunkt zu einer Graustufe."
@@ -438,12 +438,12 @@ class LabelPrintWindow(Gtk.Window):
             self._status.set_label(error)
         elif pages is not None:
             self._status.set_label(f"An den Drucker gesendet: {pages} Seite{'n' if pages != 1 else ''}. "
-                                   "Labels an den grauen Linien ausschneiden.")
+                                   "Etiketten an den grauen Linien ausschneiden.")
         self._refresh()
 
     # ---------- PNG ----------
     def _on_save_png(self, _button):
-        dialog = Gtk.FileDialog(title="Labels als PNG speichern", initial_name="labels.png")
+        dialog = Gtk.FileDialog(title="Etiketten als PNG speichern", initial_name="etiketten.png")
 
         def done(dlg, result):
             try:
@@ -458,7 +458,7 @@ class LabelPrintWindow(Gtk.Window):
         dialog.save(self, None, done)
 
     def _write_png(self, path):
-        """Alle Labels untereinander, wie gedruckt."""
+        """Alle Etiketten untereinander, wie gedruckt."""
         import cairo
         surfaces = self._render_all(color=self._color.get_active())
         width = max(s.get_width() for s in surfaces)
