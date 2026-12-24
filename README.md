@@ -168,6 +168,13 @@ Starten:
 ```bash
 python3 main.py
 ```
+Im Anwendungsmenü (mit Icon in Menü, Dock und Taskleiste) einmal eintragen:
+```bash
+sh packaging/linux/install.sh
+```
+Das legt nur Starter und Icon für den eigenen Benutzer an, das Programm läuft
+weiter aus diesem Ordner. `sh packaging/linux/install.sh --remove` nimmt den
+Eintrag wieder heraus.
 
 ## Daten
 Mediathek und Einstellungen liegen in `library.json`:

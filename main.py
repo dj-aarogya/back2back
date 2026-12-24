@@ -96,8 +96,24 @@ def as_float(value, default):
         return default
 
 
+APP_ID = "com.wellenwandler.Back2Back"
+
+
+def install_icon():
+    """Programm-Icon aus icons/hicolor (neben main.py, im Windows-Paket unter _MEIPASS) für alle
+    Fenster. Für Menü und Taskleiste unter Linux sorgt packaging/linux (Starter mit derselben
+    Kennung wie die Anwendung)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    icons = os.path.join(base, "icons")
+    display = Gdk.Display.get_default()
+    if display is not None and os.path.isdir(icons):
+        Gtk.IconTheme.get_for_display(display).add_search_path(icons)
+    Gtk.Window.set_default_icon_name(APP_ID)
+
+
 def on_activate(app):
     install_css()
+    install_icon()
     settings = storage.load_settings(DATA_FILE)     # Fenster, Spalten, Lautstärke, Importordner …
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
@@ -2686,7 +2702,7 @@ def on_activate(app):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
         GLib.timeout_add(2500, lambda: take_recordings(ask=False))
 
-app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
+app = Gtk.Application(application_id=APP_ID)
 app.connect("activate", on_activate)
 if smoketest.requested(sys.argv):                               # Selbsttest des gebauten Programms
     smoke = smoketest.SmokeTest(sys.argv)
