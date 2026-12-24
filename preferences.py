@@ -181,7 +181,7 @@ class PreferencesWindow(Gtk.Window):
         self._search.connect("search-changed", self._on_search)
         self._search.connect("activate", lambda _e: self._first_match() and self.show_page(self._first_match()))
         find = Gtk.ShortcutController()
-        find.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>f"),
+        find.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(shortcuts.primary("f")),
                                            Gtk.CallbackAction.new(lambda *_a: self._search.grab_focus() or True)))
         self.add_controller(find)
         side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -934,7 +934,7 @@ class PreferencesWindow(Gtk.Window):
         self._label_color = Gtk.CheckButton(label="Farbpunkt farbig drucken",
                                             active=settings.get("label_paper_color", True))
         return _page(_heading("Etiketten"), grid, self._label_uniform, self._label_color,
-                     _note("Inhalt, Spalten und Vorlagen wählst du im Etikettendruck (Strg+P), Papier "
+                     _note(f"Inhalt, Spalten und Vorlagen wählst du im Etikettendruck ({shortcuts.pretty(shortcuts.primary('p'))}), Papier "
                            "und Drucker im Druckdialog."))
 
     def _usb_page(self, settings):

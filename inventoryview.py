@@ -11,6 +11,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 import inventory
+import shortcuts
 from dnd import make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
 from sourcelist import INVENTORY_DND_PREFIX
@@ -112,7 +113,7 @@ class InventoryView(Gtk.Box):
         self._status_drop.set_selected([k for k, _t in inventory.STATUS_FILTERS].index(self._status))
         self._status_drop.set_tooltip_text("Status")
         self.search = Gtk.SearchEntry(hexpand=True,
-                                      placeholder_text="Suchen: Interpret, Album, Label, Kat.-Nr., Händler, Standort … (Strg+F)")
+                                      placeholder_text=f"Suchen: Interpret, Album, Label, Kat.-Nr., Händler, Standort … ({shortcuts.pretty(shortcuts.primary('f'))})")
         for widget in (self._fmt_drop, self._status_drop, self.search):
             bar.append(widget)
         self._fmt_drop.connect("notify::selected", self._on_filter_changed)
@@ -334,10 +335,10 @@ class InventoryView(Gtk.Box):
         self.view.add_controller(click)
         shortcut = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
         shortcut.add_shortcut(Gtk.Shortcut.new(
-            Gtk.ShortcutTrigger.parse_string("<Control>j"),
+            Gtk.ShortcutTrigger.parse_string(shortcuts.primary("j")),
             Gtk.CallbackAction.new(lambda *_a: self.get_mapped() and (self.popup_column_menu(40, 30) or True))))
         shortcut.add_shortcut(Gtk.Shortcut.new(
-            Gtk.ShortcutTrigger.parse_string("<Control>f"),
+            Gtk.ShortcutTrigger.parse_string(shortcuts.primary("f")),
             Gtk.CallbackAction.new(lambda *_a: self.get_mapped() and (self.search.grab_focus() or True))))
         self.add_controller(shortcut)
 

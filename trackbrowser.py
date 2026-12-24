@@ -9,6 +9,7 @@ from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 import covers
 import keys
 import matching
+import shortcuts
 import tips
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
@@ -426,7 +427,7 @@ class TrackBrowser(Gtk.Paned):
         self._setup_context_menu()
 
         # Suchzeile über der Tabelle
-        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text="Suchen … (Strg+F)")
+        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text=f"Suchen … ({shortcuts.pretty(shortcuts.primary('f'))})")
         self.search.connect("search-changed", self._on_search_changed)
         self.search.connect("stop-search", self._on_stop_search)
         self._scopes = [("", "Aktuelle Ansicht"), (LIBRARY, "Mediathek")]
@@ -455,10 +456,10 @@ class TrackBrowser(Gtk.Paned):
 
         shortcut = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
         shortcut.add_shortcut(Gtk.Shortcut.new(
-            Gtk.ShortcutTrigger.parse_string("<Control>f"),
+            Gtk.ShortcutTrigger.parse_string(shortcuts.primary("f")),
             Gtk.CallbackAction.new(lambda *args: self.get_mapped() and (self.search.grab_focus() or True))))
         shortcut.add_shortcut(Gtk.Shortcut.new(
-            Gtk.ShortcutTrigger.parse_string("<Control>j"),
+            Gtk.ShortcutTrigger.parse_string(shortcuts.primary("j")),
             Gtk.CallbackAction.new(lambda *args: self.get_mapped() and (self._popup_column_menu(40, 30) or True))))
         self.add_controller(shortcut)
         self._setup_column_menu()

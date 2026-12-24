@@ -204,7 +204,8 @@ class SourceList(Gtk.ListView):
     def _on_key(self, _controller, keyval, _code, state):
         if keyval not in (Gdk.KEY_Right, Gdk.KEY_Left, Gdk.KEY_KP_Right, Gdk.KEY_KP_Left):
             return False
-        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK):
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK
+                     | Gdk.ModifierType.META_MASK):
             return False
         root = self.get_root()
         focus = root.get_focus() if root is not None else None

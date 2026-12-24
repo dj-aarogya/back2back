@@ -1,0 +1,131 @@
+name: macOS-Build
+
+# Baut Back2Back für macOS (conda-forge + PyInstaller) als .app in einer .dmg, für Intel und
+# Apple Silicon, startet die App zum Selbsttest und lädt die DMGs als Artefakte hoch. Bei einem
+# Tag „v…“ kommen sie zusätzlich in das (Vorab-)Release. Gebaut wird nur der Branch „macos“
+# (sonst von Hand: workflow_dispatch).
+on:
+  push:
+    branches: [macos]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: intel
+            min_macos: "10.15"
+          # Apple Silicon folgt, sobald Intel läuft (Intel läuft dort auch über Rosetta 2)
+          # - runner: macos-15
+          #   arch: apple-silicon
+          #   min_macos: "11.0"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: b2b
+          python-version: "3.12"
+          channels: conda-forge
+          conda-remove-defaults: true
+
+      - name: Abhängigkeiten (conda-forge)
+        run: |
+          conda install -y -q gtk4 pygobject pycairo gstreamer gst-plugins-base gst-plugins-good \
+            gst-plugins-bad gst-libav numpy mutagen pyinstaller adwaita-icon-theme hicolor-icon-theme librsvg
+          conda list | grep -E "^(gtk4|pygobject|gstreamer|gst-|numpy|mutagen|pyinstaller|python) "
+
+      - name: Version bestimmen
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="beta-$(date +%Y%m%d)-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          num=$(echo "${version#v}" | grep -oE '^[0-9]+(\.[0-9]+)*' || true)
+          echo "B2B_VERSION=${num:-0.0}" >> "$GITHUB_ENV"
+
+      - name: Module und GStreamer-Elemente prüfen
+        run: |
+          python -m py_compile *.py
+          python -c "
+          import gi
+          gi.require_version('Gtk', '4.0'); gi.require_version('Gst', '1.0')
+          from gi.repository import Gtk, Gst
+          import cairo, numpy, mutagen
+          Gst.init(None)
+          print('Gtk', Gtk.get_major_version(), Gtk.get_minor_version(), Gst.version_string(), 'numpy', numpy.__version__)
+          need = ['audioconvert', 'audiomixer', 'audioresample', 'audiotestsrc', 'autoaudiosink', 'osxaudiosink',
+                  'capsfilter', 'clocksync', 'identity', 'scaletempo', 'uridecodebin', 'volume', 'appsink',
+                  'mpg123audiodec', 'flacparse', 'flacdec', 'wavparse', 'vorbisdec', 'opusdec', 'qtdemux', 'id3demux']
+          missing = [e for e in need if Gst.ElementFactory.find(e) is None]
+          print('fehlt:', missing or 'nichts')
+          print('AAC-Decoder:', [e for e in ('avdec_aac', 'atdec', 'faad') if Gst.ElementFactory.find(e)] or 'keiner')
+          raise SystemExit(1 if missing else 0)
+          "
+
+      - name: PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/macos/back2back.spec
+          printf '%s\n' "$VERSION" > dist/Back2Back.app/Contents/Resources/VERSION.txt
+          du -sh dist/Back2Back.app
+
+      - name: Mindestversion von macOS prüfen
+        run: packaging/macos/min-macos.sh dist/Back2Back.app "${{ matrix.min_macos }}"
+
+      - name: Selbsttest der App
+        run: |
+          mkdir -p smoke
+          code=0
+          perl -e 'alarm shift; exec @ARGV' 300 dist/Back2Back.app/Contents/MacOS/Back2Back \
+            --smoke-test "$PWD/smoke" 2> smoke-stderr.txt || code=$?
+          tail -40 smoke-stderr.txt || true
+          cat smoke/smoke-test.txt || echo "Kein Bericht vom Selbsttest"
+          exit $code
+
+      - name: DMG packen
+        run: |
+          name="Back2Back-macos-${{ matrix.arch }}-$VERSION"
+          mkdir -p dmg && cp -R dist/Back2Back.app dmg/ && ln -s /Applications dmg/Programme
+          cp LICENSE dmg/LICENSE.txt
+          hdiutil create -volname "Back2Back" -srcfolder dmg -ov -format UDZO "$name.dmg"
+          ls -l "$name.dmg"
+          echo "DMG=$name.dmg" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Back2Back-macos-${{ matrix.arch }}-${{ env.VERSION }}
+          path: ${{ env.DMG }}
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: selbsttest-macos-${{ matrix.arch }}-${{ env.VERSION }}
+          path: |
+            smoke/
+            smoke-stderr.txt
+          if-no-files-found: ignore
+
+      - name: In das Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          name: Back2Back ${{ env.VERSION }}
+          prerelease: true
+          body_path: packaging/RELEASE.md
+          files: ${{ env.DMG }}

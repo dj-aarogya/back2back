@@ -6,6 +6,8 @@ geändert hat, steht in den Einstellungen ("shortcuts": Aktion -> Tasten) und ge
 in der GTK-Schreibweise, z. B. "<Shift>1", "odiaeresis" (ö). Die ShortcutManager-Klasse hängt die
 Kürzel an das Fenster und lässt sie sich zur Laufzeit ändern; ShortcutPanel ist die Seite in den Einstellungen dazu.
 """
+import sys
+
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -72,6 +74,17 @@ SHORTCUTS = [
     ("Auf USB-Stick (Pioneer) exportieren", [], "export_usb"),
     ("Playlists als M3U exportieren", [], "export_m3u"),
 ]
+
+# macOS: Befehlstaste (⌘, in GTK „Meta“) statt Strg, wie Mac-Programme es gewohnt sind
+MAC = sys.platform == "darwin"
+PRIMARY = "<Meta>" if MAC else "<Control>"
+if MAC:
+    SHORTCUTS = [(d, [k.replace("<Control>", PRIMARY) for k in keys], n) for d, keys, n in SHORTCUTS]
+
+
+def primary(key):
+    """Kürzel mit der Haupt-Modifikatortaste: „<Control>f“, unter macOS „<Meta>f“ (⌘F)."""
+    return PRIMARY + key
 
 # Aktionen der Menüs -> Programmteil (firstrun.PARTS) oder None; ungenutzte Teile: Kürzel ohne Wirkung
 MENU = {"import_files": None, "import_folders": None, "take_purchases": "purchases",
@@ -181,7 +194,10 @@ _KEY_NAMES = {"space": "Leertaste", "comma": ",", "period": ".", "odiaeresis": "
               "Down": "↓", "Return": "Eingabe", "Escape": "Esc", "BackSpace": "Rücktaste",
               "Tab": "Tab", "minus": "-", "plus": "+"}
 _MODIFIERS = (("<Control>", "Strg+"), ("<Alt>", "Alt+"), ("<Shift>", "Umschalt+"),
-              ("<Super>", "Super+"))
+              ("<Super>", "Super+"), ("<Meta>", "Meta+"))
+if MAC:                                            # Mac-Schreibweise: ⌃⌥⇧⌘
+    _MODIFIERS = (("<Control>", "⌃"), ("<Alt>", "⌥"), ("<Shift>", "⇧"), ("<Meta>", "⌘"),
+                  ("<Super>", "⌘"))
 
 
 def pretty(key):
@@ -221,7 +237,7 @@ def key_from_event(keyval, keycode, state, layout=0):
     """Taste und Modifikatoren eines Tastendrucks als GTK-Schreibweise ("<Shift>1"); "" bei einem
     reinen Modifikator oder einer ungültigen Kombination."""
     mods = state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK
-                    | Gdk.ModifierType.ALT_MASK)
+                    | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.META_MASK)
     base = keyval
     try:                                           # Taste ohne Umschalt ("1" statt "exclam")
         display = Gdk.Display.get_default()
@@ -400,7 +416,7 @@ class ShortcutManager:
                 if trigger is None:
                     continue
                 everywhere = name in EVERYWHERE or (
-                    (name in MENU or name == "labels") and "<Control>" in key)
+                    (name in MENU or name == "labels") and ("<Control>" in key or PRIMARY in key))
                 action = Gtk.CallbackAction.new(
                     lambda widget, args, f=function, k=key, e=everywhere: self._run(f, k, e))
                 shortcut = Gtk.Shortcut.new(trigger, action)
