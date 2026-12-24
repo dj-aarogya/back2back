@@ -250,7 +250,8 @@ class DeckPanel(Gtk.Box):
         self._status.set_label("Analysiere … (Dekodieren)")
 
         def progress(seconds):
-            GLib.idle_add(self._status.set_label, f"Analysiere … Dekodieren bei {fmt_time(seconds)}")
+            GLib.idle_add(self._status.set_label, f"Analysiere … Dekodieren bei {fmt_time(seconds)}",
+                          priority=GLib.PRIORITY_DEFAULT)
 
         def worker():
             analysis.background_priority()
@@ -258,9 +259,9 @@ class DeckPanel(Gtk.Box):
                 samples = analysis.decode_mono(track.path, progress=progress)
                 result = analysis.analyze_samples(samples)
             except Exception as err:        # an der Thread-Grenze: jeden Fehler melden
-                GLib.idle_add(self._job_failed, str(err))
+                GLib.idle_add(self._job_failed, str(err), priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(self._job_done, track, result, then)
+            GLib.idle_add(self._job_done, track, result, then, priority=GLib.PRIORITY_DEFAULT)
 
         threading.Thread(target=worker, daemon=True).start()
 

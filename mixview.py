@@ -104,7 +104,7 @@ class _WaveformJobs:
             needed = [(wanted, done) for wanted, done in waiting if wanted()]
             for _wanted, done in waiting:
                 if (_wanted, done) not in needed:
-                    GLib.idle_add(done, False)
+                    GLib.idle_add(done, False, priority=GLib.PRIORITY_DEFAULT)
             if not needed:
                 continue
             try:
@@ -115,7 +115,7 @@ class _WaveformJobs:
             except Exception:                    # an der Thread-Grenze: ohne Wellenform weiter
                 data = None
             for _wanted, done in needed:
-                GLib.idle_add(done, data)
+                GLib.idle_add(done, data, priority=GLib.PRIORITY_DEFAULT)
 
 
 _waveform_jobs = _WaveformJobs()

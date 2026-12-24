@@ -53,6 +53,10 @@ DEVICE_SLACK_WINDOWS = 40        # ms zusätzliche Latenz, damit der Mixer den V
 if sys.platform == "win32":
     LATENCY_MODES = {"low": (40, 110, 40, 20), "normal": (80, 150, 80, 40), "high": (120, 220, 150, 80)}
 DEFAULT_LATENCY = "normal"
+# Meldungen aus den Streaming-Threads an GTK (Deck bereit, Track zu Ende) mit normaler Priorität.
+# Die von idle_add liegt unter der des Neuzeichnens: Zeichnet GTK beim Abspielen ohne Pause
+# (vermutlich so unter Windows), kämen sie nie dran – das Deck bliebe stumm, am Ende hielte es nicht an
+NOTIFY = GLib.PRIORITY_DEFAULT
 PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
                                  # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
                                  # Vorlauf, der am Ausgang verworfen wird – ein Cue auf der Kick
@@ -550,7 +554,7 @@ class Channel:
     def _on_blocked(self, _pad, _info):
         if not self._ready:
             self._ready = True
-            GLib.idle_add(self._run_pending)
+            GLib.idle_add(self._run_pending, priority=NOTIFY)
         return Gst.PadProbeReturn.OK             # bleibt blockiert, bis der Probe entfernt wird
 
     def _run_pending(self):
@@ -648,7 +652,7 @@ class Channel:
                     # werden fortlaufend gestempelt (siehe _on_buffer)
                     return Gst.PadProbeReturn.DROP
         elif kind == Gst.EventType.EOS:
-            GLib.idle_add(self._emit_eos)
+            GLib.idle_add(self._emit_eos, priority=NOTIFY)
         return Gst.PadProbeReturn.OK
 
     def _on_buffer(self, _pad, info):
@@ -985,7 +989,9 @@ class Channel:
 
     def starting(self):
         """True, solange ein Sprung noch nicht zu hören ist (die Position steht dann still)."""
-        if self.blocked or not self._ready:
+        if not self._ready:                      # eben geladen: spielt, sobald der Dekoder bereit ist
+            return self._pending is not None
+        if self.blocked:
             return False
         audible = self.engine.audible_time()
         return audible is None or self.position_at(audible) is None
