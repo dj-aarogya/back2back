@@ -14,6 +14,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
 import artistnames
+import bulkanalysis
 import busy
 import inventory
 import inventorydialogs
@@ -2059,6 +2060,70 @@ def on_activate(app):
         library_changed()
 
     browser.connect("organize-requested", on_organize_requested)
+
+    def on_analysis_requested(_w, tracks):
+        """Raster (mit Tempo) und Tonart für alle markierten Tracks ermitteln, bei denen sie fehlen."""
+        todo, missing, complete = bulkanalysis.plan(tracks)
+        if not todo:
+            detail = (f"{complete} Track(s) haben Raster und Tonart schon. " if complete else "")
+            if missing:
+                detail += f"{len(missing)} Track(s) ohne vorhandene Audiodatei."
+            show_info("Nichts zu analysieren", detail.strip())
+            return
+
+        def work(progress, cancelled):
+            results, failed = [], []
+            for index, (track, need) in enumerate(todo):
+                if cancelled():
+                    break
+                name = track.title or os.path.basename(track.path)
+                progress(f"{index + 1} von {len(todo)}: {name}", index / len(todo))
+                try:
+                    results.append((track, need, bulkanalysis.analyze(track.path)))
+                except Exception as err:           # an der Thread-Grenze: Fehler sammeln, weitermachen
+                    failed.append(f"{name}: {err}")
+            progress("Fertig", 1.0)
+            return results, failed, cancelled()
+
+        def done(result, error):
+            if error is not None:
+                show_info("Analyse fehlgeschlagen", str(error))
+                return
+            results, failed, was_cancelled = result
+            grids = found_keys = unsure = 0
+            changed = []
+            for track, need, values in results:
+                grid_set, key_set, key_unsure = bulkanalysis.apply(track, values, need)
+                grids += grid_set
+                found_keys += key_set
+                unsure += key_unsure
+                if grid_set or key_set:
+                    changed.append(track)
+            for d in decks:
+                if d.track in changed:
+                    d.refresh()
+            if changed:
+                library_changed(check_files=False)
+            notes = [f"Raster und Tempo ergänzt: {grids}", f"Tonart ergänzt: {found_keys}"
+                     + (f" (davon {unsure} unsicher)" if unsure else "")]
+            if complete:
+                notes.append(f"Schon vollständig: {complete}")
+            if missing:
+                notes.append(f"Ohne vorhandene Audiodatei: {len(missing)}")
+            if was_cancelled:
+                notes.append(f"Abgebrochen nach {len(results) + len(failed)} von {len(todo)} Tracks; "
+                             "die fertigen sind übernommen.")
+            notes.extend(f"Fehlgeschlagen: {problem}" for problem in failed[:5])
+            if len(failed) > 5:
+                notes.append(f"… und {len(failed) - 5} weitere")
+            if grids:
+                notes.append("Die Raster sind konstant und beginnen mit Takt 1 beim ersten Beat; "
+                             "bitte beim Auflegen prüfen (im Deck: ½, 2× und „Takt 1 hier“).")
+            show_info(f"{len(results)} Track(s) analysiert", "\n".join(notes))
+
+        busy.run(win, "Raster und Tonart ermitteln", work, done)
+
+    browser.connect("analysis-requested", on_analysis_requested)
     browser.set_organize_enabled(bool(settings.get("library_folder")))
 
     def on_artists_requested(_w, tracks):

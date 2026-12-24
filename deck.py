@@ -62,6 +62,13 @@ class Deck:
         """Nur die Oberfläche auffrischen (Loop-Zustand o. Ä. hat sich geändert)."""
         self._fire(self._structure_listeners)
 
+    def refresh(self):
+        """Der geladene Track wurde von außen geändert (z. B. Raster aus der Sammel-Analyse):
+        Anzeige neu aufbauen und speichern."""
+        if self.track:
+            self._fire(self._structure_listeners)
+            self._fire(self._data_listeners)
+
     def touch(self):
         """Daten ohne Strukturänderung verändert (z. B. ein Cue-Name): nur speichern."""
         self._fire(self._data_listeners)

@@ -356,6 +356,7 @@ class TrackBrowser(Gtk.Paned):
         "deck-requested": (GObject.SignalFlags.RUN_FIRST, None, (object, int)),
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "analysis-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
         "inventory-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
@@ -1388,6 +1389,10 @@ class TrackBrowser(Gtk.Paned):
         """„Dateien im Basis-Pfad ordnen“ gibt es nur, wenn ein Basis-Pfad gesetzt ist."""
         self._organize_action.set_enabled(enabled)
 
+    def _request_analysis(self, tracks):
+        if tracks:
+            self.emit("analysis-requested", tracks)
+
     def _request_organize(self, tracks):
         if tracks:
             self.emit("organize-requested", tracks)
@@ -1452,6 +1457,7 @@ class TrackBrowser(Gtk.Paned):
             ("favorite", lambda a, p: self._toggle_favorite(self._selected_tracks())),
             ("analyze", lambda a, p: self._request_deck(self._selected_tracks(), 0)),
             ("deck_b", lambda a, p: self._request_deck(self._selected_tracks(), 1)),
+            ("bulk-analyze", lambda a, p: self._request_analysis(self._selected_tracks())),
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
             ("artists", lambda a, p: self._request_artists(self._selected_tracks())),
@@ -1513,6 +1519,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Exemplar hinzufügen", copies)
         edit.append("In Deck A öffnen", "tracks.analyze")
         edit.append("In Deck B öffnen", "tracks.deck_b")
+        edit.append("Raster und Tonart ermitteln …", "tracks.bulk-analyze")
         edit.append("Favorit ein/aus", "tracks.favorite")
         stars = Gio.Menu()
         for n in range(RATING_MAX, -1, -1):
