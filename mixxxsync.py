@@ -5,6 +5,9 @@ Farbe, Cues) entscheidet merge3 anhand des Stands nach dem letzten Abgleich (ges
 mixxx-abgleich.json neben der Mediathek, je Track über die feste Kennung uid), welche Seite
 geändert hat. Konflikte (beide geändert) gewinnt die gewählte Seite.
 
+Plan und Ausführung sind über ein Backend (Klasse Backend) auch für Traktor nutzbar
+(traktorsync.py): Felder, Vergleichswerte, Übernehmen, Schreiben und Pfade kommen von dort.
+
 Playlists: Unsere Playlists (ohne „Abgleich → Mixxx“) erscheinen in Mixxx als Playlists namens
 „Ordner / Playlist“; der Abgleich merkt sich, welche Mixxx-Playlist zu welcher gehört, und gleicht
 deren Tracks ebenfalls in beide Richtungen ab. Alle anderen Mixxx-Playlists und die Crates landen
@@ -135,9 +138,10 @@ def save_base(path, base):
     os.replace(tmp, path)
 
 
-def _inside(path, folder):
+def _inside(path, folder, norm=None):
     """Liegt path im Ordner folder (Groß/klein unter Windows egal)?"""
-    a, b = mixxxdb.norm_path(path), mixxxdb.norm_path(folder).rstrip("/")
+    norm = norm or mixxxdb.norm_path
+    a, b = norm(path), norm(folder).rstrip("/")
     return a.startswith(b + "/")
 
 
@@ -183,25 +187,27 @@ class Plan:
                     or self.pl_push or self.pl_pull or self.pl_delete or self.pl_import_changed)
 
 
-def plan(library, our_playlists, mdata, base, opts, existing_import=None):
+def plan(library, our_playlists, mdata, base, opts, existing_import=None, backend=None):
     """opts: fields (Menge der abzugleichenden Felder), prefer ("ours"/"theirs"), create (fehlende
     Tracks in Mixxx anlegen), import (Tracks, die nur Mixxx kennt: "none" = nicht übernehmen,
     "base" = nur solche unter base_folder, dem Basis-Pfad, "all" = alle), playlists (bool).
     our_playlists: [(Pfad-Tupel, [Track-ids], schreibgeschützt?)] ohne „Abgleich → Mixxx“;
-    existing_import: Inhalt des Ordners „Abgleich → Mixxx“ (Knoten wie storage) oder None."""
+    existing_import: Inhalt des Ordners „Abgleich → Mixxx“ (Knoten wie storage) oder None.
+    backend: Backend der Gegenseite (Standard: Mixxx)."""
+    backend = backend or MIXXX
     result = Plan()
     by_path = {}
     for mt in mdata.tracks.values():
-        key = mixxxdb.norm_path(mt.location)
+        key = backend.norm_path(mt.location)
         if key not in by_path or by_path[key].deleted:
             by_path[key] = mt
     matched_mixxx = set()
-    fields = [f for f, _l in FIELDS if f in opts.get("fields", ())]
+    fields = [f for f, _l in backend.fields if f in opts.get("fields", ())]
     prefer = opts.get("prefer", "ours")
     for track in library.values():
         if not track.path:
             continue
-        mt = by_path.get(mixxxdb.norm_path(track.path))
+        mt = by_path.get(backend.norm_path(track.path))
         if mt is None or mt.deleted:
             if opts.get("create"):
                 if os.path.isfile(track.path):
@@ -212,12 +218,12 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
         matched_mixxx.add(mt.id)
         result.pairs.append((track, mt))
         old = base["tracks"].get(track.uid, {})
-        ours, theirs = ours_values(track), theirs_values(mt)
+        ours, theirs = backend.ours_values(track), backend.theirs_values(mt)
         for name in fields:
             if name in ("tempo", "cues") and not mt.rate:
                 continue                                  # Positionen ohne Samplerate unbekannt
             action, conflict = merge3.decide(old.get(name, MISSING), ours[name], theirs[name],
-                                             EQUAL.get(name), prefer)
+                                             backend.equal.get(name), prefer)
             if action:
                 result.actions.append(FieldAction(track, mt, name, action, conflict,
                                                   ours[name], theirs[name]))
@@ -227,7 +233,7 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None):
         if mt.id in matched_mixxx or mt.deleted:
             continue
         result.only_mixxx += 1
-        if mode == "base" and not (folder and _inside(mt.location, folder)):
+        if mode == "base" and not (folder and _inside(mt.location, folder, backend.norm_path)):
             continue                                      # z. B. von einem USB-Stick
         if mode not in ("base", "all"):
             continue
@@ -364,26 +370,27 @@ def _meta(track):
     return {"title": track.title, "artist": track.artist, "album": track.album,
             "album_artist": track.album_artist, "genre": track.genre,
             "year": (track.date_released or "")[:4], "tracknumber": (track.number or "")[:3],
-            "comment": track.catalog_number or ""}
+            "comment": track.comment_with_tags(track.comment or track.catalog_number or "")}
 
 
-def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_tree):
+def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_tree, backend=None):
     """Führt den Plan aus (Mixxx muss geschlossen sein). Rückrufe für die Mediathek:
     import_tracks(Pfade) -> neue Tracks (schon in der Mediathek); set_playlist(Pfad-Tupel, ids,
     in_mixxx): Tracks der Playlist laut Mixxx, unsere Tracks außerhalb von in_mixxx bleiben;
     import_tree(Knoten) für „Abgleich → Mixxx“. Gibt (Bericht-dict, neuer Stand) zurück; im Bericht
     nennt "present" unsere Track-ids, die es nun in Mixxx gibt (für finish_playlists)."""
-    fields = [f for f, _l in FIELDS if f in opts.get("fields", ())]
+    backend = backend or MIXXX
+    fields = [f for f, _l in backend.fields if f in opts.get("fields", ())]
     report = {"pull": 0, "push": 0, "created": 0, "imported": 0, "playlists": 0}
     pairs = list(the_plan.pairs)
     for action in the_plan.actions:                      # Mediathek: von Mixxx übernehmen
         if action.action == PULL:
-            pull_field(action.track, action.field, action.mt)
+            backend.pull_field(action.track, action.field, action.mt)
             report["pull"] += 1
     if the_plan.from_mixxx:
-        by_path = {mixxxdb.norm_path(mt.location): mt for mt in the_plan.from_mixxx}
+        by_path = {backend.norm_path(mt.location): mt for mt in the_plan.from_mixxx}
         for track in import_tracks([mt.location for mt in the_plan.from_mixxx]):
-            mt = by_path.get(mixxxdb.norm_path(track.origin or track.path))
+            mt = by_path.get(backend.norm_path(track.origin or track.path))
             if mt is None:
                 continue
             stem = os.path.splitext(os.path.basename(track.path))[0]
@@ -393,25 +400,25 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
                     setattr(track, prop, value)
             for name in fields:
                 if name not in ("tempo", "cues") or mt.rate:
-                    pull_field(track, name, mt)
+                    backend.pull_field(track, name, mt)
             pairs.append((track, mt))
             report["imported"] += 1
     for track, _mt in pairs:
         track.update_summary()
 
     mixxx_of = {t.id: mt.id for t, mt in pairs}
-    with mixxxdb.Writer(base["db"]) as writer:
+    with backend.writer(base["db"]) as writer:
         for action in the_plan.actions:                  # Mixxx: unsere Werte hinüber
             if action.action == PUSH:
-                push_field(writer, action.track, action.field, action.mt.id,
-                           _rate_for(action.track, action.mt))
+                backend.push_field(writer, action.track, action.field, action.mt.id,
+                                   _rate_for(action.track, action.mt))
                 report["push"] += 1
         for track in the_plan.to_mixxx:
             info = mixxxdb.audio_info(track.path)
             mixxx_id = writer.add_track(track.path, _meta(track), info)
             for name in fields:
-                if name not in ("tempo", "cues") or info["rate"]:
-                    push_field(writer, track, name, mixxx_id, info["rate"])
+                if name not in ("tempo", "cues") or info["rate"] or not backend.needs_rate:
+                    backend.push_field(writer, track, name, mixxx_id, info["rate"])
             mixxx_of[track.id] = mixxx_id
             report["created"] += 1
 
@@ -420,7 +427,7 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
         if exports(opts):
             for path, ids in the_plan.pl_create:
                 text = NAME_SEPARATOR.join(path)
-                pid = writer.add_playlist(text)
+                pid = backend.add_playlist(writer, path)
                 writer.set_playlist(pid, text, [mixxx_of[i] for i in ids if i in mixxx_of])
                 managed[text] = {"id": pid}
                 report["playlists"] += 1
@@ -443,7 +450,7 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
     # neuer Stand: nach dem Abgleich sind beide Seiten gleich
     new_base = {"db": base["db"], "tracks": dict(base.get("tracks", {})), "playlists": {}}
     for track, _mt in pairs + [(t, None) for t in the_plan.to_mixxx]:
-        values = ours_values(track)
+        values = backend.ours_values(track)
         entry = dict(new_base["tracks"].get(track.uid, {}))
         for name in fields:
             entry[name] = values[name]
@@ -466,3 +473,24 @@ def finish_playlists(new_base, our_playlists, library, present):
         if entry is not None:
             entry["uids"] = [uid_of[i] for i in ids if i in present]
     return new_base
+
+
+class Backend:
+    """Was plan() und execute() von der Gegenseite brauchen. Standard (MIXXX): die Mixxx-Datenbank."""
+
+    def __init__(self, name="Mixxx", fields=None, ours=None, theirs=None, equal=None, norm_path=None,
+                 pull=None, push=None, writer=None, add_playlist=None, needs_rate=True):
+        self.name = name
+        self.needs_rate = needs_rate           # Positionen nur mit Samplerate (Mixxx rechnet in Samples)
+        self.fields = fields or FIELDS
+        self.ours_values = ours or ours_values
+        self.theirs_values = theirs or theirs_values
+        self.equal = equal if equal is not None else EQUAL
+        self.norm_path = norm_path or mixxxdb.norm_path
+        self.pull_field = pull or pull_field
+        self.push_field = push or push_field
+        self.writer = writer or mixxxdb.Writer
+        self.add_playlist = add_playlist or (lambda w, path: w.add_playlist(NAME_SEPARATOR.join(path)))
+
+
+MIXXX = Backend()

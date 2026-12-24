@@ -8,7 +8,8 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[ROOT],
-    hiddenimports=["serial", "serial.win32", "mutagen", "numpy"],
+    hiddenimports=["mutagen", "numpy"],
+    datas=[(os.path.join(ROOT, "icons"), "icons")],          # Programm-Icon für die Fenster
     hooksconfig={
         "gi": {
             "icons": ["Adwaita"],
@@ -24,7 +25,7 @@ a = Analysis(
                 "audioresample", "volume", "autodetect", "directsound", "wasapi", "wavparse",
                 "audioparsers", "id3demux", "apetag", "isomp4", "flac", "mpg123", "aiff",
                 "faad", "mediafoundation", "ogg", "vorbis", "opus", "icydemux",
-                "pbtypes",
+                "pbtypes", "audiomixer", "audiofx", "audiotestsrc",
             ],
         },
     },
@@ -32,7 +33,8 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-common = dict(exclude_binaries=True, debug=False, strip=False, upx=False)
+common = dict(exclude_binaries=True, debug=False, strip=False, upx=False,
+              icon=os.path.join(ROOT, "icons", "back2back.ico"))       # Icon der EXE im Explorer
 exe = EXE(pyz, a.scripts, [], name="Back2Back", console=False, **common)
 exe_debug = EXE(pyz, a.scripts, [], name="Back2Back-Debug", console=True, **common)
 

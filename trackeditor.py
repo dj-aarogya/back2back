@@ -37,6 +37,8 @@ TRACK_FIELDS = [
     Field("color",        "Farbe",           "color",  False, color_choices),   # eigene Namen
     Field("year",         "Erscheinungsjahr", "year"),
     Field("isrc",         "ISRC",            "isrc"),
+    Field("comment",      "Kommentar",       "multiline"),
+    Field("tags",         "Tags",            "tags"),
     Field("date_added",   "Hinzugefügt",     "date"),
     Field("path",         "Audiodatei",      "path",   True),
 ]
@@ -64,6 +66,7 @@ HINTS = {
     "isrc": "Kennung der Aufnahme, 12 Zeichen, z. B. DEA123456789 (Bindestriche werden entfernt)",
     "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
+    "tags": "Mehrere Tags mit Semikolon trennen",
     "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
                "Die Artist-Tabelle ordnet den Track jedem dieser Künstler zu; ist das Feld leer, "
                "gilt der Artist.",
@@ -92,6 +95,23 @@ def copy_summary(copy):
     return " · ".join(parts)
 
 
+class MultiLineEntry(Gtk.ScrolledWindow):
+    """Mehrzeiliges Textfeld mit der Schnittstelle eines Gtk.Entry (get_text/set_text)."""
+    def __init__(self):
+        super().__init__(hexpand=True, has_frame=True, min_content_height=64,
+                         hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self._view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False,
+                                  top_margin=4, bottom_margin=4, left_margin=6, right_margin=6)
+        self.set_child(self._view)
+
+    def get_text(self):
+        buffer = self._view.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+
+    def set_text(self, text):
+        self._view.get_buffer().set_text(text or "")
+
+
 class NameList(Gtk.Box):
     """Liste von Namen (Künstler, Genres): ein Eintrag je Zeile, Hinzufügen, Entfernen, Verschieben.
     get_text() liefert die Einträge mit Semikolon getrennt (wie die Felder `artists` und `genre`)."""
@@ -99,6 +119,7 @@ class NameList(Gtk.Box):
     WORDS = {   # Feldart -> (Platzhalter, Tooltip „hinzufügen“, Hinweis unter der Liste)
         "artists": ("Name des Künstlers", "Künstler hinzufügen", ""),
         "genres": ("Genre", "Genre hinzufügen", "Das oberste Genre ist das Hauptgenre."),
+        "tags": ("Tag", "Tag hinzufügen", ""),
     }
 
     def __init__(self, names, kind="artists"):
@@ -221,7 +242,7 @@ class FieldForm(Gtk.Grid):
                 if field.kind == "color":
                     widget.set_factory(self._color_factory(choices))
                 widget.set_selected([k for k, _ in choices].index(initial))
-            elif field.kind in ("artists", "genres") and not mixed:
+            elif field.kind in ("artists", "genres", "tags") and not mixed:
                 initial = self._to_text(field.kind, value)
                 widget = NameList(parse_genres(initial), field.kind)
             elif field.kind == "bool":
@@ -233,6 +254,12 @@ class FieldForm(Gtk.Grid):
                     widget.set_active(bool(value))
                     initial = bool(value)
                 widget.connect("toggled", lambda w: w.set_inconsistent(False))
+            elif field.kind == "multiline":
+                widget = MultiLineEntry()
+                initial = "" if mixed else str(value or "")
+                widget.set_text(initial)
+                if mixed:
+                    widget.set_tooltip_text("Mehrere Werte – leer lassen, um nichts zu ändern")
             else:
                 widget = Gtk.Entry(hexpand=True, activates_default=True, width_chars=32)
                 if mixed:
@@ -252,7 +279,7 @@ class FieldForm(Gtk.Grid):
                     holder.append(browse)
 
             caption = Gtk.Label(label=field.label, xalign=1)
-            if isinstance(widget, NameList):
+            if isinstance(widget, (NameList, MultiLineEntry)):
                 caption.set_valign(Gtk.Align.START)
             self.attach(caption, 0, row, 1, 1)
             self.attach(holder or widget, 1, row, 1, 1)
@@ -306,7 +333,9 @@ class FieldForm(Gtk.Grid):
             text = text.strip()
             ok = len(text) == 4 and text.isascii() and text.isdigit()
             return (text, text) if ok else None
-        if kind in ("genres", "artists"):
+        if kind in ("genres", "artists", "tags"):
+            if kind == "tags":                    # "/" und "*" trennen in Rekordbox den Tag-Block
+                text = text.replace("/", "-").replace("*", "")
             normalized = normalize_genres(text)
             return normalized, normalized
         if kind == "key":
@@ -467,9 +496,9 @@ class TrackEditor(Gtk.Window):
     """Bearbeitet einen oder mehrere Tracks.
 
     Ein Track: Reiter "Track" (mit Cover) und "Exemplare" (Liste mit Hinzufügen/Bearbeiten/
-    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Erstes Exemplar"; Änderungen
-    dort gelten für das erste Exemplar jedes Tracks. Beim Sichern wird on_apply(changes) aufgerufen
-    (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "primary_copy"; bei neuen
+    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Exemplare"; Änderungen
+    dort gelten für alle Exemplare des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
+    (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "matching_copies"; bei neuen
     Tracks auch leer). Ein neu gewähltes Cover wird beim Sichern als cover.png in den Ordner der
     Audiodatei geschrieben.
     """
@@ -497,14 +526,7 @@ class TrackEditor(Gtk.Window):
             notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
 
         if multi:
-            primaries = [t.primary_copy() or Copy() for t in tracks]
-            self._copy_form = FieldForm(COPY_FIELDS, primaries, self)
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            page.append(Gtk.Label(
-                label="Änderungen gelten für das erste Exemplar jedes Tracks.",
-                xalign=0, wrap=True))
-            page.append(_scrolled(self._copy_form, parent, reserve + 40))
-            notebook.append_page(page, Gtk.Label(label="Erstes Exemplar"))
+            notebook.append_page(self._build_multi_copies_page(parent, reserve), Gtk.Label(label="Exemplare"))
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
             notebook.append_page(self._build_copies_page(), Gtk.Label(label="Exemplare"))
@@ -561,6 +583,49 @@ class TrackEditor(Gtk.Window):
 
         dialog.open(self, None, done)
 
+    # ---------- Exemplare mehrerer Tracks ----------
+    def _build_multi_copies_page(self, parent, reserve):
+        """Auswahl nach Format und Status; das Formular gilt für alle passenden Exemplare."""
+        self._fmt_choices = [(None, "alle")] + list(FORMATS)
+        self._status_choices = [(None, "alle")] + list(STATUSES)
+        self._fmt_pick = Gtk.DropDown.new_from_strings([lbl for _k, lbl in self._fmt_choices])
+        self._status_pick = Gtk.DropDown.new_from_strings([lbl for _k, lbl in self._status_choices])
+        row = Gtk.Box(spacing=8)
+        for text, widget in (("Ändern für: Format", self._fmt_pick), ("Status", self._status_pick)):
+            row.append(Gtk.Label(label=text))
+            row.append(widget)
+        self._match_label = Gtk.Label(xalign=0, wrap=True)
+        self._match_label.add_css_class("dim-label")
+        self._copy_scroller = _scrolled(Gtk.Box(), parent, reserve + 70)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=8, margin_start=8)
+        for widget in (row, self._match_label, self._copy_scroller):
+            page.append(widget)
+        for widget in (self._fmt_pick, self._status_pick):
+            widget.connect("notify::selected", lambda *_a: self._update_copy_form())
+        self._update_copy_form()
+        return page
+
+    def _copy_filter(self):
+        return (self._fmt_choices[self._fmt_pick.get_selected()][0],
+                self._status_choices[self._status_pick.get_selected()][0])
+
+    def _update_copy_form(self):
+        fmt, status = self._copy_filter()
+        copies = [c for t in self._tracks for c in t.copies_matching(fmt, status)]
+        tracks = sum(1 for t in self._tracks if t.copies_matching(fmt, status))
+        if copies:
+            self._match_label.set_label(
+                f"Betrifft {len(copies)} Exemplar{'' if len(copies) == 1 else 'e'} in "
+                f"{tracks} Track{'' if tracks == 1 else 's'}. Geändert werden nur die Felder, "
+                "die du anfasst. Wird ein Exemplar abgegeben (verkauft, verschenkt …) und hat "
+                "kein Abgangsdatum, gilt heute.")
+        else:
+            self._match_label.set_label("Keine passenden Exemplare in den markierten Tracks.")
+        self._copy_form = FieldForm(COPY_FIELDS, copies or [Copy()], self)
+        self._copy_form.set_sensitive(bool(copies))
+        self._copy_count = len(copies)
+        self._copy_scroller.set_child(self._copy_form)
+
     # ---------- Exemplarliste (ein Track) ----------
     def _build_copies_page(self):
         # Einfacher Klick markiert, Doppelklick (oder Eingabetaste) bearbeitet
@@ -615,8 +680,7 @@ class TrackEditor(Gtk.Window):
         copy = Copy()
 
         def apply(changes):
-            for name, value in changes.items():
-                setattr(copy, name, value)
+            copy.apply(changes)
             self._copies.append(copy)
             self._refresh_copies(select=len(self._copies) - 1)
 
@@ -629,8 +693,7 @@ class TrackEditor(Gtk.Window):
         copy = self._copies[index]
 
         def apply(changes):
-            for name, value in changes.items():
-                setattr(copy, name, value)
+            copy.apply(changes)
             self._refresh_copies(select=index)
 
         CopyEditor(self, copy, apply).present()
@@ -644,8 +707,7 @@ class TrackEditor(Gtk.Window):
         copy = dataclasses.replace(self._copies[index])
 
         def apply(changes):
-            for name, value in changes.items():
-                setattr(copy, name, value)
+            copy.apply(changes)
             self._copies.insert(index + 1, copy)
             self._refresh_copies(select=index + 1)
 
@@ -676,8 +738,9 @@ class TrackEditor(Gtk.Window):
             return
 
         if self._multi:
-            if copy_changes:
-                changes["primary_copy"] = copy_changes
+            if copy_changes and self._copy_count:
+                fmt, status = self._copy_filter()
+                changes["matching_copies"] = (fmt, status, copy_changes)
         else:
             if self._copies != self._tracks[0].copies:
                 changes["copies"] = self._copies

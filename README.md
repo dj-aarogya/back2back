@@ -2,7 +2,7 @@
 
 Back2Back verwaltet deine Musik-Mediathek, analysiert Tracks und exportiert sie
 für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tonträger
-(Vinyl, CD, Kassette).
+(Vinyl, CD, Tape).
 
 > Status: Beta. Läuft unter Linux und Windows. Vor Updates bitte die Mediathek sichern
 > (siehe [Daten](#daten)).
@@ -12,21 +12,75 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Mediathek**
 - Tracks importieren: Dateien oder Ordner, auch per Drag & Drop aufs Fenster.
 - Tracks ohne Datei anlegen, etwa für Platten, die noch nicht digitalisiert sind.
-- Exemplare je Track: Format (Vinyl, File, CD, Cassette) und Status (Im Besitz,
-  Gesucht, Verkauft, Andere). Pro Exemplar lassen sich Kauf- und Abgangsdatum
-  speichern.
+- Exemplare je Track: Format (Vinyl, File, CD, Tape) und Status (Im Besitz,
+  Gesucht, Verkauft, Verschenkt, Verloren, Andere). Pro Exemplar lassen sich Kauf- und
+  Abgangsdatum, Preis und Verkaufswert speichern. Im Mehrfach-Editor ändert der Reiter
+  „Exemplare“ die Exemplare eines Formats und Status in allen markierten Tracks.
+  Rechtsklick → „Exemplar hinzufügen“ gibt allen markierten Tracks ein Exemplar in einem
+  Format (z. B. das Vinyl zum Download); Label, Kat.-Nr. und Kaufdaten kommen vom vorhandenen.
+- Inventar: alle Album-Exemplare als Tabelle (eine Zeile je Album und Pressung, über alle
+  Tracks des Albums zusammengefasst). Filter nach Format und Status, Suche, sortierbare und
+  ein-/ausblendbare Spalten mit Summen für Kaufpreise und Verkaufswerte. Markierte Zeilen
+  bearbeiten, abgeben (ein Gesamtbetrag wird auf die Exemplare ohne eigenen Verkaufswert
+  aufgeteilt), ihnen ein weiteres Exemplar geben (z. B. das Vinyl zum Download), Labels
+  für genau diese Exemplare drucken oder ihre Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt: die Einträge an den Tracks
+  unterscheiden sich. Rechtsklick auf Tracks → „Im Inventar zeigen“ markiert ihre Exemplare.
+- Standorte: unter „Inventar“ steht je Standort eine Liste – Stapel, Kisten, Regale, Koffer,
+  Taschen … – plus „Ohne Standort“. Rechtsklick → „Neuer Standort …“, Umbenennen, Entfernen.
+  Zeilen aus dem Inventar auf einen Standort ziehen oder über „Standort ▸“ zuordnen. Wer
+  Exemplare abgibt, leert ihren Standort; ein Stapel zum Verkaufen ist danach leer. Die Liste
+  der Standorte teilt der Netzwerk-Abgleich mit den anderen Geräten.
 - Sidebar mit automatischen Listen, unter anderem:
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,
-  - die „Wunschliste“ für gesuchte Tracks.
-- Browser nach Genre, Interpret und Album. Die Track-Tabelle hat frei wählbare
-  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung und Farbe.
-- Tags (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
+  - die „Wunschliste“ für gesuchte Tracks,
+  - „Favoriten“ nach Datum und Genre,
+  - „Tags“ mit einer Liste je Tag (Rechtsklick: Tag in der ganzen Mediathek umbenennen,
+    zusammenführen oder entfernen).
+
+  Einzelne Sources lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
+- Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,
+  Artist, Tonart (gleiche Tonart in jeder Schreibweise zusammengefasst, nach Quintenzirkel),
+  BPM-Bereiche, Jahrzehnt, Jahr, Bewertung und Farbe.
+- **≈ Passend** (Umschalt+P): zeigt nur Tracks, die zum laufenden Deck passen – Tonart
+  harmonisch verträglich (gleich, ±1 im Camelot-Rad, Parallel-Tonart) und Tempo im Bereich
+  (±6 %), mit Pitch und ohne Keylock mit der klingenden Tonart. Laufen beide Decks, bleibt der
+  Bezug beim bisherigen, bis es stoppt. Rechtsklick: Tempo-Bereich, halbes/doppeltes Tempo,
+  Tonart streng oder egal. Die Track-Tabelle hat frei wählbare
+  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags.
+- Eigene Tags je Track, über das Kontextmenü oder den Editor. Die „My Tags“ aus
+  Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
+  übernommen und beim Export wieder in den Kommentar geschrieben.
+- Metadaten der Dateien (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
 
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.
-- Bis zu 8 Hot Cues und 8 Memory Cues.
-- Deck unter der Track-Tabelle zum Vorhören und Setzen von Cues.
+- Bis zu 8 Hot Cues und 8 Memory Cues. „M“ setzt einen Memory Cue; läuft gerade ein Loop,
+  wird der Loop als Memory Cue gesichert (nochmal „M“ entfernt ihn). Eine freie Hot-Cue-Taste
+  sichert einen laufenden Loop ebenso. Ein laufender Loop färbt die Loop-Taste grün.
+- „Q“ in der Deck-Leiste (Taste Q) schaltet das Einrasten auf den Beat für beide Decks: Cues
+  und Loops landen auf dem nächsten Beat, ein frisch geladener Track steht am ersten Cue.
+- Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
+  (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
+- Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
+  „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
+  bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt
+  R/F für Cue/Play von Deck A und T/G für Deck B (wie zwei CDJs: Cue über Play).
+- Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben (bis ±50 %, der
+  Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Mit Keylock (Key-Taste
+  je Deck, blau = an, Umschalt+K) bleibt die Tonhöhe gleich; ohne Keylock ändert sie sich mit wie
+  am Plattenspieler. Die Key-Taste zeigt die Tonart des Tracks, ohne Keylock die klingende
+  (verschoben in Orange, z. B. „Bbm“ statt „Am“ bei +6 %).
+- Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
+  bleiben synchron, Loops laufen lückenlos.
+- Sync (Taste zwischen ◀ und ▶ oder S): Das Deck übernimmt über das Beatgrid das Tempo des anderen
+  Decks (bei Bedarf doppelt oder halb so schnell); beide Pitch-Fader steuern dann das gemeinsame
+  Tempo. Bei einem dynamischen Beatgrid (schwankendes Tempo) folgt es dem Tempo an der jeweiligen
+  Stelle; die BPM-Anzeige zeigt das Tempo an der Abspielposition. Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. Mit
+  ◀/▶ lässt sich der Versatz von Hand korrigieren, er bleibt dann. Hält das andere Deck an, geht
+  Sync aus.
+- Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
+  unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät).
 
 **Käufe**
 - Download-Ordner für Beatport, Bandcamp und Tidal festlegen.
@@ -34,14 +88,36 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
   an der ISRC oder an Interpret und Titel.
 
+**Vinyl-Aufnahmen**
+- Einen Ordner für eigene Aufnahmen von Platten festlegen (Einstellungen →
+  Download-Ordner).
+- „Neu → Vinyl-Aufnahmen übernehmen …“ (oder automatisch beim Start): Eine neue
+  Aufnahme wird die Datei des passenden Vinyl-Tracks ohne Datei (gleicher Interpret
+  und Titel, etwa aus „Vinyl → Nicht digitalisiert“). Passt keiner, wird sie ein
+  neuer Track mit Vinyl-Exemplar, ohne Kaufdatum.
+- Hat ein passender Track schon eine Datei oder ist die Zuordnung unklar, wird die
+  Aufnahme übersprungen; die Tracks stehen unter „Abgleich → Vinyl-Aufnahmen →
+  Unklar zugeordnet“. Die Datei lässt sich dann im Trackeditor von Hand zuweisen.
+- Aufnahmen vorher taggen (mindestens Interpret und Titel): Der Dateiname wird
+  nicht ausgewertet.
+
 **Abgleich** (Menü „Abgleich“)
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
+- **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
+  Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
+  Auf Wunsch auch in beide Richtungen (wie bei Mixxx): BPM/Beatgrid, Tonart,
+  Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
+  Traktor muss dabei geschlossen sein.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen.
 - **Tidal**:
   - Lieblingstracks und eigene Playlists importieren.
   - Unbekannte Tracks auf die Wunschliste setzen.
   - Playlists nach Tidal schreiben.
+- **Navidrome**: ausgewählte Listen über die Server-API als Playlists anlegen,
+  aktualisieren und wieder löschen; eigene Playlists von dort übernehmen;
+  Favoriten und Bewertungen in beide Richtungen abgleichen; zeigt, welche Tracks
+  in Navidrome fehlen. Auf Wunsch automatisch beim Start und nach Änderungen.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern abgleichen.
 - **Fehlende Dateien suchen**: verschobene Audiodateien wiederfinden.
@@ -49,7 +125,28 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 **Export** (Menü „Export“)
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
   Wellenformen, Cues und Beatgrid schreiben.
-- **Labels drucken** auf einem Brother P-touch Cube (PT-P300BT) per Bluetooth.
+- **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
+  Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
+- **Labels drucken** auf einem normalen Drucker: zum Ausschneiden, mit wählbaren Spalten,
+  Vorlagen und Album-Etiketten je Exemplar. Zu lange Texte werden mit „…“ gekürzt, die
+  Kat.-Nr. in der Mitte, damit ihre letzten drei Zeichen (meist die Nummer) sichtbar bleiben.
+
+**Einrichtung und Einstellungen**
+- Beim ersten Start fragt ein Assistent nach dem Medium (Vinyl, digital, beides), den
+  genutzten Programmen, der Tonart-Schreibweise und (freiwillig) nach Mediathek-Ordner, Pfaden
+  und Auto-Abgleich der Programme; am Ende führen Knöpfe zur Anmeldung bei Tidal und Navidrome
+  (Einstellungen öffnen sich darüber, danach geht es im Assistenten weiter) und starten auf Wunsch
+  gleich den ersten Abgleich; danach geht es auch hier im Assistenten weiter. Ungenutzte Programme verschwinden aus
+  Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
+  sich einzeln wieder einblenden, dort startet auch der Assistent erneut.
+- „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
+  Download-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
+- Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
+  eigenen Farben.
+- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus. Die Tasten im Deck und in
+  den Deck-Details nennen immer das aktuell eingestellte Tastenkürzel.
+- Die Menüs der Kopfleiste zeigen ihre Tastenkürzel (z. B. Strg+O importieren, Strg+N neuer
+  Track). Ändern lassen sie sich unter Einstellungen → Tastenkürzel (Experteneinstellung).
 
 ## Installation
 
@@ -61,24 +158,51 @@ Das ZIP gibt es unter [Releases](https://github.com/dj-aarogya/back2back/release
 
 ### Linux
 Voraussetzungen sind Python ≥ 3.10, GTK 4, PyGObject, GStreamer (base, good, bad),
-pycairo, NumPy, Mutagen und, für den Labeldruck, pyserial.
+pycairo, NumPy und Mutagen.
 
 Debian/Ubuntu:
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad python3-numpy python3-mutagen python3-serial
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad python3-numpy python3-mutagen
 ```
 Starten:
 ```bash
 python3 main.py
 ```
+Im Anwendungsmenü (mit Icon in Menü, Dock und Taskleiste) einmal eintragen:
+```bash
+sh packaging/linux/install.sh
+```
+Das legt nur Starter und Icon für den eigenen Benutzer an, das Programm läuft
+weiter aus diesem Ordner. `sh packaging/linux/install.sh --remove` nimmt den
+Eintrag wieder heraus.
 
 ## Daten
 Mediathek und Einstellungen liegen in `library.json`:
 - Linux: `~/.local/share/back2back/`
 - Windows: `%LOCALAPPDATA%\back2back\`
 
-Im selben Ordner liegen auch die Tidal-Anmeldung und die Liste der schon
+Im selben Ordner liegen auch die Tidal- und Navidrome-Anmeldung (bei Navidrome
+nur ein Token, nicht das Passwort) und die Liste der schon
 übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
+
+## Navidrome einrichten
+In den Einstellungen unter „Abgleich → Navidrome“ (auch über „Einstellungen …“ im
+Abgleichsfenster), Server-Adresse (z. B. `http://192.168.1.20:4533`), Benutzer
+und Passwort eintragen und „Verbindung prüfen“. Die Tracks werden über Artist, Titel, Dauer und Album zugeordnet.
+Genauer geht es über den Dateipfad:
+
+1. Einmal abgleichen oder die Verbindung prüfen, damit Navidrome den Spieler „back2back [Back2Back]“ kennt.
+2. In Navidrome unter „Players“ bei diesem Spieler „Report Real Path“
+   einschalten (der Benutzer muss Admin sein oder der Server
+   `EnableReportRealPaths` erlauben).
+3. Das genügt: Back2Back vergleicht das Ende der Pfade (Ordner und Dateiname),
+   wo die Musik auf dem Server liegt, muss man nicht angeben.
+
+In den Experteneinstellungen dieser Seite lassen sich außerdem der automatische
+Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die
+Übernahme der Navidrome-Playlists abschalten. Bei Favoriten und Bewertungen
+gilt: was nur in Navidrome geändert wurde, kommt hierher, sonst gilt der Wert
+von hier. Der letzte Stand liegt in `navidrome-abgleich.json` im Datenordner.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf
@@ -107,11 +231,11 @@ später** (GPL-3.0-or-later). Den vollständigen Text enthält [`LICENSE`](LICEN
 Copyright © dj-aarogya und Mitwirkende.
 
 Das Windows-ZIP enthält zusätzlich Bibliotheken anderer Projekte (u. a. GTK,
-GStreamer, Python, NumPy, Mutagen, pyserial) unter ihren eigenen Lizenzen. Deren Texte
+GStreamer, Python, NumPy, Mutagen) unter ihren eigenen Lizenzen. Deren Texte
 liegen im ZIP im Ordner `Lizenzen`.
 
 ## Marken
-Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx, iTunes und Brother P-touch sind
+Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Mixxx und iTunes sind
 Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
 keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
 nur die Kompatibilität.

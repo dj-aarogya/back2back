@@ -7,17 +7,18 @@ Listen je Quelle; sie bleiben auf diesem Gerät) und Einstellungen. Die Gruppen 
 """
 import json
 import os
+import threading
 
 from gi.repository import GLib
 
-from models import Copy, Cue, Track
+from models import Copy, Cue, Track, normalize_genres, split_comment_tags
 from externalsync import IMPORT_FOLDERS
 from sourcelist import PLAYLISTS, SYNC
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
                 "album_artist", "artists", "disc", "compilation", "favorite", "origin",
-                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc")
+                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags")
 
 
 def default_path():
@@ -50,33 +51,131 @@ def _export_sync(sidebar):
     return out
 
 
-def save(path, library, sidebar, settings=None):
-    """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen)."""
-    data = {
-        "settings": dict(settings or {}),
+def _plain(value):
+    """Unabhängige Kopie verschachtelter dicts/Listen (z. B. Beatgrid), damit spätere Änderungen
+    im Programm das Speichern im Hintergrund nicht stören."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def snapshot(library, sidebar, settings=None):
+    """Alle zu speichernden Daten als eigenständige Kopie (schnell, im Hauptthread)."""
+    return {
+        "settings": _plain(dict(settings or {})),
         "tracks": [
             {"id": t.id, "uid": t.uid,
              **{f: getattr(t, f) for f in TRACK_FIELDS},
              "copies": [c.to_dict() for c in t.copies],
-             "grid": t.grid,
+             "grid": _plain(t.grid),
              "cues": [c.to_dict() for c in t.cues]}
             for t in library.values()
         ],
         "playlists": _export_nodes(sidebar.sources[PLAYLISTS]),
         "sync": _export_sync(sidebar),
     }
+
+
+def write(path, data):
+    """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen). Kompakt, ohne Einrückung:
+    etwa halb so groß und deutlich schneller als eingerückt."""
+    text = json.dumps(data, ensure_ascii=False)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
+        fh.write(text)
     os.replace(tmp, path)
 
 
+def save(path, library, sidebar, settings=None):
+    """Sofort speichern (wartet auf ein laufendes Speichern im Hintergrund)."""
+    data = snapshot(library, sidebar, settings)
+    background.wait()
+    write(path, data)
+
+
+class BackgroundSaver:
+    """Schreibt im Hintergrund; der Hauptthread liefert nur den Schnappschuss. Kommen neue Daten,
+    während noch geschrieben wird, folgt danach nur der neueste Stand."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next = None                  # (Pfad, Daten) oder None
+        self._thread = None
+        self.error = None                  # letzter Fehler (OSError) oder None
+
+    def save(self, path, data):
+        with self._lock:
+            self._next = (path, data)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def _run(self):
+        while True:
+            with self._lock:
+                job, self._next = self._next, None
+                if job is None:
+                    self._thread = None
+                    return
+            try:
+                write(*job)
+                self.error = None
+            except OSError as err:
+                self.error = err
+                print("Speichern fehlgeschlagen:", err)
+
+    def wait(self):
+        """Bis alles geschrieben ist (vor sofortigem Speichern, Sicherung und Beenden)."""
+        while True:
+            with self._lock:
+                thread = self._thread
+            if thread is None:
+                return
+            thread.join()
+
+
+background = BackgroundSaver()
+
+
+def save_in_background(path, library, sidebar, settings=None):
+    background.save(path, snapshot(library, sidebar, settings))
+
+
 # ---------- Laden ----------
+# Beim Start liest load_settings die Datei, gleich danach load: der zweite Durchgang nimmt die
+# schon gelesenen Daten, solange die Datei unverändert ist (einmal, dann vergessen)
+_read_once = None       # (Pfad, (Änderungszeit, Größe), Daten)
+
+
+def _stamp(path):
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size
+
+
+def _read(path):
+    global _read_once
+    cached, _read_once = _read_once, None
+    if cached is not None and cached[0] == path:
+        try:
+            if cached[1] == _stamp(path):
+                return cached[2]
+        except OSError:
+            pass
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 def load_settings(path):
     """Liest nur die Einstellungen (z. B. Lautstärke); {} wenn Datei fehlt oder defekt ist."""
+    global _read_once
     try:
+        stamp = _stamp(path)
         with open(path, encoding="utf-8") as fh:
-            return dict(json.load(fh).get("settings", {}))
+            data = json.load(fh)
+        _read_once = (path, stamp, data)
+        return dict(data.get("settings", {}))
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
@@ -94,12 +193,15 @@ def _import_nodes(sidebar, nodes, parent):
 def load(path, sidebar):
     """Liest die Datei, legt die Playlists in der Sidebar an und gibt die Library
     (dict: track_id -> Track) zurück. Wirft OSError/ValueError/KeyError/TypeError bei Problemen."""
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = _read(path)
 
     library = {}
     for entry in data.get("tracks", []):
         props = {k: v for k, v in entry.items() if k in TRACK_FIELDS}
+        if "tags" not in props and "/*" in (props.get("comment") or ""):   # ältere Dateien
+            tags, rest = split_comment_tags(props["comment"])
+            if tags:
+                props["tags"], props["comment"] = normalize_genres(";".join(tags)), rest
         copies = [Copy.from_dict(c) for c in entry.get("copies", [])]
         cues = [Cue.from_dict(c) for c in entry.get("cues", [])]
         track = Track(int(entry["id"]), uid=entry.get("uid"), copies=copies, grid=entry.get("grid"),

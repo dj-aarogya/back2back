@@ -1,7 +1,10 @@
 import datetime
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
+import xml.etree.ElementTree as ET
 import sys
 import threading
 
@@ -11,41 +14,58 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
 import artistnames
+import busy
+import inventory
+import inventorydialogs
+import inventoryview
 import autolists
 import importer
 import shortcuts
+import matching
 import storage
 import syncdialog
 import merge3
 import mixxxdb
 import mixxxdialog
 import mixxxsync
+import traktorsync
+import firstrun
+import tips
+import waveform
 import netdialog
 import netsync
 import purchases
+import recordings
 import tidal
 import tidaldialog
 import exportdialog
+import m3udialog
+import navidromeapi as na
+import navidromedialog
 import externalsync
 import keys
 import labelprint
+import labelrender
 import smoketest
 import theme
 from deck import Deck
+import deckcontrols
 from deckcontrols import DeckControls
 from dnd import install_css
-from player import PlayerBar
+from player import DEVICE_SETTING, LATENCY_SETTING, PlayerBar, set_latency_mode
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import CheckTree
-from sourcelist import SourceList, LIBRARY, PLAYLISTS, SYNC, SOURCE_LABELS, is_import_item, is_inside
-from trackbrowser import TrackBrowser
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+                        is_inside, TRACK_DND_PREFIX)
+from trackbrowser import COPY_TAKEOVER, TrackBrowser
 from trackeditor import TrackEditor, _available_height
 
 DATA_FILE = storage.default_path()
+NAVIDROME_DELAY = 60                    # Sekunden Ruhe nach einer Änderung bis zum Auto-Abgleich
 DECK_MIN_HEIGHT = 380                   # Deck-Panel: Höhe, ab der es nicht mehr scrollt
-DECK_SMALLEST = 200                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
+DECK_SMALLEST = 120                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
 
 # Diese Sources bekommen eine Ordnerstruktur Jahr/Monat/Tag nach dem Kaufdatum der Exemplare
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
@@ -76,12 +96,33 @@ def as_float(value, default):
         return default
 
 
+APP_ID = "com.wellenwandler.Back2Back"
+
+
+def install_icon():
+    """Programm-Icon aus icons/hicolor (neben main.py, im Windows-Paket unter _MEIPASS) für alle
+    Fenster. Für Menü und Taskleiste unter Linux sorgt packaging/linux (Starter mit derselben
+    Kennung wie die Anwendung)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    icons = os.path.join(base, "icons")
+    display = Gdk.Display.get_default()
+    if display is not None and os.path.isdir(icons):
+        Gtk.IconTheme.get_for_display(display).add_search_path(icons)
+    Gtk.Window.set_default_icon_name(APP_ID)
+
+
 def on_activate(app):
     install_css()
+    install_icon()
     settings = storage.load_settings(DATA_FILE)     # Fenster, Spalten, Lautstärke, Importordner …
     models.set_color_names(settings.get("color_names"))  # eigene Farbnamen, vor dem Aufbau der Tabelle
     keys.set_format(settings.get("key_format"))                 # Tonart-Darstellung
     theme.apply(settings.get("theme"))                          # hell, dunkel oder wie das System
+    waveform.set_colors(waveform.colors_from(settings))         # Farben der Wellenform
+    tips.install()                                              # Tooltips ausführlich/kurz/aus
+    tips.set_mode(settings.get(tips.SETTING, "full"))
+    theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
+    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -111,33 +152,108 @@ def on_activate(app):
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
+    set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
+    player.set_output_device(settings.get(DEVICE_SETTING, ""))  # greift beim ersten Abspielen
 
     deck = Deck(player)                                         # Cues, Loops und Raster des geladenen Tracks
-    apply_deck_settings(deck, settings)
-    GLib.timeout_add(15, lambda: deck.poll() or True)           # Auto-Loops beim Überschreiten ihres Anfangs
-    player.append(DeckControls(deck, player))                   # Loop- und Memory-Cue-Tasten in der Leiste
-    deck_toggle = Gtk.ToggleButton(label="Deck", tooltip_text="Detailansicht ein-/ausblenden (D)")
-    player.append(deck_toggle)
+    # Deck B (zum Vorbereiten von Übergängen): Lautstärke, Stummschaltung und Ausgabegerät wie
+    # Deck A, gemischt wird mit dem Crossfader. Die Player dienen nur als Wiedergabe; bedient werden
+    # sie über die Deck-Leiste (mixview), ohne numpy/Cairo über die Leiste von Player A.
+    player_b = PlayerBar(default_track=browser.current_track)
+    player_b.set_volume(player.volume)
+    player_b.set_muted(player.muted)
+    player_b.set_output_device(settings.get(DEVICE_SETTING, ""))
+    deck_b = Deck(player_b)
+    decks, players = (deck, deck_b), (player, player_b)
+    active = {"index": 0}                                       # Deck für Editor und Tastenkürzel
+
+    def reset_decks():
+        for d in decks:
+            d.reset()
+
+    def notify_decks():
+        for d in decks:
+            d.notify()
+
+    for d in decks:
+        apply_deck_settings(d, settings)
+    GLib.timeout_add(15, lambda: [d.poll() for d in decks] and True)    # Auto-Loops beim Überschreiten ihres Anfangs
+    deck_toggle = Gtk.ToggleButton(label="Details", tooltip_text="Details des aktiven Decks: Cues, Loops, Beatgrid, Analyse (D)")
     # vexpand=False: sonst gibt das Panel (dessen Inhalt Platz beansprucht) dem Revealer einen
     # Anteil am freien Platz, und die Tabelle schließt nicht mehr bündig mit der Player-Leiste ab
     deck_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP,
                                  vexpand=False, valign=Gtk.Align.END)
     deck_error = None
+    mix_view = None
+
+    def on_mix_volume(value, muted):
+        for p in players:
+            p.set_volume(value)
+            p.set_muted(muted)
+        settings["volume"], settings["muted"] = value, muted
+        schedule_save()
+
+    def on_mix_tempo(index, tempo):
+        values = list(settings.get("deck_tempo") or [{}, {}])[:2]
+        values += [{}] * (2 - len(values))
+        values[index] = tempo
+        settings["deck_tempo"] = values                         # nur auf diesem Gerät
+        schedule_save()
+
+    def on_mix_drop(index, text):
+        """Tracks aus der Tabelle auf eine Deck-Spur gezogen: den ersten dort laden."""
+        if not isinstance(text, str) or not text.startswith(TRACK_DND_PREFIX):
+            return False
+        ids = [int(s) for s in text[len(TRACK_DND_PREFIX):].split(",") if s.isdigit()]
+        lib = browser.library
+        tracks = [lib[i] for i in ids if i in lib]
+        if not tracks:
+            return False
+        GLib.idle_add(lambda: on_deck_requested(None, tracks, index) and False)   # nach dem Drop
+        return True
+
+    def on_mix_window(seconds):
+        settings["deck_zoom"] = seconds                         # nur auf diesem Gerät
+        schedule_save()
+
+    def on_mix_mode(_m, two):
+        settings["two_decks"] = two                             # nur auf diesem Gerät
+        schedule_save()
+
     try:
         from deckpanel import DeckPanel                         # braucht numpy und Cairo
+        from mixview import MixView
+        mix_view = MixView(list(zip(decks, players)), [DeckPanel(d, p) for d, p in zip(decks, players)],
+                           two=settings.get("two_decks", True), details=deck_toggle,
+                           volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
+                           tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
+                           window=settings.get("deck_zoom", 8.0), on_window=on_mix_window,
+                           on_drop=on_mix_drop)
+        mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
+        mix_view.connect("mode-changed", on_mix_mode)
         deck_scroll = Gtk.ScrolledWindow(
-            child=DeckPanel(deck, player), min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
+            child=mix_view.editors, min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
             propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        deck_revealer.set_child(deck_scroll)
+        deck_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        deck_box.append(Gtk.Separator(css_classes=["b2b-line"]))   # Trennlinie zur Tabelle
+        deck_box.append(deck_scroll)
+        deck_revealer.set_child(deck_box)
+        bottom_bar = mix_view                                   # die Decks statt einer Player-Leiste
     except ImportError as err:
         deck_error = str(err)
+        player.append(DeckControls(deck, player))               # Rückfall: Leiste von Player A
+        player.append(deck_toggle)
+        bottom_bar = player
 
     def refresh_groups():
         """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
         owned, gone, all_rows, favorites = [], [], [], []
         undigitized = {}                                        # Format: Tracks ohne Audiodatei
         wanted = []                                             # Tracks mit gesuchtem Exemplar
+        tagged = []                                             # (Tags, Track-id)
         for track in library.values():
+            if track.tags:
+                tagged.append((track.tag_list(), track.id))
             for copy in track.copies:
                 if copy.status == "owned":
                     date = copy.date_purchased or track.date_added      # ohne Kaufdatum: Hinzugefügt
@@ -157,23 +273,39 @@ def on_activate(app):
             if track.favorite:
                 favorites.append((dates, track.genre_list(), track.id))
         gone.sort(key=lambda entry: entry[1] or "", reverse=True)   # innerhalb der Listen: neueste zuerst
+        # Standorte: benutzte und angelegte; jeder benutzte bleibt als Liste, bis man ihn entfernt
+        locations = inventory.locations(library.values(), settings.get(inventory.LOCATIONS_SETTING) or [])
+        if locations != settings.get(inventory.LOCATIONS_SETTING):
+            settings[inventory.LOCATIONS_SETTING] = locations
         sl.rebuild_groups(owned, gone, DATE_SOURCES,
                           library_specs=autolists.time_nodes(all_rows),
                           favorite_specs=autolists.favorites_nodes(favorites),
-                          undigitized=undigitized, wanted=wanted)
+                          undigitized=undigitized, wanted=wanted,
+                          tag_specs=autolists.tag_nodes(tagged), locations=locations)
 
     refresh_groups()
+    hidden = settings.get(HIDDEN_SETTING)
+    if isinstance(hidden, list):                                # von Hand ausgeblendete Sources
+        sl.set_hidden_sources([key for key in hidden if isinstance(key, str)])
     collapsed = settings.get("collapsed_sources")
     if isinstance(collapsed, list):                             # zuletzt eingeklappte Sources
         sl.set_collapsed([key for key in collapsed if isinstance(key, str)])
 
     # ---- Speichern: 1 s nach der letzten Änderung und beim Schließen ----
     pending = {"id": 0}
+    saved_hooks = []                                            # nach jedem Speichern gerufen
 
-    def do_save():
+    def do_save(background=False):
+        """Speichern. background: nur der Schnappschuss im Hauptthread, Schreiben im Hintergrund
+        (geplantes Speichern nach Änderungen); sonst sofort und erst danach zurück."""
         pending["id"] = 0
+        for hook in saved_hooks:
+            hook()
         try:
-            storage.save(DATA_FILE, library, sl, settings)
+            if background:
+                storage.save_in_background(DATA_FILE, library, sl, settings)
+            else:
+                storage.save(DATA_FILE, library, sl, settings)
         except OSError as err:
             print("Speichern fehlgeschlagen:", err)
         return GLib.SOURCE_REMOVE
@@ -188,7 +320,7 @@ def on_activate(app):
     def schedule_save(*_args):
         if pending["id"]:
             GLib.source_remove(pending["id"])
-        pending["id"] = GLib.timeout_add_seconds(1, do_save)
+        pending["id"] = GLib.timeout_add_seconds(1, do_save, True)
 
     def remember_window_state():
         """Fenstergröße, Breite der Seitenleiste, Höhe der Filtertabellen und Spalten merken."""
@@ -206,9 +338,11 @@ def on_activate(app):
         settings["table"] = browser.table_state()
 
     def on_close(_win):
-        player.shutdown()
+        for p in players:
+            p.shutdown()
         sl.shutdown()
         browser.shutdown()
+        inventory_view.shutdown()
         remember_window_state()
         if pending["id"]:
             GLib.source_remove(pending["id"])
@@ -218,15 +352,24 @@ def on_activate(app):
     win.connect("close-request", on_close)
 
     # ---- Änderungen an der Mediathek ----
-    def library_changed():
-        """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen."""
+    def library_changed(check_files=True):
+        """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen.
+        check_files: danach prüfen, ob die Audiodateien noch da sind (nicht nötig, wenn sich nur
+        Angaben wie Favorit oder Tags geändert haben)."""
+        if check_files:                     # allgemeine Änderung: Suchtext/Filterwerte neu ableiten
+            for track in library.values():
+                track.forget_derived()
         refresh_groups()
-        schedule_file_check()
+        if check_files:
+            schedule_file_check()
         item = sl.selected_item() or browser.context
-        if item is not None:
+        if item is not None and item.key == INVENTORY:
+            pass                                                # refresh_inventory zeigt es neu
+        elif item is not None:
             browser.show_item(item, keep_selection=True)
         else:
             browser.clear()
+        refresh_inventory()
         schedule_save()
 
     def show_info(message, detail=""):
@@ -240,8 +383,9 @@ def on_activate(app):
         ids = {t.id for t in tracks}
         folder = settings.get("library_folder", "")
         files = importer.managed_paths(tracks, library, folder) if with_files else []
-        if player.track is not None and player.track in tracks:
-            player.stop()                                       # läuft gerade einer der Tracks
+        for p in players:
+            if p.track is not None and p.track in tracks:
+                p.stop()                                        # läuft gerade einer der Tracks
         for tid in ids:
             library.pop(tid, None)
         sl.remove_track_refs(ids)                               # aus allen Playlists
@@ -257,7 +401,8 @@ def on_activate(app):
                 show_info(f"{trashed} Datei(en) in den Papierkorb gelegt", "\n".join(notes))
 
     def organize(tracks, announce=False):
-        """Sortiert Dateien unter dem Basis-Pfad passend zu ihren Daten neu ein.
+        """Sortiert Dateien unter dem Basis-Pfad passend zu ihren Daten neu ein (im Hintergrund,
+        mit Fortschritt; danach wird die Ansicht neu aufgebaut).
 
         announce=False (nach dem Bearbeiten): nur bei Fehlern eine Meldung.
         announce=True (von Hand ausgelöst): immer eine Zusammenfassung.
@@ -267,22 +412,41 @@ def on_activate(app):
             if announce:
                 show_info("Kein Basis-Pfad gesetzt", "Lege ihn in den Einstellungen fest.")
             return
-        moved, copied, outside, problems = importer.organize_tracks(
-            tracks, folder, copy_outside=announce)
-        if problems or announce:
-            notes = []
-            if copied:
-                notes.append(f"{copied} Datei(en) von außerhalb in den Basis-Pfad kopiert "
-                             "(die Originale bleiben liegen).")
-            if outside:
-                notes.append(f"{outside} Datei(en) fehlen und wurden übersprungen."
-                             if announce else
-                             f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
-                             "und wurden nicht angefasst.")
-            notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
-            title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
-                     else f"{moved} Datei(en) neu einsortiert")
-            show_info(title, "\n".join(notes))
+        tracks = list(tracks)
+        assigned = []
+
+        def work(progress, cancelled):
+            return importer.organize_tracks(
+                tracks, folder, copy_outside=announce, progress=progress, cancelled=cancelled,
+                assign=lambda track, name, value: assigned.append((track, name, value)))
+
+        def done(result, error):
+            for track, name, value in assigned:                 # erst jetzt, im Hauptthread
+                setattr(track, name, value)
+            if assigned:
+                library_changed()
+            if error is not None:
+                show_info("Einsortieren fehlgeschlagen", str(error))
+                return
+            moved, copied, outside, problems = result
+            if problems or announce:
+                notes = []
+                if copied:
+                    notes.append(f"{copied} Datei(en) von außerhalb in den Basis-Pfad kopiert "
+                                 "(die Originale bleiben liegen).")
+                if outside:
+                    notes.append(f"{outside} Datei(en) fehlen und wurden übersprungen."
+                                 if announce else
+                                 f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
+                                 "und wurden nicht angefasst.")
+                if window.cancelled:
+                    notes.append("Abgebrochen; die übrigen Dateien bleiben, wo sie sind.")
+                notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
+                title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
+                         else f"{moved} Datei(en) neu einsortiert")
+                show_info(title, "\n".join(notes))
+
+        window = busy.run(win, "Dateien einsortieren", work, done)
 
     def edit_tracks(tracks):
         def apply(changes):
@@ -314,26 +478,42 @@ def on_activate(app):
 
     def do_import(paths):
         """Importiert Dateien (Ordner werden durchsucht), egal ob per Dialog oder Drag & Drop."""
-        files = importer.collect_audio_files(paths)
-        if not files:
-            show_info("Keine Audiodateien gefunden",
-                      "Unterstützt: " + ", ".join(importer.AUDIO_SUFFIXES))
-            return
-        # Neue Tracks bekommen die Source, in der du gerade bist (sonst "File"),
-        # sofern der Tag "Composer" keine nennt
         ctx = browser.context
         fallback = settings.get("default_format", "file")
         source = (ctx.key if ctx is not None and ctx.key in DATE_SOURCES
                   else fallback if fallback in DATE_SOURCES else "file")
         wants_copy = bool(settings.get("copy_on_import"))
         folder = settings.get("library_folder", "") if wants_copy else ""
-        result = importer.import_paths(
-            files, library, default_format=source, library_folder=folder,
-            artist_exceptions=artistnames.exceptions_from(settings),
-            save_covers=bool(settings.get("save_covers", True)))
+        options = dict(default_format=source, library_folder=folder,
+                       artist_exceptions=artistnames.exceptions_from(settings),
+                       save_covers=bool(settings.get("save_covers", True)))
+
+        def work(progress, cancelled):
+            progress("Suche Audiodateien …", None)
+            files = importer.collect_audio_files(paths)
+            if not files:
+                return None
+            return importer.import_paths(files, library, progress=progress, cancelled=cancelled,
+                                         **options)
+
+        def done(result, error):
+            if error is not None:
+                show_info("Import fehlgeschlagen", str(error))
+            elif result is None:
+                show_info("Keine Audiodateien gefunden",
+                          "Unterstützt: " + ", ".join(importer.AUDIO_SUFFIXES))
+            else:
+                finish_import(result, ctx, source, wants_copy, folder)
+
+        busy.run(win, "Dateien importieren", work, done)
+
+    def finish_import(result, ctx, source, wants_copy, folder):
+        """Importierte Tracks in die Mediathek (und die offene Playlist) übernehmen."""
         tracks, new, have_tags, problems = (result.tracks, result.new, result.have_tags,
                                             result.problems)
         for track in new:
+            if track.id in library:                             # inzwischen vergeben (Import lief im Hintergrund)
+                track.id = max(library) + 1
             library[track.id] = track
         copied = sum(1 for track in new if track.origin)
 
@@ -362,6 +542,8 @@ def on_activate(app):
         if not have_tags:
             notes.append("Ohne das Modul mutagen (python3-mutagen) wurden nur die "
                          "Dateinamen als Titel übernommen" + (" und nichts kopiert." if folder else "."))
+        if result.cancelled:
+            notes.append("Abgebrochen; die übrigen Dateien wurden nicht importiert.")
         show_info(f"{len(new)} Track(s) importiert", "\n".join(notes))
 
     backup_folder = os.path.join(os.path.dirname(DATA_FILE), "backups")
@@ -404,7 +586,7 @@ def on_activate(app):
                 diff = externalsync.diff_playlists(storage._export_nodes(folder), nodes)
                 sl.sync_tree(folder, nodes)
                 made = f"\n{diff.summary()} („Abgleich → {folder.title}“)."
-        deck.reset()                                            # geladener Track: Cues/Raster neu zeigen
+        reset_decks()                                           # geladene Tracks: Cues/Raster neu zeigen
         library_changed()
         counts = {}
         for change in changes:
@@ -414,30 +596,54 @@ def on_activate(app):
                    or "Keine Track-Änderungen.") + made +
                   f"\nSicherung vorher: {backup}")
 
-    def start_sync(kind):
+    def start_sync(kind, path=None, auto=False):
         def existing_playlists(kind):
             folder = sl.import_folder(kind)
             return storage._export_nodes(folder) if folder is not None else None
 
+        def unchanged(was_auto):
+            schedule_save()                                     # Stand der XML-Datei merken
+            if was_auto and not auto_quiet.get("quiet"):
+                show_info(f"Automatisch mit {syncdialog.TITLES[kind]} abgeglichen",
+                          f"Nichts zu übernehmen: die Mediathek ist auf dem Stand der "
+                          f"{syncdialog.XML_NAMES[kind]}.")
+
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
-                         existing_playlists=existing_playlists)
+                         existing_playlists=existing_playlists, path=path, auto=auto,
+                         on_unchanged=unchanged)
+
+    auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
+
+    def check_xml(kind):
+        """Beim Start: Ist die gemerkte rekordbox.xml, collection.nml bzw. iTunes-Mediathek neuer als beim letzten
+        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen."""
+        mode = syncdialog.auto_mode(settings, kind)
+        if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
+            return GLib.SOURCE_REMOVE
+        path = syncdialog.saved_xml(settings, kind)
+        start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
+        return GLib.SOURCE_REMOVE
 
     # ---- Abgleich mit Mixxx ----
     mixxx_base_file = os.path.join(os.path.dirname(DATA_FILE), "mixxx-abgleich.json")
 
-    def mixxx_tree(more=None, marks=None):
+    def mixxx_tree(more=None, marks=None, side=mixxxdialog.MIXXX):
         """Auswahl der Einträge, die als Playlists nach Mixxx gehen (Häkchen wie beim Stick-Export).
         Standard: alles unter „Playlists“; „Abgleich → Mixxx“ fehlt. more: auch die übrigen Sources
-        (Experteneinstellung „Weitere Listen exportieren“); None = wie gespeichert."""
+        (Experteneinstellung „Weitere Listen zeigen“); None = wie gespeichert. side: Mixxx oder
+        Traktor (eigene Häkchen, ohne „Abgleich → Traktor“)."""
         playlists = sl.sources[PLAYLISTS]
         if more is None:
-            more = mixxxdialog.saved_options(settings)["more_lists"]
+            more = mixxxdialog.saved_options(settings, side)["more_lists"]
         return CheckTree(
-            sl.visible_sources() if more else [playlists],
-            settings.get("mixxx_marks") if marks is None else marks,
+            sl.visible_sources(include_hidden=True) if more else [playlists],
+            settings.get(side.marks) if marks is None else marks,
             default=lambda source: source is playlists,
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
-                               and item.title == mixxxsync.IMPORT_FOLDER))   # „Abgleich → Mixxx“
+                               and item.title == side.import_folder))        # „Abgleich → Mixxx“
+
+    def traktor_tree(more=None, marks=None):
+        return mixxx_tree(more, marks, mixxxdialog.traktor_side())
 
     def our_playlists(tree=None):
         """[(Pfad-Tupel, Track-ids, schreibgeschützt?)] der angehakten Einträge (siehe mixxx_tree).
@@ -501,18 +707,26 @@ def on_activate(app):
 
         dialog.open(win, None, done)
 
+    def read_mixxx(path, then, title="Mixxx-Datenbank nicht lesbar"):
+        """Liest die Mixxx-Datenbank im Hintergrund; then(mdata) danach im Hauptthread."""
+        def done(mdata, error):
+            if error is not None:
+                show_info(title, f"{path}\n{error}")
+            else:
+                then(mdata)
+        busy.run(win, "Mixxx-Datenbank lesen", lambda progress, _c: (
+            progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
+            cancellable=False)
+
     def open_mixxx(path):
-        try:
-            mdata = mixxxdb.read(path)
-        except (ValueError, OSError, sqlite3.Error) as err:
-            show_info("Mixxx-Datenbank nicht lesbar", f"{path}\n{err}")
-            return
-        base = mixxxsync.load_base(mixxx_base_file, path)
-        folder = sl.import_folder("mixxx")
-        mixxxdialog.MixxxWindow(win, library, mixxx_tree, our_playlists, mdata, base, settings,
-                                lambda plan, opts: apply_mixxx(plan, opts, base),
-                                mixxxdb.is_running,
-                                storage._export_nodes(folder) if folder is not None else None).present()
+        def show(mdata):
+            base = mixxxsync.load_base(mixxx_base_file, path)
+            folder = sl.import_folder("mixxx")
+            mixxxdialog.MixxxWindow(win, library, mixxx_tree, our_playlists, mdata, base, settings,
+                                    lambda plan, opts: apply_mixxx(plan, opts, base),
+                                    mixxxdb.is_running,
+                                    storage._export_nodes(folder) if folder is not None else None).present()
+        read_mixxx(path, show)
 
     def auto_mixxx(announce=False):
         """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
@@ -520,46 +734,80 @@ def on_activate(app):
         title = "Automatischer Abgleich mit Mixxx übersprungen"
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
         if not path:
-            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich).")
+            show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich → Mixxx).")
             return GLib.SOURCE_REMOVE
         if mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
             return GLib.SOURCE_REMOVE
-        base = mixxxsync.load_base(mixxx_base_file, path)
-        try:
-            mdata = mixxxdb.read(path)
-        except (ValueError, OSError, sqlite3.Error) as err:
-            show_info(title, f"Mixxx-Datenbank nicht lesbar: {path}\n{err}")
-            return GLib.SOURCE_REMOVE
-        opts = mixxxdialog.saved_options(settings)
-        folder = sl.import_folder("mixxx")
-        plan = mixxxsync.plan(library, our_playlists(), mdata, base, opts,
-                              storage._export_nodes(folder) if folder is not None else None)
-        if plan.has_changes():
-            apply_mixxx(plan, opts, base, auto=True)
-        elif announce:
-            show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
+
+        def go(mdata):
+            base = mixxxsync.load_base(mixxx_base_file, path)
+            opts = mixxxdialog.saved_options(settings)
+            folder = sl.import_folder("mixxx")
+            plan = mixxxsync.plan(library, our_playlists(), mdata, base, opts,
+                                  storage._export_nodes(folder) if folder is not None else None)
+            if plan.has_changes():
+                apply_mixxx(plan, opts, base, auto=True)
+            elif announce:
+                show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
+        read_mixxx(path, go, title)
         return GLib.SOURCE_REMOVE
 
-    def apply_mixxx(plan, opts, base, auto=False):
-        if mixxxdb.is_running():
-            show_info("Abgleich abgebrochen", "Mixxx läuft. Bitte Mixxx beenden und erneut abgleichen.")
+    def two_way(kind, backend=None):
+        """Was beim Abgleich in beide Richtungen je Gegenseite anders ist (Mixxx oder Traktor)."""
+        if kind == "traktor":
+            return {"kind": kind, "name": "Traktor", "running": traktorsync.is_running,
+                    "base_file": traktor_base_file, "tree": traktor_tree, "backend": backend,
+                    "backup": lambda base: traktorsync.backup(base["db"], os.path.join(backup_folder, "traktor")),
+                    "errors": (OSError, ET.ParseError)}
+        return {"kind": "mixxx", "name": "Mixxx", "running": mixxxdb.is_running, "base_file": mixxx_base_file,
+                "tree": mixxx_tree, "backend": None,
+                "backup": lambda base: mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx")),
+                "errors": (OSError, sqlite3.Error)}
+
+    def apply_mixxx(plan, opts, base, auto=False, side=None):
+        """Neue Tracks aus Mixxx erst im Hintergrund lesen (Fortschritt), dann abgleichen.
+        side: two_way(...) der Gegenseite (Standard Mixxx)."""
+        side = side or two_way("mixxx")
+        name = side["name"]
+        if side["running"]():
+            show_info("Abgleich abgebrochen", f"{name} läuft. Bitte {name} beenden und erneut abgleichen.")
+            return
+        paths = [mt.location for mt in plan.from_mixxx]
+        if not paths:
+            execute_mixxx(plan, opts, base, [], auto, side)
+            return
+        options = dict(default_format=settings.get("default_format", "file"),
+                       artist_exceptions=artistnames.exceptions_from(settings),
+                       save_covers=bool(settings.get("save_covers", True)))
+
+        def done(result, error):
+            if error is not None:
+                show_info(f"Abgleich mit {name} fehlgeschlagen", f"Neue Tracks nicht lesbar: {error}")
+            else:
+                execute_mixxx(plan, opts, base, result.new, auto, side)
+        busy.run(win, f"Neue Tracks aus {name}", lambda progress, _c: importer.import_paths(
+            paths, library, progress=progress, **options), done, cancellable=False)
+
+    def execute_mixxx(plan, opts, base, new_tracks, auto=False, side=None):
+        side = side or two_way("mixxx")
+        name, kind = side["name"], side["kind"]
+        if side["running"]():
+            show_info("Abgleich abgebrochen", f"{name} läuft. Bitte {name} beenden und erneut abgleichen.")
             return
         try:
             backup = make_backup()
-            mixxx_backup = mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx"))
-        except (OSError, sqlite3.Error) as err:
+            their_backup = side["backup"](base)
+        except side["errors"] as err:
             show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
             return
 
-        def import_tracks(paths):
-            result = importer.import_paths(
-                paths, library, default_format=settings.get("default_format", "file"),
-                artist_exceptions=artistnames.exceptions_from(settings),
-                save_covers=bool(settings.get("save_covers", True)))
-            for track in result.new:
+        def import_tracks(_paths):
+            for track in new_tracks:                            # schon im Hintergrund gelesen
+                if track.id in library:
+                    track.id = max(library) + 1
                 library[track.id] = track
-            return result.new
+            return new_tracks
 
         def set_playlist(path, ids, in_mixxx):
             item = playlist_at(path)
@@ -571,33 +819,85 @@ def on_activate(app):
                 sl.emit("playlist-changed", item)
 
         def import_tree(nodes):
-            folder = sl.import_folder("mixxx", create=bool(nodes))
+            folder = sl.import_folder(kind, create=bool(nodes))
             if folder is not None:
                 sl.sync_tree(folder, nodes)
 
         try:
             report, new_base = mixxxsync.execute(plan, library, base, opts, import_tracks,
-                                                 set_playlist, import_tree)
-        except (OSError, sqlite3.Error) as err:
+                                                 set_playlist, import_tree, backend=side["backend"])
+        except side["errors"] as err:
             library_changed()
-            show_info("Abgleich mit Mixxx fehlgeschlagen",
-                      f"{err}\nMixxx blieb unverändert; Sicherungen: {backup}, {mixxx_backup}")
+            show_info(f"Abgleich mit {name} fehlgeschlagen",
+                      f"{err}\n{name} blieb unverändert; Sicherungen: {backup}, {their_backup}")
             return
-        new_base = mixxxsync.finish_playlists(new_base, our_playlists(), library, report["present"])
-        sl.set_sync_lists("mixxx", {"missing": [t.id for t in library.values()
-                                                if t.id not in report["present"] and not t.is_wanted()]})
+        new_base = mixxxsync.finish_playlists(new_base, our_playlists(side["tree"]()), library, report["present"])
+        sl.set_sync_lists(kind, {"missing": [t.id for t in library.values()
+                                             if t.id not in report["present"] and not t.is_wanted()]})
+        if kind == "traktor":                                   # die eigene Änderung ist kein „neuer Stand“
+            try:
+                settings[syncdialog.TRAKTOR_XML_SETTING] = base["db"]
+                settings[syncdialog.TRAKTOR_MTIME_SETTING] = os.path.getmtime(base["db"])
+            except OSError:
+                pass
         try:
             save_now()                                          # erst die Mediathek, dann der Stand
-            mixxxsync.save_base(mixxx_base_file, new_base)
+            mixxxsync.save_base(side["base_file"], new_base)
         except OSError as err:
-            print("Mediathek oder Stand des Mixxx-Abgleichs nicht gespeichert:", err)
-        deck.reset()
+            print(f"Mediathek oder Stand des {name}-Abgleichs nicht gespeichert:", err)
+        reset_decks()
         library_changed()
-        show_info("Automatisch mit Mixxx abgeglichen" if auto else "Abgleich mit Mixxx angewendet",
-                  f"Aus Mixxx übernommen: {report['pull']} Feld(er), nach Mixxx geschrieben: "
-                  f"{report['push']} Feld(er)\nNeu in Mixxx: {report['created']} · neu in der "
+        show_info(f"Automatisch mit {name} abgeglichen" if auto else f"Abgleich mit {name} angewendet",
+                  f"Aus {name} übernommen: {report['pull']} Feld(er), nach {name} geschrieben: "
+                  f"{report['push']} Feld(er)\nNeu in {name}: {report['created']} · neu in der "
                   f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
-                  f"Sicherungen vorher: {backup}\n{mixxx_backup}")
+                  f"Sicherungen vorher: {backup}\n{their_backup}")
+
+    # ---- Abgleich mit Traktor in beide Richtungen (collection.nml) ----
+    traktor_base_file = os.path.join(os.path.dirname(DATA_FILE), "traktor-abgleich.json")
+
+    def start_traktor_both():
+        path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
+        if path:
+            open_traktor_both(path)
+            return
+        dialog = Gtk.FileDialog(title="Traktor-Sammlung (collection.nml) wählen")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        nml_filter = Gtk.FileFilter(name="Traktor-Sammlung")
+        nml_filter.add_suffix("nml")
+        filters.append(nml_filter)
+        dialog.set_filters(filters)
+
+        def done(dlg, result):
+            try:
+                gfile = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if gfile.get_path():
+                settings[syncdialog.TRAKTOR_XML_SETTING] = gfile.get_path()
+                schedule_save()
+                open_traktor_both(gfile.get_path())
+
+        dialog.open(win, None, done)
+
+    def open_traktor_both(path):
+        def done(data, error):
+            if error is not None:
+                show_info("collection.nml nicht lesbar", f"{path}\n{error}")
+                return
+            base = mixxxsync.load_base(traktor_base_file, path)
+            backend = traktorsync.make_backend(data)
+            side = mixxxdialog.traktor_side(backend)
+            folder = sl.import_folder("traktor")
+            mixxxdialog.MixxxWindow(win, library, traktor_tree, our_playlists, data, base, settings,
+                                    lambda plan, opts: apply_mixxx(plan, opts, base,
+                                                                   side=two_way("traktor", backend)),
+                                    traktorsync.is_running,
+                                    storage._export_nodes(folder) if folder is not None else None,
+                                    side=side).present()
+        busy.run(win, "collection.nml lesen", lambda progress, _c: (
+            progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
+            cancellable=False)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
     file_check = {"id": 0, "generation": 0}
@@ -703,7 +1003,7 @@ def on_activate(app):
         if not folders:
             if ask:
                 show_info("Neue Käufe übernehmen",
-                          "Bitte zuerst in den Einstellungen (Reiter „Käufe“) mindestens einen "
+                          "Bitte zuerst in den Einstellungen („Abgleich → Download-Ordner“) mindestens einen "
                           "Download-Ordner wählen.")
                 open_preferences(tab="purchases")
             return GLib.SOURCE_REMOVE
@@ -754,47 +1054,84 @@ def on_activate(app):
         except OSError as err:
             print("Liste der übernommenen Käufe nicht gespeichert:", err)
 
+    taking = {"purchases": False}                               # Käufe laufen gerade (Aufnahmen warten)
+
     def process_purchases(files, seen, announce):
+        """Dateien lesen, zuordnen und kopieren im Hintergrund; danach im Hauptthread übernehmen."""
+        taking["purchases"] = True
         shop_of = dict((path, shop) for shop, path in files)
-        result = importer.import_paths(
-            [path for _shop, path in files], library, default_format="file",
-            artist_exceptions=artistnames.exceptions_from(settings), save_covers=False)
         base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
-        added, fulfilled, problems = [], [], list(result.problems)
-        duplicates, completed = 0, 0
-        for track in result.new:
-            source = track.path
-            shop = shop_of.get(source, "")
-            date = purchases.purchase_date(source)
-            wanted = purchases.find_wanted(
-                track, [t for t in library.values() if t.has_wanted_copy()])
-            existing = None if wanted is not None else purchases.find_existing(
-                track, [t for t in library.values() if not t.is_wanted()] + added)
-            if existing is not None:                            # schon da (z. B. früher von Hand importiert)
-                duplicates += 1
-                completed += purchases.complete(existing, shop, date)
-                continue
-            if base:                                            # wie beim Import: in den Basis-Pfad
-                try:
-                    dest = importer.copy_into_library(source, track, base)
-                except OSError as err:
-                    problems.append(f"{os.path.basename(source)}: {err}")
+        exceptions = artistnames.exceptions_from(settings)
+        save_covers = settings.get("save_covers", True)
+        wanted_tracks = [t for t in library.values() if t.has_wanted_copy()]
+        owned_tracks = [t for t in library.values() if not t.is_wanted()]
+
+        def work(progress, cancelled):
+            result = importer.import_paths(
+                [path for _shop, path in files], library, default_format="file",
+                artist_exceptions=exceptions, save_covers=False, progress=progress, cancelled=cancelled)
+            steps, problems, new_tracks = [], list(result.problems), []
+            for number, track in enumerate(result.new):
+                progress(f"Übernehme {number + 1} von {len(result.new)}: {track.artist} – {track.title}",
+                         number / max(len(result.new), 1))
+                source = track.path
+                shop = shop_of.get(source, "")
+                date = purchases.purchase_date(source)
+                wanted = purchases.find_wanted(track, wanted_tracks)
+                existing = None if wanted is not None else purchases.find_existing(
+                    track, owned_tracks + new_tracks)
+                if existing is not None:                        # schon da (z. B. früher von Hand importiert)
+                    steps.append(("complete", existing, track, shop, date))
+                    continue
+                if base:                                        # wie beim Import: in den Basis-Pfad
+                    try:
+                        dest = importer.copy_into_library(source, track, base)
+                    except OSError as err:
+                        problems.append(f"{os.path.basename(source)}: {err}")
+                    else:
+                        if dest != source:
+                            track.origin, track.path = source, dest
+                if save_covers and not os.path.exists(os.path.join(os.path.dirname(track.path), "cover.png")):
+                    cover = importer.read_cover(source)
+                    if cover:
+                        importer.save_embedded_cover(cover, os.path.dirname(track.path))
+                if wanted is not None:
+                    wanted_tracks.remove(wanted)                # nicht zweimal erfüllen
+                    steps.append(("fulfil", wanted, track, shop, date))
                 else:
-                    if dest != source:
-                        track.origin, track.path = source, dest
-            if settings.get("save_covers", True) and not os.path.exists(
-                    os.path.join(os.path.dirname(track.path), "cover.png")):
-                cover = importer.read_cover(source)
-                if cover:
-                    importer.save_embedded_cover(cover, os.path.dirname(track.path))
-            if wanted is not None:
-                purchases.fulfil(wanted, track, shop, date)
-                fulfilled.append(wanted)
+                    new_tracks.append(track)
+                    steps.append(("add", None, track, shop, date))
+            return result, steps, problems
+
+        def done(outcome, error):
+            taking["purchases"] = False
+            if error is not None:
+                show_info("Käufe übernehmen fehlgeschlagen", str(error))
+                return
+            finish_purchases(files, seen, announce, *outcome)
+
+        busy.run(win, "Neue Käufe übernehmen", work, done)
+
+    def finish_purchases(files, seen, announce, result, steps, problems):
+        added, fulfilled = [], []
+        duplicates, completed = 0, 0
+        for kind, other, track, shop, date in steps:
+            if kind == "complete":
+                duplicates += 1
+                completed += purchases.complete(other, shop, date)
+            elif kind == "fulfil":
+                purchases.fulfil(other, track, shop, date)
+                fulfilled.append(other)
             else:
                 track.copies = [purchases.purchase_copy(track, shop, date)]
                 track.update_summary()
+                if track.id in library:                         # inzwischen vergeben
+                    track.id = max(library) + 1
                 library[track.id] = track
                 added.append(track)
+        if result.cancelled:                                    # nicht gelesene Dateien bleiben „neu“
+            done_paths = {p for t in result.tracks for p in (t.path, t.origin) if p}
+            files = [(shop, path) for shop, path in files if path in done_paths]
         seen.update(path for _shop, path in files)
         remember_seen(seen)
         if added or fulfilled or completed:
@@ -814,6 +1151,156 @@ def on_activate(app):
         show_info("Neue Käufe übernommen" if announce else "Neue Käufe automatisch übernommen",
                   "\n".join(lines))
 
+    # ---- Vinyl-Aufnahmen (recordings.py) ----
+    recordings_file = os.path.join(os.path.dirname(DATA_FILE), "vinyl-aufnahmen.json")
+
+    def take_recordings(ask=True):
+        """Neue Dateien im Vinyl-Aufnahmeordner übernehmen. ask: erst nachfragen und auch melden,
+        wenn nichts Neues da ist (sonst nur melden, was übernommen wurde)."""
+        if taking["purchases"]:                                  # erst die Käufe fertig werden lassen
+            GLib.timeout_add(1000, lambda: take_recordings(ask))
+            return GLib.SOURCE_REMOVE
+        folder = recordings.folder_from(settings)
+        if not folder:
+            if ask:
+                show_info("Vinyl-Aufnahmen übernehmen",
+                          "Bitte zuerst in den Einstellungen („Abgleich → Download-Ordner“) den "
+                          "Vinyl-Aufnahmeordner wählen.")
+                open_preferences(tab="purchases")
+            return GLib.SOURCE_REMOVE
+        seen = purchases.load_seen(recordings_file)
+        files = recordings.find_new(folder, seen)
+        if not files:
+            if ask:
+                show_info("Vinyl-Aufnahmen übernehmen", "Im Vinyl-Aufnahmeordner ist nichts Neues.")
+            return GLib.SOURCE_REMOVE
+        if not ask:
+            process_recordings(files, seen, announce=False)
+            return GLib.SOURCE_REMOVE
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"{len(files)} neue Aufnahme(n) im Vinyl-Aufnahmeordner")
+        dialog.set_detail("„Übernehmen“ gibt passenden Vinyl-Tracks ohne Datei die Aufnahme und legt "
+                          "für die übrigen neue Vinyl-Tracks an. „Als bekannt merken“ übernimmt "
+                          "nichts.\n\n" + recordings.TAG_HINT)
+        dialog.set_buttons(["Abbrechen", "Als bekannt merken", "Übernehmen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(2)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                seen.update(files)
+                remember_recordings(seen)
+            elif choice == 2:
+                process_recordings(files, seen, announce=True)
+        dialog.choose(win, None, done)
+        return GLib.SOURCE_REMOVE
+
+    def remember_recordings(seen):
+        try:
+            purchases.save_seen(recordings_file, seen)
+        except OSError as err:
+            print("Liste der übernommenen Vinyl-Aufnahmen nicht gespeichert:", err)
+
+    def process_recordings(files, seen, announce):
+        """Dateien lesen, zuordnen und kopieren im Hintergrund; danach im Hauptthread übernehmen."""
+        base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
+        exceptions = artistnames.exceptions_from(settings)
+        save_covers = settings.get("save_covers", True)
+        existing = list(library.values())
+
+        def work(progress, cancelled):
+            result = importer.import_paths(
+                files, library, default_format="vinyl", artist_exceptions=exceptions,
+                save_covers=False, progress=progress, cancelled=cancelled)
+            steps, problems, new_tracks = [], list(result.problems), []
+            for number, track in enumerate(result.new):
+                progress(f"Übernehme {number + 1} von {len(result.new)}: {track.artist} – {track.title}",
+                         number / max(len(result.new), 1))
+                kind, other = recordings.decide(track, existing + new_tracks)
+                if kind == "skip":
+                    steps.append(("skip", other, track))
+                    continue
+                source = track.path
+                if base:                                        # wie beim Import: in den Basis-Pfad
+                    try:
+                        dest = importer.copy_into_library(source, track, base)
+                    except OSError as err:
+                        problems.append(f"{os.path.basename(source)}: {err}")
+                    else:
+                        if dest != source:
+                            track.origin, track.path = source, dest
+                if save_covers and not os.path.exists(os.path.join(os.path.dirname(track.path), "cover.png")):
+                    cover = importer.read_cover(source)
+                    if cover:
+                        importer.save_embedded_cover(cover, os.path.dirname(track.path))
+                if kind == "attach":
+                    existing.remove(other)                      # nicht zweimal zuordnen
+                    steps.append(("attach", other, track))
+                else:
+                    new_tracks.append(track)
+                    steps.append(("new", None, track))
+            return result, steps, problems
+
+        def done(outcome, error):
+            if error is not None:
+                show_info("Vinyl-Aufnahmen übernehmen fehlgeschlagen", str(error))
+                return
+            finish_recordings(files, seen, announce, *outcome)
+
+        busy.run(win, "Vinyl-Aufnahmen übernehmen", work, done)
+
+    def finish_recordings(files, seen, announce, result, steps, problems):
+        attached, added, skipped, unclear = [], [], [], []
+        for kind, other, track in steps:
+            if kind == "attach":
+                recordings.attach(other, track)
+                attached.append(other)
+            elif kind == "new":
+                track.copies = [recordings.vinyl_copy(track)]
+                track.update_summary()
+                if track.id in library:                         # inzwischen vergeben
+                    track.id = max(library) + 1
+                library[track.id] = track
+                added.append(track)
+        for kind, others, track in steps:                       # nach dem Anlegen: Ids stehen fest
+            if kind == "skip":
+                skipped.append(track)
+                unclear += [t.id for t in others if t.id in library and t.id not in unclear]
+        if unclear:
+            folder = sl.import_folder(recordings.SYNC_KIND)
+            before = sl.sync_lists(folder).get("ambiguous", []) if folder is not None else []
+            sl.set_sync_lists(recordings.SYNC_KIND,
+                              {"ambiguous": before + [i for i in unclear if i not in before]})
+        if result.cancelled:                                    # nicht gelesene Dateien bleiben „neu“
+            done_paths = {p for t in result.tracks for p in (t.path, t.origin) if p}
+            files = [path for path in files if path in done_paths]
+        seen.update(files)
+        remember_recordings(seen)
+        if attached or added or unclear:
+            library_changed()
+        if not announce and not (attached or added or skipped):
+            return
+        lines = [f"Datei für vorhandene Vinyl-Tracks: {len(attached)}"]
+        lines += [f"  {t.artist} – {t.title}" for t in attached[:10]]
+        lines.append(f"Neu als Vinyl-Track: {len(added)}")
+        if skipped:
+            lines.append(f"Übersprungen (Track hat schon eine Datei oder Zuordnung unklar): {len(skipped)} "
+                         "– siehe „Abgleich → Vinyl-Aufnahmen → Unklar zugeordnet“")
+            lines += [f"  {os.path.basename(t.path)}" for t in skipped[:10]]
+        known = len(files) - len(result.new)
+        if known:
+            lines.append(f"Schon in der Mediathek: {known}")
+        bare = sum(1 for t in result.new if recordings.untagged(t))
+        if bare:
+            lines.append(f"Ohne Artist-Tag: {bare}. " + recordings.TAG_HINT)
+        lines += problems[:5]
+        show_info("Vinyl-Aufnahmen übernommen" if announce else "Vinyl-Aufnahmen automatisch übernommen",
+                  "\n".join(lines))
+
     # ---- Abgleich mit Tidal ----
     tidal_token_file = os.path.join(os.path.dirname(DATA_FILE), "tidal-anmeldung.json")
 
@@ -821,7 +1308,7 @@ def on_activate(app):
         client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
         if not client_id:
             show_info("Mit Tidal abgleichen",
-                      "Bitte zuerst in den Einstellungen (Reiter „Tidal“) die Client-ID aus dem "
+                      "Bitte zuerst in den Einstellungen („Abgleich → Tidal“) die Client-ID aus dem "
                       "Tidal-Entwicklerportal eintragen.")
             open_preferences(tab="tidal")
             return
@@ -916,7 +1403,8 @@ def on_activate(app):
     def tidal_tree():
         """Auswahl der Playlists, die nach Tidal gehen (anfangs keine); „Abgleich → Tidal“ fehlt."""
         return CheckTree(
-            sl.visible_sources(), settings.get(tidal.MARKS_SETTING), default=lambda source: False,
+            sl.visible_sources(include_hidden=True), settings.get(tidal.MARKS_SETTING),
+            default=lambda source: False,
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
                                and item.title == externalsync.IMPORT_FOLDERS["tidal"]))
 
@@ -1017,7 +1505,7 @@ def on_activate(app):
         folder, audio, base_path = net_paths()
         if not folder or not os.path.isdir(folder):
             show_info("Im Netzwerk abgleichen",
-                      "Bitte zuerst in den Einstellungen (Reiter „Netzwerk“) den Austauschordner wählen"
+                      "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
                       + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
             open_preferences(tab="network")
             return
@@ -1100,7 +1588,7 @@ def on_activate(app):
             return None
         finally:
             netsync.release_lock(folder, device)
-        deck.reset()
+        reset_decks()
         library_changed()
         pulled, pushed = plan.track_changes()
         text = (f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
@@ -1118,42 +1606,262 @@ def on_activate(app):
         if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
             keys.set_format(settings.get("key_format"))
             browser.refresh_keys()
-        apply_deck_settings(deck, settings)
-        deck.notify()
+        for d in decks:
+            apply_deck_settings(d, settings)
+        notify_decks()
         shortcut_manager._reload()
+        sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
-            win, library, sl.visible_sources(), browser._tracks_for,
+            win, library, sl.visible_sources(include_hidden=True), browser._tracks_for,
             sl.sources.get(PLAYLISTS), settings, schedule_save).present()
 
-    def open_preferences(_button=None, tab="general"):
+    def skip_navidrome_lists(item):
+        return (item.parent_item is sl.sources[SYNC]
+                and item.title == externalsync.IMPORT_FOLDERS["navidrome"])
+
+    # ---- Navidrome: Abgleich von Hand (Fenster) und automatisch ----
+    navi_state_file = os.path.join(os.path.dirname(DATA_FILE), "navidrome-abgleich.json")
+    navi = {"busy": False, "timer": 0, "fingerprint": None}
+
+    def navidrome_entries():
+        tree = navidromedialog.selection(sl.visible_sources(include_hidden=True), settings,
+                                         sl.sources.get(PLAYLISTS), skip_navidrome_lists)
+        return navidromedialog.entries(tree, sl.sources.get(PLAYLISTS), browser._tracks_for)
+
+    def navidrome_fingerprint():
+        """Prüfsumme über alles, was der Abgleich nach Navidrome bringt (Auswahl, Playlists,
+        Favoriten, Bewertungen): nach Änderungen nur abgleichen, wenn sie sich geändert hat."""
+        digest = hashlib.sha1()
+        for name, tracks in navidrome_entries():
+            digest.update(f"{name}\0{[t.id for t in tracks]}\n".encode())
+        for track in library.values():
+            if track.path and (track.favorite or track.rating):
+                digest.update(f"{track.id}:{int(track.favorite)}{track.rating};".encode())
+        return digest.hexdigest()
+
+    def load_navidrome_state(key):
+        try:
+            with open(navi_state_file, encoding="utf-8") as fh:
+                data = json.load(fh).get(key) or {}
+            return {int(tid): (bool(v[0]), int(v[1])) for tid, v in data.items()}
+        except (OSError, ValueError, AttributeError, TypeError, IndexError):
+            return {}
+
+    def save_navidrome_state(key, base):
+        try:
+            with open(navi_state_file, encoding="utf-8") as fh:
+                data = json.load(fh)
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data[key] = {str(tid): [fav, stars] for tid, (fav, stars) in base.items()}
+        tmp = navi_state_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, navi_state_file)
+
+    def navidrome_sync(entries, progress=None, done=None):
+        """Abgleich im Hintergrund; done(Ergebnis, Fehler) danach im Hauptthread (Fehler: die
+        NavidromeError). False, wenn schon einer läuft oder kein Server eingerichtet ist."""
+        if navi["busy"] or not na.configured(settings):
+            return False
+        navi["busy"] = True
+        url, user = settings.get(na.URL_SETTING, ""), settings.get(na.USER_SETTING, "")
+        client = na.Client(url, user, settings.get(na.AUTH_SETTING))
+        key = na.owner_key(url, user)
+        owned_all = dict(settings.get(na.OWNED_SETTING) or {})
+        plain_entries = [(name, [na.plain(t) for t in tracks]) for name, tracks in entries]
+        tracks = [na.plain(t) for t in library.values() if t.path]
+        options = {"scan": bool(settings.get(na.SCAN_SETTING, False)),
+                   "ratings": bool(settings.get(na.RATINGS_SETTING, True)),
+                   "import": bool(settings.get(na.IMPORT_SETTING, True))}
+        base = load_navidrome_state(key)
+
+        def work():
+            try:
+                result, error = na.run(client, plain_entries, tracks, dict(owned_all.get(key) or {}),
+                                       base, options, progress), None
+            except na.NavidromeError as err:
+                result, error = None, err
+            except Exception as err:                            # unerwartet: Meldung statt Absturz
+                result, error = None, na.NavidromeError(f"{type(err).__name__}: {err}")
+            GLib.idle_add(finish, result, error)
+
+        def finish(result, error):
+            navi["busy"] = False
+            if result is not None:
+                owned_all[key] = result["owned"]
+                settings[na.OWNED_SETTING] = owned_all
+                apply_navidrome(result, key)
+                navi["fingerprint"] = navidrome_fingerprint()
+            if done is not None:
+                done(result, error)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def apply_navidrome(result, key):
+        """Ergebnis übernehmen: Listen, Playlists aus Navidrome, Favoriten und Bewertungen."""
+        sl.set_sync_lists("navidrome", {"missing": result["missing"], "ambiguous": result["ambiguous"]})
+        imported = result.get("imported")
+        nodes = [{"type": "playlist", "title": name, "track_ids": ids}
+                 for name, ids in (imported or {}).get("lists", [])]
+        folder = sl.import_folder("navidrome", create=bool(nodes))
+        if folder is not None:
+            sl.sync_tree(folder, nodes)
+            if folder.children.get_n_items() == 0:
+                sl.remove_item(folder)
+        ratings = result.get("ratings")
+        if ratings:
+            for tid, (fav, stars) in ratings["here"].items():
+                track = library.get(tid)
+                if track is not None:
+                    track.favorite, track.rating = fav, stars
+        library_changed()
+        if ratings:
+            try:
+                save_now()                                      # erst die Mediathek, dann der Stand
+                save_navidrome_state(key, ratings["base"])
+            except OSError as err:
+                print("Mediathek oder Stand des Navidrome-Abgleichs nicht gespeichert:", err)
+
+    def auto_navidrome(announce=False):
+        """Automatischer Abgleich mit der gemerkten Auswahl, ohne Fenster. Ist der Server nicht
+        erreichbar (z. B. unterwegs), bleibt es still; andere Fehler werden gemeldet."""
+        navi["timer"] = 0
+
+        def done(result, error):
+            if error is not None:
+                if announce or not error.offline:
+                    show_info("Automatischer Abgleich mit Navidrome fehlgeschlagen", str(error))
+                else:
+                    print("Navidrome nicht erreichbar:", error)
+            elif announce:
+                show_info("Mit Navidrome abgeglichen", na.summary(result))
+
+        if not navidrome_sync(navidrome_entries(), done=done) and not navi["busy"]:
+            if announce:
+                show_info("Automatischer Abgleich mit Navidrome",
+                          "Bitte zuerst in den Einstellungen („Abgleich → Navidrome“) den Server eintragen.")
+        return GLib.SOURCE_REMOVE
+
+    def navidrome_after_save():
+        """Nach Änderungen (beim Speichern): in einer Minute abgleichen, wenn sich etwas für
+        Navidrome geändert hat."""
+        if settings.get(na.AUTO_SETTING) != "changes" or not na.configured(settings):
+            return
+        if navi["timer"]:
+            GLib.source_remove(navi["timer"])
+
+        def check():
+            navi["timer"] = 0
+            if navi["busy"]:                                    # später noch einmal
+                navi["timer"] = GLib.timeout_add_seconds(NAVIDROME_DELAY, check)
+            elif navidrome_fingerprint() != navi["fingerprint"]:
+                auto_navidrome()
+            return GLib.SOURCE_REMOVE
+        navi["timer"] = GLib.timeout_add_seconds(NAVIDROME_DELAY, check)
+
+    saved_hooks.append(navidrome_after_save)
+
+    def open_navidrome(_button=None):
+        """Playlists mit einem Navidrome-Server abgleichen (Server usw. in den Einstellungen)."""
+        window = navidromedialog.NavidromeWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save, navidrome_sync,
+            skip=skip_navidrome_lists,
+            open_settings=lambda: open_preferences(tab="navidrome", parent=window,
+                                                   after=window.settings_changed))
+        window.present()
+
+    def open_playlist_export(_button=None):
+        m3udialog.PlaylistExportWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save,
+            skip=skip_navidrome_lists).present()
+
+    def open_preferences(_button=None, tab="general", parent=None, after=None):
+        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach dem Sichern."""
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
+            navi_auto_before = settings.get(na.AUTO_SETTING, "off")
             shops_before = {shop for shop, _f in purchases.folders_from(settings)}
+            recordings_before = recordings.folder_from(settings)
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
             settings.update(values)
             models.set_color_names(settings.get("color_names"))
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
+            waveform.set_colors(waveform.colors_from(settings))
+            tips.set_mode(settings.get(tips.SETTING, "full"))
+            refresh_header_menus()
+            theme.set_text_scale(settings.get("text_scale", 100))
+            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
+            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
             if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
                 keys.set_format(settings.get("key_format"))
                 browser.refresh_keys()
-                deck.notify()
+                notify_decks()
             if before != (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                           settings.get("deck_analyze_key")):
-                apply_deck_settings(deck, settings)             # nur wenn geändert (Deck-Wahl bleibt sonst)
-                deck.notify()
+                for d in decks:                                 # nur wenn geändert (Deck-Wahl bleibt sonst)
+                    apply_deck_settings(d, settings)
+                notify_decks()
             browser.set_organize_enabled(bool(settings.get("library_folder")))
+            set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
+            for p in players:
+                p.set_output_device(settings.get(DEVICE_SETTING, ""))
             schedule_save()
             if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
                 GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
+            if recordings.folder_from(settings) and recordings.folder_from(settings) != recordings_before:
+                GLib.idle_add(take_recordings)                  # neuer Aufnahmeordner: gleich ansehen
             if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
+            if settings.get(na.AUTO_SETTING, "off") != "off" and navi_auto_before == "off" \
+                    and na.configured(settings):
+                GLib.idle_add(lambda: auto_navidrome(announce=True))   # gleich zum ersten Mal
+            if after is not None:
+                after()
 
-        PreferencesWindow(win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree).present()
+        PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
+                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup,
+                          on_setup=open_setup).present()
+
+    def open_setup():
+        """Einrichtungs-Assistent (firstrun): Medium, genutzte Programme, Tonart."""
+        def done(values):
+            settings.update(values)
+            if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+                keys.set_format(settings.get("key_format"))
+                browser.refresh_keys()
+                notify_decks()
+            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+            browser.set_organize_enabled(bool(settings.get("library_folder")))
+            refresh_header_menus()
+            schedule_save()
+
+        first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
+                      "itunes": "sync_itunes", "tidal": "sync_tidal", "navidrome": "sync_navidrome",
+                      "purchases": "take_purchases", "recordings": "take_recordings"}
+        def first_sync_of(part):
+            """Erster Abgleich aus dem Assistenten: mit dem dort eingetragenen Pfad, ohne Dateiwahl."""
+            path = syncdialog.saved_xml(settings, part) if part in syncdialog.XML_KEYS else None
+            if path:
+                start_sync(part, path=path)
+            else:
+                run_menu(first_sync[part])
+
+        ready = {"tidal": lambda: bool((settings.get(tidal.CLIENT_SETTING) or "").strip()),
+                 "navidrome": lambda: na.configured(settings)}
+        firstrun.SetupWindow(
+            win, settings, done, start_sync=first_sync_of,
+            open_settings=lambda window, tab, after: open_preferences(tab=tab, parent=window, after=after),
+            service_ready=lambda part: part in ready and ready[part]()).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")
@@ -1228,7 +1936,15 @@ def on_activate(app):
         dialog.choose(win, None, done)
 
     # ---- Verbindungen ----
-    sl.connect("item-selected", lambda w, item: browser.show_item(item))
+    def on_item_selected(_w, item):
+        if item is not None and item.key == INVENTORY:
+            main_stack.set_visible_child(inventory_view)
+            refresh_inventory()
+            return
+        main_stack.set_visible_child(browser)
+        browser.show_item(item)
+
+    sl.connect("item-selected", on_item_selected)
 
     def on_playlist_changed(_w, playlist):
         # anzeigen, falls die Playlist (oder ein Ordner darüber) gerade offen ist
@@ -1245,8 +1961,98 @@ def on_activate(app):
     sl.connect("item-removed", on_removed)
     sl.connect("item-renamed", schedule_save)
     sl.connect("structure-changed", schedule_save)
+
+    def on_hidden_changed(_sl):
+        settings[HIDDEN_SETTING] = sl.hidden_sources()
+        schedule_save()
+
+    sl.connect("hidden-changed", on_hidden_changed)
+
+    # ---- Tags in der ganzen Mediathek umbenennen oder entfernen (Rechtsklick unter „Tags“) ----
+    def tagged_tracks(tag):
+        key = tag.casefold()
+        return [t for t in library.values() if any(x.casefold() == key for x in t.tag_list())]
+
+    def change_tag(old, new):
+        if models.rename_tag(library.values(), old, new):
+            library_changed()
+
+    def ask_tag_rename(tag):
+        count = len(tagged_tracks(tag))
+        dialog = Gtk.Window(title="Tag umbenennen", modal=True, resizable=False, transient_for=win)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14,
+                      margin_bottom=14, margin_start=14, margin_end=14)
+        box.append(Gtk.Label(xalign=0, label=f"„{tag}“ in {count} Track{'' if count == 1 else 's'} "
+                                             "umbenennen in:"))
+        entry = Gtk.Entry(text=tag, width_chars=32, activates_default=True)
+        box.append(entry)
+        hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Abbrechen")
+        ok = Gtk.Button(label="Umbenennen", css_classes=["suggested-action"])
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+        dialog.set_default_widget(ok)
+        known = {t.casefold(): t for t in browser.all_tags()}
+
+        def update(*_a):
+            new = models.clean_tag(entry.get_text())
+            other = known.get(new.casefold()) if new.casefold() != tag.casefold() else None
+            hint.set_label(f"„{other}“ gibt es schon: beide Tags werden zusammengeführt." if other
+                           else "")
+            hint.set_visible(bool(other))
+            ok.set_label("Zusammenführen" if other else "Umbenennen")
+            ok.set_sensitive(bool(new) and new != tag)
+
+        def apply(*_a):
+            new = models.clean_tag(entry.get_text())
+            if not new or new == tag:
+                return
+            dialog.close()
+            change_tag(tag, new)
+
+        entry.connect("changed", update)
+        ok.connect("clicked", apply)
+        cancel.connect("clicked", lambda *_a: dialog.close())
+        update()
+        dialog.present()
+        entry.grab_focus()
+        inst_tag_dialog["window"] = dialog              # für Tests
+
+    inst_tag_dialog = {}
+
+    def ask_tag_remove(tag):
+        count = len(tagged_tracks(tag))
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"Tag „{tag}“ entfernen?")
+        dialog.set_detail(f"Der Tag wird aus {count} Track{'' if count == 1 else 's'} entfernt. "
+                          "Die Tracks selbst bleiben.")
+        dialog.set_buttons(["Abbrechen", "Entfernen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                change_tag(tag, "")
+
+        dialog.choose(win, None, done)
+
+    def on_tag_requested(_sl, action, tag):
+        (ask_tag_rename if action == "rename" else ask_tag_remove)(tag)
+
+    sl.connect("tag-requested", on_tag_requested)
     browser.connect("playlist-edited", schedule_save)
-    browser.connect("tracks-edited", lambda w, tracks: library_changed())   # Favoriten ändern Listen
+    # Favoriten, Exemplare, Tags ändern Listen der Seitenleiste; die Dateien bleiben dieselben
+    browser.connect("tracks-edited", lambda w, tracks: library_changed(check_files=False))
+    browser.connect("tracks-retouched", schedule_save)              # Bewertung, Farbe: nur speichern
 
     def on_organize_requested(_w, tracks):
         organize(tracks, announce=True)
@@ -1302,16 +2108,228 @@ def on_activate(app):
 
     browser.connect("artists-requested", on_artists_requested)
 
-    def on_analyze_requested(_w, tracks):
+    def all_tracks():
+        return list(library.values())
+
+    # ---- Inventar (inventory.py, inventoryview.py, inventorydialogs.py) ----
+    def refresh_inventory():
+        inventory_view.set_locations(settings.get(inventory.LOCATIONS_SETTING) or [])
+        if main_stack.get_visible_child() is inventory_view:
+            inventory_view.set_location(sl.location_of(sl.selected_item()))
+            inventory_view.show_tracks(all_tracks())
+
+    def units_touched(units):
+        for track in inventory.tracks_of(units):
+            track.update_summary()
+        library_changed()
+
+    def on_inventory_edit(units):
+        copies = [c for u in units for c in u.copies]
+
+        def done(changes):
+            for copy in copies:
+                copy.apply(changes)
+            units_touched(units)
+
+        inventorydialogs.CopiesEditor(win, copies, done, albums=len(units)).present()
+
+    def on_inventory_dispose(units):
+        resolved = inventory.resolved([u for u in units if u.status == "owned"])
+        if not resolved:
+            return
+
+        def done(plan):
+            for copy, change in plan:
+                copy.apply(change)
+            units_touched(units)
+
+        inventorydialogs.DisposeDialog(win, resolved, done).present()
+
+    def on_inventory_show(units):
+        tracks = inventory.tracks_of(units)
+        if sl.select_source(LIBRARY) and not browser.select_tracks(tracks):
+            show_info("Tracks nicht in der Mediathek",
+                      "Die Tracks stehen nur auf der Wunschliste (Source „Mediathek“ zeigt sie nicht).")
+
+    def on_inventory_add(units, fmt):
+        """Den Tracks jeder Zeile ein neues Exemplar im Format fmt geben; Label, Kat.-Nr.,
+        Erscheinungsdatum, Kaufdatum und Händler kommen vom Exemplar der Zeile."""
+        for unit in units:
+            for track, copy in zip(unit.tracks, unit.copies):
+                values = {name: getattr(copy, name) for name in COPY_TAKEOVER}
+                track.copies.append(Copy(format=fmt, **values))
+        units_touched(units)
+
+    def set_location(units, name):
+        for unit in units:
+            for copy in unit.copies:
+                copy.location = name
+        units_touched(units)
+
+    def on_inventory_locate(units, name):
+        if name == inventoryview.NEW_LOCATION:
+            ask_location_name("", lambda new: (add_location(new), set_location(units, new)))
+        else:
+            set_location(units, name)
+
+    def add_location(name):
+        names = settings.get(inventory.LOCATIONS_SETTING) or []
+        settings[inventory.LOCATIONS_SETTING] = inventory.locations([], names + [name])
+
+    def ask_location_name(old, on_name):
+        """Fragt nach dem Namen eines Standorts (neu: old ""); on_name(Name) nach OK."""
+        known = {inventory.location_key(n): n for n in settings.get(inventory.LOCATIONS_SETTING) or []}
+        dialog = Gtk.Window(title="Standort umbenennen" if old else "Neuer Standort", modal=True,
+                            resizable=False, transient_for=win)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=14,
+                      margin_bottom=14, margin_start=14, margin_end=14)
+        box.append(Gtk.Label(xalign=0, label=f"„{old}“ umbenennen in:" if old else
+                             "Name des Standorts (z. B. Stapel Flohmarkt, Kiste 3, Regal A):"))
+        entry = Gtk.Entry(text=old, width_chars=32, activates_default=True)
+        box.append(entry)
+        hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=44, visible=False)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Abbrechen")
+        ok = Gtk.Button(label="Umbenennen" if old else "Anlegen", css_classes=["suggested-action"])
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+        dialog.set_default_widget(ok)
+
+        def update(*_a):
+            new = inventory.clean_location(entry.get_text())
+            other = known.get(inventory.location_key(new))
+            same = inventory.location_key(new) == inventory.location_key(old)
+            merge = bool(old) and other is not None and not same
+            hint.set_label(f"„{other}“ gibt es schon: beide Standorte werden zusammengeführt." if merge
+                           else "")
+            hint.set_visible(merge)
+            ok.set_label("Zusammenführen" if merge else ("Umbenennen" if old else "Anlegen"))
+            ok.set_sensitive(bool(new) and new != old)
+
+        def apply(*_a):
+            new = inventory.clean_location(entry.get_text())
+            if not new or new == old:
+                return
+            dialog.close()
+            if inventory.location_key(new) != inventory.location_key(old):
+                new = known.get(inventory.location_key(new), new)    # vorhandene Schreibweise
+            on_name(new)
+
+        entry.connect("changed", update)
+        ok.connect("clicked", apply)
+        cancel.connect("clicked", lambda *_a: dialog.close())
+        update()
+        dialog.present()
+        entry.grab_focus()
+        inst_location_dialog["window"] = dialog         # für Tests
+
+    inst_location_dialog = {}
+
+    def copies_at(name):
+        key = inventory.location_key(name)
+        return [c for t in library.values() for c in t.copies if inventory.location_key(c.location) == key]
+
+    def rename_location(old, new):
+        for copy in copies_at(old):
+            copy.location = new
+        names = [n for n in settings.get(inventory.LOCATIONS_SETTING) or []
+                 if inventory.location_key(n) != inventory.location_key(old)]
+        settings[inventory.LOCATIONS_SETTING] = inventory.locations([], names + [new])
+        library_changed()
+        sl.select_location(new)
+
+    def remove_location(name):
+        count = len({id(t) for t in library.values() for c in t.copies
+                     if inventory.location_key(c.location) == inventory.location_key(name)})
+
+        def apply():
+            for copy in copies_at(name):
+                copy.location = ""
+            settings[inventory.LOCATIONS_SETTING] = [
+                n for n in settings.get(inventory.LOCATIONS_SETTING) or []
+                if inventory.location_key(n) != inventory.location_key(name)]
+            library_changed()
+
+        if not count:
+            apply()
+            return
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"Standort „{name}“ entfernen?")
+        dialog.set_detail(f"Die Exemplare an {count} Track{'' if count == 1 else 's'} verlieren diesen "
+                          "Standort. Die Exemplare selbst bleiben.")
+        dialog.set_buttons(["Abbrechen", "Entfernen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                apply()
+
+        dialog.choose(win, None, done)
+
+    def on_location_requested(_sl, action, name):
+        if action == "new":
+            ask_location_name("", lambda new: (add_location(new), library_changed(), sl.select_location(new)))
+        elif action == "rename":
+            ask_location_name(name, lambda new: rename_location(name, new))
+        elif action == "remove":
+            remove_location(name)
+
+    sl.connect("location-requested", on_location_requested)
+    sl.connect("location-dropped", lambda _sl, name: inventory_view.drag_units
+               and set_location(inventory_view.drag_units, name))
+
+    def on_inventory_requested(_w, tracks):
+        """Track-Kontextmenü „Im Inventar zeigen“: die Album-Exemplare der Tracks markieren."""
+        if sl.select_source(INVENTORY):
+            inventory_view.reveal_tracks(tracks)
+
+    browser.connect("inventory-requested", on_inventory_requested)
+
+    def on_inventory_labels(units):
+        """Labels für genau die markierten Album-Exemplare (Inhalt „Alben“)."""
+        albums = [labelrender.AlbumItem(u.tracks, u.copies[0]) for u in units]
+        labelprint.LabelPrintWindow(win, inventory.tracks_of(units), settings, schedule_save,
+                                    albums=albums).present()
+
+    inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
+                                                 on_inventory_dispose, on_inventory_show,
+                                                 on_inventory_add, on_inventory_locate,
+                                                 on_inventory_labels)
+
+    def on_deck_requested(_w, tracks, index):
+        """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die
+        Deck-Leiste (numpy/Cairo fehlen) gibt es nur Deck A, dann klappt der Editor auf."""
         track = tracks[0]
         if not track.path or not os.path.isfile(track.path):
             show_info("Keine Audiodatei", "Der Track hat keine (auffindbare) Audiodatei.")
             return
-        if player.track is not track:
-            player.load_track(track)                            # pausiert laden
-        deck_toggle.set_active(True)
+        if mix_view is None:
+            index = 0
+        elif index == 1:
+            mix_view.set_two(True)                              # Deck B einblenden
+        target = players[index]
+        if target.track is not track:
+            target.load_track(track, start=decks[index].load_start(track))   # pausiert laden
+        if mix_view is not None:
+            mix_view.set_active(index)
+        else:
+            deck_toggle.set_active(True)
 
-    browser.connect("analyze-requested", on_analyze_requested)
+    browser.connect("deck-requested", on_deck_requested)
+
+    def load_selected(index):
+        tracks = browser._selected_tracks()
+        if tracks:
+            on_deck_requested(browser, tracks, index)
 
     def on_labels_requested(_w, tracks):
         labelprint.LabelPrintWindow(win, tracks, settings, schedule_save).present()
@@ -1343,6 +2361,60 @@ def on_activate(app):
             if before and not browser.filters_visible:
                 browser.set_filters_visible(True)
 
+    edit_state = {"on": False, "busy": False}
+
+    def fit_details(*_args):
+        """Bearbeiten-Modus (Details offen): Die Details bekommen den Platz. Passt die Tabelle mit wenigstens drei Zeilen (Mindesthöhe) noch neben die
+        vollständigen Details, bleibt sie mit der Seitenleiste stehen; sonst (kleine Bildschirme)
+        verschwinden beide, und die Details füllen das Fenster und scrollen bei Bedarf in sich.
+        Gerechnet wird mit der jetzigen Fensterhöhe: Ein größeres Mindestmaß würde das Fenster über
+        den Bildschirm wachsen lassen (und es aus der Maximierung holen)."""
+        if deck_error is not None or edit_state["busy"]:
+            return
+        edit_state["busy"] = True
+        try:
+            _layout_edit_mode(deck_toggle.get_active())
+        finally:
+            edit_state["busy"] = False
+
+    def _layout_edit_mode(on):
+        def low(widget):
+            return widget.measure(Gtk.Orientation.VERTICAL, -1)[0]
+        edit_state["on"] = on
+        if not on:                                              # Liste zusammenstellen: wie gewohnt
+            main_stack.set_visible(True)
+            sidebar.set_visible(True)
+            deck_revealer.set_vexpand(False)
+            deck_revealer.set_valign(Gtk.Align.END)
+            deck_scroll.set_vexpand(False)
+            deck_scroll.set_max_content_height(640)
+            deck_scroll.set_min_content_height(DECK_MIN_HEIGHT)
+            return
+        height = win.get_height() or 0
+        if height <= 0 or height > _available_height(win, 0):
+            height = _available_height(win, 40)
+        # Fenster ohne Tabelle und Details: Kopfleiste, Decks, Trennlinien, Rahmen
+        main_stack.set_visible(True)
+        shown = deck_revealer.get_reveal_child()
+        base = low(win) - low(paned) + (2 if shown else 0)
+        # Höhe der ganzen Details bei der Breite, die sie mit Seitenleiste hätten (die Cue-Listen
+        # stehen je nach Breite neben- oder untereinander)
+        width = (win.get_width() or 1000) - paned.get_position() - 24
+        details = mix_view.editors.measure(Gtk.Orientation.VERTICAL, max(400, width))[1] + 2
+        table = low(main_stack)                                 # Suchzeile, Kopf, 3 Zeilen, Statuszeile
+        room = height - base
+        with_table = room - details >= table
+        main_stack.set_visible(with_table)
+        sidebar.set_visible(with_table)
+        deck_revealer.set_vexpand(not with_table)
+        deck_revealer.set_valign(Gtk.Align.END if with_table else Gtk.Align.FILL)
+        deck_scroll.set_vexpand(not with_table)
+        deck_scroll.set_max_content_height(-1)
+        if with_table:                                          # Details ganz, die Tabelle nimmt den Rest
+            deck_scroll.set_min_content_height(max(DECK_SMALLEST, details - 2))
+        else:                                                   # Details füllen, scrollen bei Bedarf
+            deck_scroll.set_min_content_height(DECK_SMALLEST)
+
     def on_deck_toggled(button):
         if deck_error is not None and button.get_active():
             button.set_active(False)
@@ -1351,18 +2423,15 @@ def on_activate(app):
             return
         if button.get_active() and deck_error is None:
             fold_filters(True)                      # beim Schließen erst, wenn das Deck weg ist
-        if button.get_active() and deck_error is None:
-            # Auf kleinen Bildschirmen scrollt das Deck in sich, statt das Fenster über den
-            # Bildschirm hinaus wachsen zu lassen: Platz = Bildschirm minus Kopfleiste, Tabellen
-            # (Mindesthöhe), Player-Leiste und Reserve für Fensterrahmen und Bedienleisten.
-            header_h = header.measure(Gtk.Orientation.VERTICAL, -1)[0]
-            used = (header_h + paned.measure(Gtk.Orientation.VERTICAL, -1)[0]
-                    + player.measure(Gtk.Orientation.VERTICAL, -1)[0] + 80)
-            deck_scroll.set_min_content_height(
-                max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, _available_height(win, used))))
+        fit_details()
         deck_revealer.set_reveal_child(button.get_active())
 
     deck_toggle.connect("toggled", on_deck_toggled)
+    if mix_view is not None:                    # Deck B dazu/weg, Fenstergröße: neu aufteilen
+        mix_view.connect("mode-changed", lambda *_a: fit_details())
+        for prop in ("maximized", "fullscreened", "default-height"):
+            win.connect(f"notify::{prop}", lambda *_a: GLib.idle_add(
+                lambda: (edit_state["on"] and fit_details()) and False))
     deck_revealer.connect("notify::child-revealed",
                           lambda r, _p: None if r.get_child_revealed() else fold_filters(False))
 
@@ -1381,24 +2450,96 @@ def on_activate(app):
             GLib.source_remove(table_refresh["id"])
         table_refresh["id"] = GLib.timeout_add(1500, refresh_table)
 
-    deck.connect(on_dirty=on_deck_dirty)
+    for d in decks:
+        d.connect(on_dirty=on_deck_dirty)
+
+    def set_snap(value):
+        """Einrasten für beide Decks an/aus (Taste Q, Kürzel), gespeichert als „deck_snap“."""
+        for d in decks:
+            d.snap = bool(value)
+        settings["deck_snap"] = bool(value)
+        schedule_save()
+        notify_decks()
+
+    deckcontrols.SNAP["set"] = set_snap
+
+    # Aktionen der Menüs der Kopfleiste (auch als Tastenkürzel, siehe shortcuts.MENU)
+    menu_functions = {
+        "import_files": import_files, "import_folders": import_folders,
+        "take_purchases": take_purchases, "take_recordings": take_recordings, "new_track": new_track,
+        "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": lambda: start_sync("traktor"),
+        "sync_traktor_both": start_traktor_both, "sync_itunes": lambda: start_sync("itunes"),
+        "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
+        "sync_network": start_net, "find_missing": find_missing, "export_usb": open_export,
+        "export_m3u": open_playlist_export, "labels": open_labels}
+    menu_parts = {**shortcuts.MENU, "labels": "labels"}
+
+    def run_menu(name):
+        """Menüeintrag oder sein Kürzel; ungenutzte Programmteile (firstrun) bleiben ohne Wirkung."""
+        part = menu_parts.get(name)
+        if part is None or firstrun.used(settings, part):
+            menu_functions[name]()
 
     # Tastenkürzel (gelten nicht in Textfeldern)
     shortcut_manager = shortcuts.ShortcutManager(win, shortcuts.make_actions(
-        deck, player,
+        shortcuts.Active(lambda: decks[active["index"]]), shortcuts.Active(lambda: players[active["index"]]),
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
-        open_preferences=lambda: open_preferences()),
+        open_preferences=lambda: open_preferences(), open_labels=lambda: run_menu("labels"),
+        load_deck=load_selected,
+        switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
+        zoom=lambda factor: mix_view and mix_view.zoom(factor),
+        sync=lambda: mix_view and mix_view.toggle_sync(active["index"]),
+        snap=lambda: set_snap(not decks[0].snap),
+        keylock=lambda: mix_view is not None and mix_view.strips[active["index"]].keylock.set_active(
+            not mix_view.strips[active["index"]].keylock.get_active()),
+        deck_at=lambda i: decks[i] if i == 0 or (mix_view is not None and mix_view.two) else None,
+        match=lambda: browser.match_button.set_active(not browser.match_button.get_active()),
+        menu={name: (lambda n=name: run_menu(n)) for name in shortcuts.MENU}),
         settings, schedule_save)
+    tips.set_key_lookup(lambda name: "  oder  ".join(
+        shortcuts.pretty(k) for k in shortcut_manager.keys_of(name)))
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
-    browser.connect("track-activated", lambda w, t: player.play_track(t))
-    player.connect("error", lambda w, msg: show_info("Wiedergabe nicht möglich", msg))
+    browser.connect("track-activated", lambda w, t: players[active["index"]].play_track(t))
+
+    # „Passend“: Bezug ist das laufende Deck (Regel in matching.Follower); geprüft wird nur,
+    # solange „Passend“ an ist. Das Tempo zählt auf 0,1 BPM, damit Pitch-Bewegungen nicht bei
+    # jedem Schritt neu filtern.
+    match_follow = matching.Follower()
+    match_timer = {"id": 0}
+
+    def match_reference():
+        count = 2 if (mix_view is not None and mix_view.two) else 1
+        states = [(players[i].mode == "playing", players[i].track) for i in range(count)]
+        index = match_follow.update(states, active["index"])
+        if index is None:
+            return None
+        player = players[index]
+        bpm, key = matching.sounding(player.track, player.rate, player.keylock)
+        return matching.Reference(index, player.track, round(bpm, 1), key)
+
+    def match_tick():
+        browser.set_match_reference(match_reference())
+        return True
+
+    def on_match_toggled(_browser, on):
+        if on and not match_timer["id"]:
+            match_tick()
+            match_timer["id"] = GLib.timeout_add(250, match_tick)
+        elif not on and match_timer["id"]:
+            GLib.source_remove(match_timer["id"])
+            match_timer["id"] = 0
+    browser.connect("match-toggled", on_match_toggled)
+    for p in players:
+        p.connect("error", lambda w, msg: show_info("Wiedergabe nicht möglich", msg))
 
     def on_player_settings(_w):
         settings["volume"] = player.volume
         settings["muted"] = player.muted
+        player_b.set_volume(player.volume)                      # Deck B folgt der Lautstärke von A
+        player_b.set_muted(player.muted)
         schedule_save()
 
     player.connect("settings-changed", on_player_settings)
@@ -1406,40 +2547,72 @@ def on_activate(app):
     # ---- Layout ----
     header = Gtk.HeaderBar()
 
-    def header_menu(label, tooltip, entries):
-        """Knopf mit aufklappender Liste; entries: (Beschriftung, Funktion) oder None (Trennlinie)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        popover = Gtk.Popover(child=box)
-        for entry in entries:
+    header_menus = []                   # (Box, Popover, entries) zum Neuaufbau
+
+    def fill_header_menu(box, popover, entries):
+        """Einträge ungenutzter Programmteile (firstrun) weglassen, doppelte Trennlinien auch;
+        rechts das aktuelle Tastenkürzel."""
+        while box.get_first_child() is not None:
+            box.remove(box.get_first_child())
+        shown = [e for e in entries if e is None or menu_parts.get(e[1]) is None
+                 or firstrun.used(settings, menu_parts[e[1]])]
+        shown = [e for i, e in enumerate(shown) if e is not None or (0 < i < len(shown) - 1
+                                                                      and shown[i + 1] is not None)]
+        for entry in shown:
             if entry is None:
                 box.append(Gtk.Separator())
                 continue
-            text, action = entry
-            button = Gtk.Button(label=text, has_frame=False)
-            button.get_child().set_xalign(0)
-            button.connect("clicked", lambda _b, a=action: (popover.popdown(), a()))
+            text, name = entry
+            row = Gtk.Box(spacing=24)
+            row.append(Gtk.Label(label=text, xalign=0, hexpand=True))
+            keys = shortcut_manager.keys_of(name)
+            if keys:
+                key_label = Gtk.Label(label=shortcuts.pretty_keys(keys), xalign=1)
+                key_label.add_css_class("dim-label")
+                row.append(key_label)
+            button = Gtk.Button(child=row, has_frame=False)
+            button.connect("clicked", lambda _b, n=name: (popover.popdown(), run_menu(n)))
             box.append(button)
+
+    def header_menu(label, tooltip, entries):
+        """Knopf mit aufklappender Liste; entries: (Beschriftung, Aktion aus menu_functions) oder
+        None (Trennlinie). Wird bei jedem Öffnen neu gefüllt (Kürzel, genutzte Programmteile)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        popover = Gtk.Popover(child=box)
+        header_menus.append((box, popover, entries))
+        fill_header_menu(box, popover, entries)
+        popover.connect("show", lambda _p: fill_header_menu(box, popover, entries))
         header.pack_start(Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip))
+
+    def refresh_header_menus():
+        for box, popover, entries in header_menus:
+            fill_header_menu(box, popover, entries)
 
     header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
                        "Track ohne Datei anlegen",
-                [("Dateien importieren …", import_files), ("Ordner importieren …", import_folders),
-                 ("Neue Käufe übernehmen …", take_purchases),
-                 None, ("Neuer Track …", new_track)])
-    header_menu("Abgleich", "Daten mit Rekordbox, iTunes, Mixxx, Tidal oder anderen Geräten abgleichen, "
+                [("Dateien importieren …", "import_files"), ("Ordner importieren …", "import_folders"),
+                 ("Neue Käufe übernehmen …", "take_purchases"),
+                 ("Vinyl-Aufnahmen übernehmen …", "take_recordings"),
+                 None, ("Neuer Track …", "new_track")])
+    header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
-                [("Mit Rekordbox abgleichen …", lambda: start_sync("rekordbox")),
-                 ("Mit iTunes abgleichen …", lambda: start_sync("itunes")),
-                 ("Mit Mixxx abgleichen …", start_mixxx),
-                 ("Mit Tidal abgleichen …", start_tidal), None,
-                 ("Im Netzwerk abgleichen …", start_net), None,
-                 ("Fehlende Dateien suchen …", find_missing)])
+                [("Mit Rekordbox abgleichen …", "sync_rekordbox"),
+                 ("Von Traktor übernehmen …", "sync_traktor"),
+                 ("Mit Traktor abgleichen (beide Richtungen) …", "sync_traktor_both"),
+                 ("Mit iTunes abgleichen …", "sync_itunes"),
+                 ("Mit Mixxx abgleichen …", "sync_mixxx"),
+                 ("Mit Tidal abgleichen …", "sync_tidal"),
+                 ("Mit Navidrome abgleichen …", "sync_navidrome"), None,
+                 ("Im Netzwerk abgleichen …", "sync_network"), None,
+                 ("Fehlende Dateien suchen …", "find_missing")])
     header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", open_export),
-                 ("Labels drucken …", open_labels)])
+                [("USB-Stick (Pioneer) …", "export_usb"),
+                 ("Playlists (M3U) …", "export_m3u"),
+                 ("Labels drucken …", "labels")])
     prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
                               tooltip_text="Einstellungen")
     prefs_button.connect("clicked", open_preferences)
+    tips.bind(prefs_button, "preferences")
     header.pack_end(prefs_button)
     win.set_titlebar(header)
 
@@ -1447,13 +2620,20 @@ def on_activate(app):
     # Das Deck sitzt unter der Tabelle (so breit wie sie), die Seitenleiste behält ihre volle Höhe
     browser.set_vexpand(True)
     right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    right.append(browser)
+    main_stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.NONE)
+    main_stack.add_child(browser)
+    main_stack.add_child(inventory_view)
+    right.append(main_stack)
+    for key in ("collection_list", "collection_shared"):          # vom früheren Stapel
+        settings.pop(key, None)
+    refresh_inventory()                                         # Standort-Menüs
     right.append(deck_revealer)
     paned = Gtk.Paned(start_child=sidebar, end_child=right)
     paned.set_position(as_int(settings.get("sidebar_width"), 240))
     paned.set_resize_start_child(False)
     paned.set_shrink_start_child(False)
     paned.set_vexpand(True)
+    paned.add_css_class("b2b-main")                             # Trennlinie (dnd.CSS)
     browser.set_position(as_int(settings.get("browser_height"), 200))   # Höhe der Filtertabellen
     browser.set_filters_visible(settings.get("browser_filters", True))  # ein- oder ausgeklappt
     browser.apply_table_state(settings.get("table"))                    # Spaltenbreiten, Sortierung
@@ -1467,8 +2647,8 @@ def on_activate(app):
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     root.append(paned)
-    root.append(Gtk.Separator())
-    root.append(player)
+    root.append(Gtk.Separator(css_classes=["b2b-line"]))
+    root.append(bottom_bar)
     win.set_child(root)
 
     # Audiodateien und Ordner aus dem Dateimanager auf das Fenster ziehen = importieren
@@ -1508,13 +2688,21 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
+    if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
+        GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
+    if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
+        GLib.timeout_add(1000, auto_navidrome)
+    GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
+    GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
+    GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
+        GLib.timeout_add(2500, lambda: take_recordings(ask=False))
 
-app = Gtk.Application(application_id="com.wellenwandler.Back2Back")
+app = Gtk.Application(application_id=APP_ID)
 app.connect("activate", on_activate)
 if smoketest.requested(sys.argv):                               # Selbsttest des gebauten Programms
     smoke = smoketest.SmokeTest(sys.argv)

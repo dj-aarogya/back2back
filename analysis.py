@@ -27,6 +27,16 @@ LOW_PHASE_MIN_QUALITY = 2.0   # ab dieser Schärfe bestimmen die Bässe die Lage
 
 
 # ---------- Dekodieren ----------
+def background_priority():
+    """Den aufrufenden Thread niedriger einplanen (nur Linux): Dekodieren und Analysieren sollen
+    der Wiedergabe keine Rechenzeit wegnehmen, sonst setzt der Ton unter Last aus."""
+    try:
+        import threading
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+    except (AttributeError, OSError):
+        pass
+
+
 def decode_mono(path, rate=SR, progress=None):
     """Dekodiert eine Audiodatei mit GStreamer zu Mono-float32 mit der Abtastrate `rate`.
 

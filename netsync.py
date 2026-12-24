@@ -37,14 +37,16 @@ TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration", "date
 FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "Beatgrid",
                 "musical_key": "Tonart", "bpm": "BPM", "rating": "Bewertung", "color": "Farbe",
                 "title": "Titel", "artist": "Artist", "album": "Album", "genre": "Genre",
-                "year": "Erscheinungsjahr", "isrc": "ISRC"}
+                "year": "Erscheinungsjahr", "isrc": "ISRC", "comment": "Kommentar", "tags": "Tags"}
 # Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
 SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
                    "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",
-                   "delete_files", "expert_mode", "export_copy", "export_sync", "key_format",
+                   "delete_files", "expert_mode", "export_copy", "export_sync", "hidden_sources",
+                   "inventory_locations", "key_format",
                    "mp3_offset_ms", "reorganize", "save_covers", "shortcuts",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
-                   "sync_rekordbox", "sync_rekordbox_modes")
+                   "sync_rekordbox", "sync_rekordbox_modes",
+                   "sync_traktor", "sync_traktor_modes", "sync_traktor_both")
 AUDIO_SLACK = 2.0                        # Sekunden Unterschied in der Änderungszeit, die nicht zählen
 
 
@@ -127,9 +129,10 @@ def playlists_with_ids(nodes, id_of):
 def local_state(library, playlist_nodes, settings, base, net_audio=""):
     """Der Stand dieses Geräts im Format des Austauschordners."""
     uid_of = {t.id: t.uid for t in library.values()}
+    shared = {k: settings[k] for k in SHARED_SETTINGS if k in settings}
     return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
-            "settings": {k: settings[k] for k in SHARED_SETTINGS if k in settings}}
+            "settings": shared}
 
 
 def read_json(path):
@@ -305,7 +308,8 @@ def plan(local, remote, base, prefer="ours"):
             continue
         if a is MISSING:
             merged["settings"][key] = b
-            result.settings_pull[key] = b
+            if key in SHARED_SETTINGS:      # sonst (hier nicht geteilt): nur durchreichen
+                result.settings_pull[key] = b
             continue
         action, _c = merge3.decide(base.get("settings", {}).get(key, MISSING), a, b, None, prefer)
         merged["settings"][key] = b if action == PULL else a

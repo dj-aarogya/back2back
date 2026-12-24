@@ -8,6 +8,7 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
 """
 import re
 import dataclasses
+import datetime
 import os
 import uuid
 from dataclasses import dataclass
@@ -18,8 +19,10 @@ from gi.repository import GObject
 import beatgrid
 
 # (Schlüssel, Beschriftung)
-FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Cassette")]
-STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("other", "Andere")]
+FORMATS = [("vinyl", "Vinyl"), ("file", "File"), ("cd", "CD"), ("cassette", "Tape")]
+STATUSES = [("owned", "Im Besitz"), ("wanted", "Gesucht"), ("sold", "Verkauft"), ("gifted", "Verschenkt"),
+            ("lost", "Verloren"), ("other", "Andere")]
+GONE_STATUSES = ("sold", "gifted", "lost", "other")       # abgegeben (Source „Abgegeben“)
 FORMAT_LABELS = dict(FORMATS)
 STATUS_LABELS = dict(STATUSES)
 
@@ -118,6 +121,57 @@ def normalize_genres(text):
     return (GENRE_SEPARATOR + " ").join(parse_genres(text))
 
 
+# Tags (Rekordbox "My Tag"): Rekordbox schreibt sie an den Anfang des Kommentars,
+# "/* Tag1 / Tag2 / Tag3 */ Rest". Hier stehen sie im eigenen Feld, mit Semikolon getrennt.
+TAG_BLOCK = re.compile(r"/\*(.*?)\*/", re.S)
+
+
+def split_comment_tags(text):
+    """"/* A / B */ CAT-1" -> (["A", "B"], "CAT-1"). Ohne Tag-Block: ([], Text)."""
+    text = text or ""
+    tags = []
+    for found in TAG_BLOCK.findall(text):
+        tags.extend(found.split("/"))
+    if not TAG_BLOCK.search(text):
+        return [], text.strip()
+    rest = TAG_BLOCK.sub("", text)
+    rest = "\n".join(line.strip() for line in rest.strip().splitlines()).strip()
+    return parse_genres(GENRE_SEPARATOR.join(tags)), rest
+
+
+def clean_tag(text):
+    """Ein Tag, wie er gespeichert wird: "/" und "*" trennen in Rekordbox den Tag-Block."""
+    return text.replace("/", "-").replace("*", "").replace(GENRE_SEPARATOR, ",").strip()
+
+
+def rename_tag(tracks, old, new):
+    """Tag old (ohne Beachtung der Groß-/Kleinschreibung) in allen Tracks durch new ersetzen,
+    new leer = entfernen. Hat ein Track new schon, wird zusammengeführt. Gibt die geänderten
+    Tracks zurück."""
+    key, new = old.casefold(), clean_tag(new)
+    changed = []
+    for track in tracks:
+        tags = track.tag_list()
+        if not any(t.casefold() == key for t in tags):
+            continue
+        value = normalize_genres(GENRE_SEPARATOR.join(
+            new if t.casefold() == key else t for t in tags if new or t.casefold() != key))
+        if value != track.tags:
+            track.tags = value
+            changed.append(track)
+    return changed
+
+
+def join_comment_tags(tags, comment):
+    """Gegenstück zu split_comment_tags: die Tags wieder als Block vor den Kommentar."""
+    tags = [t.replace("/", "-").replace("*", "") for t in tags if t]
+    comment = (comment or "").strip()
+    if not tags:
+        return comment
+    block = "/* " + " / ".join(tags) + " */"
+    return f"{block} {comment}" if comment else block
+
+
 @dataclass
 class Cue:
     """Cue-Punkt oder Loop eines Tracks (Zeiten in Sekunden)."""
@@ -131,11 +185,22 @@ class Cue:
 
     @classmethod
     def from_dict(cls, data):
-        known = {f.name for f in dataclasses.fields(cls)}
+        known = cls.__dict__.get("_known_fields")             # einmal je Klasse ermitteln
+        if known is None:
+            known = frozenset(f.name for f in dataclasses.fields(cls))
+            setattr(cls, "_known_fields", known)
+        if known.issuperset(data):
+            return cls(**data)
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def to_dict(self):
-        return dataclasses.asdict(self)
+        # nur einfache Werte: so viel schneller als dataclasses.asdict (zählt beim Speichern)
+        names = self.__class__.__dict__.get("_field_names")
+        if names is None:
+            names = tuple(f.name for f in dataclasses.fields(self))
+            setattr(self.__class__, "_field_names", names)
+        values = self.__dict__
+        return {name: values[name] for name in names}
 
 
 @dataclass
@@ -157,11 +222,68 @@ class Copy:
 
     @classmethod
     def from_dict(cls, data):
-        known = {f.name for f in dataclasses.fields(cls)}
+        known = cls.__dict__.get("_known_fields")             # einmal je Klasse ermitteln
+        if known is None:
+            known = frozenset(f.name for f in dataclasses.fields(cls))
+            setattr(cls, "_known_fields", known)
+        if known.issuperset(data):
+            return cls(**data)
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def to_dict(self):
-        return dataclasses.asdict(self)
+        # nur einfache Werte: so viel schneller als dataclasses.asdict (zählt beim Speichern)
+        names = self.__class__.__dict__.get("_field_names")
+        if names is None:
+            names = tuple(f.name for f in dataclasses.fields(self))
+            setattr(self.__class__, "_field_names", names)
+        values = self.__dict__
+        return {name: values[name] for name in names}
+
+    def matches(self, fmt=None, status=None):
+        """Passt das Exemplar zur Auswahl (None = egal)?"""
+        return (fmt is None or self.format == fmt) and (status is None or self.status == status)
+
+    def apply(self, values):
+        """Übernimmt Feldwerte. Wird es dabei abgegeben (verkauft, verschenkt …) und ist kein
+        Abgangsdatum bekannt, gilt heute."""
+        gone_before = self.status in GONE_STATUSES
+        for name, value in values.items():
+            setattr(self, name, value)
+        if self.status in GONE_STATUSES and not gone_before and not self.date_gone \
+                and "date_gone" not in values:
+            self.date_gone = datetime.date.today().isoformat()
+
+
+def split_amount(total, count):
+    """Teilt einen Betrag auf count Exemplare auf (auf den Cent; Rest auf die ersten)."""
+    if count <= 0:
+        return []
+    cents = round(total * 100)
+    share, rest = divmod(cents, count)
+    return [(share + (1 if i < rest else 0)) / 100 for i in range(count)]
+
+
+def _coerce(kind, name, value):
+    """Wert so umwandeln, wie GObject ihn für eine Eigenschaft dieser Art ablegen würde."""
+    if kind is str:
+        if value is None:
+            return ""
+        if type(value) is not str:
+            raise TypeError(name)                           # GObject entscheidet wie bisher
+        return value
+    if kind is bool:
+        return bool(value)
+    if kind is int:
+        if type(value) is not int:
+            if not isinstance(value, (int, float)):         # Text o. Ä.: GObject meldet den Fehler
+                raise TypeError(name)
+            value = int(value)                              # wie GObject: Nachkommastellen fallen weg
+        if name == "rating" and not 0 <= value <= RATING_MAX:
+            raise ValueError(name)
+        return value
+    if not isinstance(value, (int, float)):
+        raise TypeError(name)
+    return float(value)
 
 
 class Track(GObject.Object):
@@ -183,6 +305,8 @@ class Track(GObject.Object):
     date_added = GObject.Property(type=str, default="")        # zur Mediathek hinzugefügt
     year = GObject.Property(type=str, default="")              # Erscheinungsjahr (Original, JJJJ)
     isrc = GObject.Property(type=str, default="")              # International Standard Recording Code
+    comment = GObject.Property(type=str, default="")           # Kommentar (auch mehrzeilig)
+    tags = GObject.Property(type=str, default="")              # Tags, mit Semikolon getrennt
     origin = GObject.Property(type=str, default="")            # Ursprungspfad, falls beim Import kopiert
     bpm = GObject.Property(type=float, default=0.0)
     musical_key = GObject.Property(type=str, default="")       # Tonart
@@ -204,13 +328,35 @@ class Track(GObject.Object):
         self.copies = list(props.pop("copies", []))
         self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
         self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops
+        # Zwischenspeicher für abgeleitete Werte (Suchtext, Filterwerte); leert sich bei jeder
+        # Änderung einer Eigenschaft und nach update_summary (Exemplare), siehe cached()
+        self._derived = {}
+        # Beim Anlegen hört noch niemand zu: Werte direkt ablegen, wo GObject.Property sie
+        # speichert, statt jede Eigenschaft über set_property zu setzen (beim Laden von
+        # 10.000 Tracks sonst über eine Sekunde)
+        store = self.__dict__
         for name, value in props.items():
-            setattr(self, name, value)
-        self.update_summary()
+            kind = _PROP_KINDS.get(name)
+            if kind is None:
+                setattr(self, name, value)              # unbekannt oder abgeleitet: wie bisher
+                continue
+            try:
+                store["_property_helper_" + name] = _coerce(kind, name, value)
+            except (TypeError, ValueError):
+                setattr(self, name, value)              # GObject meldet den Fehler wie bisher
+        self.update_summary(_quiet=True)
+        self.connect("notify", Track._forget_derived)
 
     # ---------- Genres und Cover ----------
     def genre_list(self):
         return parse_genres(self.genre)
+
+    def tag_list(self):
+        return parse_genres(self.tags)
+
+    def comment_with_tags(self, comment=None):
+        """Kommentar mit vorangestelltem Tag-Block, wie Rekordbox ihn schreibt (für Exporte)."""
+        return join_comment_tags(self.tag_list(), self.comment if comment is None else comment)
 
     def artist_list(self):
         """Einzelne Künstler ("Reemco Beekwilder; Tarkno"); leer, wenn nicht gepflegt."""
@@ -220,8 +366,8 @@ class Track(GObject.Object):
         """cover.png im Ordner der Audiodatei, sonst ""."""
         if not self.path:
             return ""
-        candidate = os.path.join(os.path.dirname(self.path), "cover.png")
-        return candidate if os.path.isfile(candidate) else ""
+        import covers                                   # zwischengespeichert je Ordner
+        return covers.cover_in(os.path.dirname(self.path))
 
     def acquisition_dates(self):
         """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (ohne Kaufdatum das
@@ -253,6 +399,9 @@ class Track(GObject.Object):
     def has_gone_copy(self):
         return any(c.status not in ("owned", "wanted") for c in self.copies)
 
+    def copies_matching(self, fmt=None, status=None):
+        return [c for c in self.copies if c.matches(fmt, status)]
+
     def has_wanted_copy(self):
         return any(c.status == "wanted" for c in self.copies)
 
@@ -260,36 +409,69 @@ class Track(GObject.Object):
         """Nur gesucht (alle Exemplare „Gesucht“): steht auf der Wunschliste, nicht in der Mediathek."""
         return bool(self.copies) and all(c.status == "wanted" for c in self.copies)
 
-    def update_summary(self):
-        """Aktualisiert die abgeleiteten Eigenschaften nach Änderungen an den Exemplaren."""
+    @staticmethod
+    def _forget_derived(track, pspec=None):
+        # „#“ (Position in der angezeigten Liste) setzt die Tabelle bei jedem Anzeigen neu;
+        # davon hängt nichts Abgeleitetes ab
+        if pspec is None or pspec.name != "position":
+            track._derived.clear()
+
+    def cached(self, key, compute):
+        """Abgeleiteter Wert aus dem Zwischenspeicher, sonst compute(self) (und merken)."""
+        try:
+            return self._derived[key]
+        except KeyError:
+            value = self._derived[key] = compute(self)
+            return value
+
+    def forget_derived(self):
+        """Zwischenspeicher leeren (nach Änderungen, die keine Eigenschaft melden)."""
+        self._derived.clear()
+
+    def update_summary(self, _quiet=False):
+        """Aktualisiert die abgeleiteten Eigenschaften nach Änderungen an den Exemplaren.
+        _quiet: nur beim Anlegen, Werte ohne Meldung direkt ablegen (siehe __init__)."""
+        self._derived.clear()
         formats = []
         for copy in self.copies:
             if copy.status == "owned" and copy.format not in formats:
                 formats.append(copy.format)
         if formats:
-            self.formats = ", ".join(FORMAT_LABELS.get(f, f) for f in formats)
+            summary = ", ".join(FORMAT_LABELS.get(f, f) for f in formats)
         else:
-            self.formats = ("(gesucht)" if self.is_wanted() else "(abgegeben)") if self.copies else ""
+            summary = ("(gesucht)" if self.is_wanted() else "(abgegeben)") if self.copies else ""
 
         primary = self.primary_copy()
-        self.label = primary.label if primary else ""
-        self.catalog_number = primary.catalog_number if primary else ""
-        self.date_purchased = primary.date_purchased if primary else ""
-        self.date_released = self.year or (primary.date_released if primary else "")
+        values = {
+            "formats": summary,
+            "label": (primary.label if primary else "") or "",
+            "catalog_number": (primary.catalog_number if primary else "") or "",
+            "date_purchased": (primary.date_purchased if primary else "") or "",
+            "date_released": (self.year or (primary.date_released if primary else "")) or "",
+        }
+        if _quiet:
+            for name, value in values.items():
+                self.__dict__["_property_helper_" + name] = _coerce(str, name, value)
+            return
+        for name, value in values.items():
+            if getattr(self, name) != value:              # nur Geändertes melden
+                setattr(self, name, value)
 
     def apply_changes(self, changes):
         """Übernimmt Änderungen aus dem Editor.
 
-        Gewöhnliche Schlüssel sind Eigenschaften des Tracks. "grid" und "cues" kommen aus dem
-        Analysefenster (Raster bzw. Cue-Liste ersetzen). "copies" ersetzt die Liste der
+        Gewöhnliche Schlüssel sind Eigenschaften des Tracks. "grid" und "cues" ersetzen Raster
+        bzw. Cue-Liste. "copies" ersetzt die Liste der
         Exemplare. "primary_copy" (dict) ändert das erste Exemplar (und legt eines an, falls
-        der Track noch keines hat).
+        der Track noch keines hat). "matching_copies" ((Format, Status, dict)) ändert alle
+        Exemplare dieses Formats und Status (None = alle).
         """
         changes = dict(changes)
         copies = changes.pop("copies", None)
         copy_changes = changes.pop("primary_copy", None)
+        matching = changes.pop("matching_copies", None)
         grid_given = "grid" in changes
-        if grid_given:                                 # aus dem Analysefenster
+        if grid_given:
             self.grid = changes.pop("grid")
             if self.grid:
                 changes["bpm"] = round(self.grid["bpm"], 2)
@@ -307,8 +489,11 @@ class Track(GObject.Object):
             if copy is None:
                 copy = Copy()
                 self.copies.append(copy)
-            for name, value in copy_changes.items():
-                setattr(copy, name, value)
+            copy.apply(copy_changes)
+        if matching:
+            fmt, status, values = matching
+            for copy in self.copies_matching(fmt, status):
+                copy.apply(values)
         self.update_summary()
 
 
@@ -324,3 +509,10 @@ def normalize_isrc(text):
     if not cleaned:
         return ""
     return cleaned if ISRC_PATTERN.fullmatch(cleaned) else None
+
+
+# Art jeder gespeicherten Track-Eigenschaft (für das schnelle Anlegen in Track.__init__)
+_GTYPE_KINDS = {GObject.TYPE_STRING: str, GObject.TYPE_BOOLEAN: bool, GObject.TYPE_INT: int,
+                GObject.TYPE_DOUBLE: float}
+_PROP_KINDS = {name: _GTYPE_KINDS[prop.type] for name, prop in vars(Track).items()
+               if isinstance(prop, GObject.Property) and prop.type in _GTYPE_KINDS}

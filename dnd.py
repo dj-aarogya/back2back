@@ -19,9 +19,22 @@ CSS = f"""
                box-shadow: inset 0 0 0 2px {ACCENT}; border-radius: 6px; }}
 .file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
 
+/* Laufender Loop: Loop-Tasten grün (Deck und Deck-Details) */
+button.loop-active, button.loop-active:checked {{ background-image: none; background-color: #2ea043;
+                                                  color: white; }}
+button.loop-active:hover {{ background-color: #3fb950; }}
+
+/* Key-Taste ohne Keylock: verschobene (klingende) Tonart orange */
+button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
+
 /* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}
+
+/* Trennlinien zwischen Seitenleiste, Tabelle, Details und Decks: im dunklen Theme sind die des
+   Themes (dunkler als die Flächen) kaum zu sehen; hier aus der Textfarbe abgeleitet */
+paned.b2b-main > separator, separator.b2b-line {{ background-image: none;
+                                                  background-color: alpha(currentColor, 0.15); }}
 
 /* Platzhalter-Karte am Mauszeiger während eines Drags */
 .drag-card   {{ padding: 4px 10px; border-radius: 6px; }}
@@ -74,7 +87,24 @@ def make_popover(parent, menu):
     popover.set_parent(parent)
     popover.set_has_arrow(False)
     popover.set_halign(Gtk.Align.START)
+    _fit_short_menu(popover)
     return popover
+
+
+def _fit_short_menu(widget):
+    """Das ScrolledWindow im PopoverMenu ist mindestens so hoch wie seine (unsichtbare)
+    Scrollleiste lang sein muss; ein Menü mit nur einem Eintrag bekäme so unten Leerraum, als
+    fehlte ein zweiter. Mit EXTERNAL zählt die Scrollleiste nicht mit (scrollen geht weiter)."""
+    child = widget.get_first_child()
+    while child is not None:
+        if isinstance(child, Gtk.ScrolledWindow):
+            hpolicy, _v = child.get_policy()
+            child.set_policy(hpolicy, Gtk.PolicyType.EXTERNAL)
+            return True
+        if _fit_short_menu(child):
+            return True
+        child = child.get_next_sibling()
+    return False
 
 
 def popup_at(popover, rect):

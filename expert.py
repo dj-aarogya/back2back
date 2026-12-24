@@ -66,17 +66,17 @@ class ExpertGroup:
 
 
 class ExpertSwitch:
-    """Ein Schalter für alle Experteneinstellungen eines Fensters mit Reitern (Einstellungen).
+    """Ein Schalter für alle Experteneinstellungen eines Fensters mit Seitenleiste (Einstellungen).
 
     Expertenwidgets werden mit only() angemeldet und sind nur bei eingeschaltetem Schalter zu
-    sehen (und wenn when() es erlaubt). Je Reiter gibt note(page) einen Hinweis, der erscheint,
+    sehen (und wenn when() es erlaubt). Je Seite gibt note(page) einen Hinweis, der erscheint,
     solange der Schalter aus ist und ein ausgeblendeter Wert dort vom Standard abweicht."""
 
     def __init__(self, active=False):
         self.active = bool(active)
         self._items = []                    # (Widget, when oder None)
-        self._changed = {}                  # Reiter -> [changed-Funktionen]
-        self._notes = {}                    # Reiter -> Hinweis-Label
+        self._changed = {}                  # Seite -> [changed-Funktionen]
+        self._notes = {}                    # Seite -> Hinweis-Label
         self._listeners = []
         self.switch = Gtk.Switch(active=self.active, valign=Gtk.Align.CENTER)
         self.switch.connect("notify::active", self._on_switch)
@@ -86,7 +86,7 @@ class ExpertSwitch:
         label = Gtk.Label(label=TITLE)
         box.append(label)
         box.append(self.switch)
-        box.set_tooltip_text("Selten gebrauchte Einstellungen in allen Reitern ein- oder ausblenden")
+        box.set_tooltip_text("Selten gebrauchte Einstellungen auf allen Seiten ein- oder ausblenden")
         return box
 
     def note(self, page):

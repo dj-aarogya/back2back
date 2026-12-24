@@ -1,16 +1,19 @@
-"""Einfacher Audio-Player auf Basis von GStreamer (playbin).
+"""Audio-Player (ein Deck) auf Basis von GStreamer.
 
-Abspielen, Pause, Stopp und Springen im Track per Schieberegler. GStreamer läuft in
-der GLib-Hauptschleife von GTK, es sind also keine Threads nötig.
+Abspielen, Pause, Stopp, Springen, Schleifen und Tempo. Alle Player spielen über die gemeinsame
+Engine (audioengine): eine Pipeline, ein Mixer, eine Ausgabe, damit mehrere Decks exakt gleich
+schnell laufen. Gesteuert wird aus der GLib-Hauptschleife von GTK.
 Debian/Mint: sudo apt install gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good \
 gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
 """
 import os
+import time
 
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib, GObject, Pango
 
+import audioengine
 import covers
 
 try:
@@ -25,6 +28,61 @@ except (ValueError, ImportError):
 GST_HINT = ("GStreamer ist nicht installiert. Unter Debian/Mint: sudo apt install "
             "gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad "
             "gstreamer1.0-plugins-ugly gstreamer1.0-libav")
+
+
+DEVICE_SETTING = "audio_device"       # Name des Ausgabegeräts, leer = Systemstandard (nur dieses Gerät)
+LATENCY_SETTING = "audio_latency"     # Latenz-Stufe der Wiedergabe (low/normal/high, nur dieses Gerät)
+LATENCY_CHOICES = (("low", "Niedrig"), ("normal", "Normal"), ("high", "Hoch"))
+
+
+def set_latency_mode(mode):
+    """Latenz-Stufe der Wiedergabe (gilt für alle Decks; siehe audioengine.LATENCY_MODES)."""
+    if HAVE_GST:
+        audioengine.set_latency_mode(mode)
+
+
+def _pulse_sinks():
+    """Ausgabegeräte über PulseAudio (auch der Pulse-Dienst von PipeWire): Liste, oder None ohne
+    Pulse-Server. Vorrang vor dem allgemeinen Gerätemonitor: Unter PipeWire liefert der nur noch
+    PipeWire-Geräte, und deren pipewiresink läuft im Takt der Decks nicht sauber (zu schnell,
+    verzerrt, hängt beim Start; Absturz beim Gerätewechsel im Geräteanbieter von PipeWire 1.0)."""
+    factory = Gst.DeviceProviderFactory.find("pulsedeviceprovider")
+    provider = factory.get() if factory is not None else None
+    if provider is None:
+        return None
+    devices = [d for d in provider.get_devices() or [] if d.has_classes("Audio/Sink")]
+    return devices or None
+
+
+def output_devices():
+    """Audio-Ausgabegeräte, die GStreamer kennt: [(Name, Gst.Device)], gleiche Namen durchnummeriert."""
+    if not HAVE_GST:
+        return []
+    devices = _pulse_sinks()
+    if devices is None:
+        monitor = Gst.DeviceMonitor.new()
+        monitor.add_filter("Audio/Sink", None)
+        devices = monitor.get_devices() or []       # fragt die Geräte ab, ohne den Monitor zu starten
+    result, seen = [], {}
+    for device in devices:
+        name = device.get_display_name() or "Gerät"
+        seen[name] = seen.get(name, 0) + 1
+        result.append((name if seen[name] == 1 else f"{name} ({seen[name]})", device))
+    return result
+
+
+def make_sink(name):
+    """Ausgabe-Element für das Gerät `name`; None, wenn es fehlt (dann autoaudiosink). Für den
+    Systemstandard pulsesink, wenn ein Pulse-Server läuft: autoaudiosink nähme je nach System
+    pipewiresink (siehe _pulse_sinks)."""
+    if not name:
+        if Gst.ElementFactory.find("pulsesink") is not None and _pulse_sinks() is not None:
+            return Gst.ElementFactory.make("pulsesink", None)
+        return None
+    for device_name, device in output_devices():
+        if device_name == name:
+            return device.create_element(None)
+    return None
 
 
 def fmt_time(seconds):
@@ -53,16 +111,23 @@ class PlayerBar(Gtk.Box):
                          margin_start=12, margin_end=12)
         self._default_track = default_track     # Funktion: Track für "Abspielen" ohne Titel
         self.track = None
-        self._playbin = None
+        self._channel = None                    # Zweig in der gemeinsamen Engine
+        self._device = ""                       # Ausgabegerät (leer = Systemstandard)
+        self._gain = 1.0                        # zusätzlicher Faktor, z. B. vom Crossfader
+        self._rate = 1.0                        # Tempo (1.0 = Originaltempo, 1.08 = +8 %)
+        self._keylock = True                    # aus: Vinyl-Modus, die Tonhöhe ändert sich mit
+        self._shown = None                      # (Position, Zeitpunkt) der geglätteten Anzeige
         self._mode = "stopped"                  # "playing", "paused" oder "stopped"
         self._tick_id = 0
         self._duration = 0.0                    # Sekunden
-        self._pending_start = None              # Startposition (s), die nach dem Laden angefahren wird
         self._loop = None                       # aktive Schleife: (Start, Ende) in Sekunden
-        self._loop_exit_from = None             # Ende einer eben beendeten Schleife (siehe clear_loop)
         self._volume = 80                       # 0-100 (Regler, wahrnehmungsnah umgerechnet)
         self._muted = False
         self._loading = False                   # unterdrückt Signale bei programmatischem Setzen
+        # Sync: Funktion(Position) -> (Position, Laufzeit, Tempo) oder None. Ist sie gesetzt, beginnt
+        # jedes Abspielen (Play, Cue, Sprung) an der gelieferten Stelle zur gelieferten Laufzeit der
+        # Engine mit dem gelieferten Tempo
+        self.sync_start = None
 
         self.play_button = Gtk.Button(icon_name="media-playback-start-symbolic",
                                       tooltip_text="Abspielen")
@@ -130,10 +195,16 @@ class PlayerBar(Gtk.Box):
         self._update_volume_icon()
 
     def _apply_volume(self):
-        if self._playbin is not None:
+        if self._channel is not None:
             # Regler 0-100 -> Faktor 0-1; kubisch, weil Lautstärke logarithmisch wahrgenommen wird
-            self._playbin.set_property("volume", (self._volume / 100) ** 3)
-            self._playbin.set_property("mute", self._muted)
+            self._channel.set_volume((self._volume / 100) ** 3 * self._gain, self._muted)
+
+    def set_gain(self, gain):
+        """Zusätzlicher Lautstärkefaktor 0–1 (Crossfader), unabhängig vom Regler."""
+        gain = max(0.0, min(1.0, float(gain)))
+        if abs(gain - self._gain) > 1e-4:
+            self._gain = gain
+            self._apply_volume()
 
     def _update_volume_icon(self):
         if self._muted or self._volume == 0:
@@ -165,48 +236,149 @@ class PlayerBar(Gtk.Box):
         self.emit("settings-changed")
 
     # ---------- Engine ----------
-    def _ensure_engine(self):
-        if self._playbin is not None:
-            return True
+    # Alle Player teilen sich eine Pipeline (audioengine): je Track ein Zweig am gemeinsamen Mixer.
+    def _engine(self):
         if not HAVE_GST:
             self.emit("error", GST_HINT)
-            return False
-        playbin = Gst.ElementFactory.make("playbin", "player")
-        if playbin is None:
-            self.emit("error", "Das GStreamer-Element „playbin“ fehlt.\n" + GST_HINT)
-            return False
-        # Albumcover in Tags sind für playbin ein Videostream: ins Leere leiten,
-        # damit kein Videofenster aufgeht
-        fake = Gst.ElementFactory.make("fakesink", "novideo")
-        if fake is not None:
-            playbin.set_property("video-sink", fake)
-        bus = playbin.get_bus()
-        bus.add_signal_watch()
-        bus.connect("message::eos", self._on_eos)
-        bus.connect("message::error", self._on_bus_error)
-        bus.connect("message::async-done", self._on_async_done)
-        bus.connect("message::segment-done", self._on_segment_done)
-        self._playbin = playbin
+            return None
+        missing = audioengine.missing_elements()
+        if missing:
+            self.emit("error", "GStreamer-Elemente fehlen: " + ", ".join(missing) + "\n" + GST_HINT)
+            return None
+        engine = audioengine.get(make_sink)
+        engine.add_player(self)
+        return engine
+
+    def _new_channel(self, path):
+        engine = self._engine()
+        if engine is None:
+            return None
+        channel = audioengine.Channel(engine, path, self._on_eos, self._on_channel_error)
+        self._channel = channel
+        channel.set_keylock(self._keylock)
         self._apply_volume()
-        return True
+        return channel
 
-    def _on_eos(self, bus, message):
-        self.stop()
+    def _drop_channel(self):
+        if self._channel is not None:
+            self._channel.release()
+            self._channel = None
 
-    def _on_async_done(self, bus, message):
-        """Pipeline ist bereit: gewünschte Startposition anfahren und losspielen."""
-        if self._pending_start is None or message.src != self._playbin:
+    def set_output_device(self, name):
+        """Ausgabegerät wählen (Name aus output_devices(), leer = Systemstandard). Gilt für alle
+        Decks (eine gemeinsame Ausgabe); geladene Tracks spielen an derselben Stelle weiter."""
+        name = name or ""
+        if name == self._device:
             return
-        start, self._pending_start = self._pending_start, None
-        self._playbin.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                                  int(start * Gst.SECOND))
-        if self._mode == "playing":
-            self._playbin.set_state(Gst.State.PLAYING)
+        self._device = name
+        if HAVE_GST and not audioengine.missing_elements():
+            audioengine.get(make_sink).set_device(name)
 
-    def _on_bus_error(self, bus, message):
-        err, _debug = message.parse_error()
+    # vom Gerätewechsel der Engine aufgerufen
+    def _engine_snapshot(self):
+        if self.track is None or self._mode == "stopped" or self._channel is None:
+            return None
+        return self.track, self._mode, self.position(), self._loop
+
+    def _engine_drop(self):
+        self._channel = None                     # die Pipeline wird ohnehin neu gebaut
+
+    def _engine_restore(self, state):
+        if state is None:
+            if self.track is not None:
+                self._mode = "stopped"
+                self._update_ui()
+            return
+        track, mode, position, loop = state
+        self._loop = loop
+        self._start(track, position, play=mode == "playing", keep_loop=True)
+
+    def _engine_failed(self, message):
         self.stop()
-        self.emit("error", f"Wiedergabe fehlgeschlagen:\n{err.message}")
+        self.emit("error", f"Wiedergabe fehlgeschlagen:\n{message}")
+
+    # ---------- Tempo ----------
+    @property
+    def rate(self):
+        return self._rate
+
+    @property
+    def keylock(self):
+        return self._keylock
+
+    @staticmethod
+    def keylock_available():
+        """Keylock abschalten (Vinyl-Modus): die Engine rechnet das Tempo dann selbst um."""
+        return audioengine.HAVE_GST
+
+    @staticmethod
+    def tempo_available():
+        return audioengine.tempo_available()
+
+    def set_rate(self, rate):
+        """Tempo setzen (1.0 = Original). Beim Abspielen ohne Unterbrechung: der neue Wert greift,
+        sobald der bereits dekodierte Puffer gespielt ist (Bruchteile einer Sekunde)."""
+        rate = max(0.25, min(4.0, float(rate)))
+        if not self.tempo_available():
+            rate = 1.0
+        if abs(rate - self._rate) < 1e-6:
+            return
+        self._rate = rate
+        if self._channel is None or self._mode != "playing":
+            return                                  # gilt beim nächsten Abspielen
+        if not self._channel.set_rate(rate):
+            self._seek_to(self.position())          # Rückfall: kurzer Sprung an dieselbe Stelle
+
+    def set_keylock(self, on):
+        """Keylock an (Tonhöhe bleibt) oder aus (Vinyl). Beim Abspielen geht es an derselben
+        Stelle im neuen Modus weiter (kurzer Sprung, im Takt wie beim Sync-Start)."""
+        on = bool(on)
+        if on == self._keylock:
+            return
+        self._keylock = on
+        if self._channel is None:
+            return
+        self._channel.set_keylock(on)
+        if self._mode == "playing":
+            self._resume_here()
+
+    def _resume_here(self):
+        """Mit Flush an die aktuelle Stelle springen (Keylock umgeschaltet). Spielt ein anderes
+        Deck, setzt der Ton im Takt dort wieder ein, wo er ohne Sprung wäre: Die Stelle wird für
+        den Zeitpunkt nach dem Vorlauf der Engine vorausberechnet. Allein geht es sofort weiter
+        (die Laufzeit der Pipeline beginnt dann neu, ein Zeitpunkt davor gälte nicht mehr)."""
+        channel = self._channel
+        now = channel.engine.running_time()
+        at = None if now is None else now + channel.engine.margin * 1_000_000   # wie jeder Sprung
+        position = channel.position_at(at) if at is not None else None
+        if position is None:
+            self._seek_to(self.position())
+            return
+        if not channel.engine.others_playing(channel):
+            at = None
+        channel.set_loop(*(self._loop or (None, None)))
+        channel.seek(position, self._rate, True, at, bridge=True)
+
+    def _seek_to(self, seconds, play=None):
+        """Springt (mit Flush) an die Stelle; behält Tempo, Schleife und Abspielzustand."""
+        if self._channel is None:
+            return
+        play = self._mode == "playing" if play is None else play
+        at = None
+        if play and self.sync_start is not None:
+            synced = self.sync_start(seconds)
+            if synced is not None:
+                seconds, at, self._rate = synced
+                seconds = max(0.0, seconds)
+        self._channel.set_loop(*(self._loop or (None, None)))
+        self._channel.seek(seconds, self._rate, play, at)
+
+    def _on_eos(self):
+        self.stop()
+
+    def _on_channel_error(self, message):
+        self.stop()
+        self.emit("error", f"Wiedergabe fehlgeschlagen:\n{message}")
 
     # ---------- Steuerung ----------
     @property
@@ -214,12 +386,48 @@ class PlayerBar(Gtk.Box):
         """"playing", "paused" oder "stopped"."""
         return self._mode
 
+    def running_time(self):
+        """Laufzeit der gemeinsamen Engine (ns; gleiche Uhr für alle Decks) oder None."""
+        if self._channel is None:
+            return None
+        return self._channel.engine.running_time()
+
+    def start_delay(self):
+        """So viele ns nach running_time() kann ein Start frühestens zu hören sein."""
+        if self._channel is None:
+            return 0
+        return self._channel.engine.margin * 1_000_000
+
+    def position_at(self, running):
+        """Position (Sekunden), die zur Laufzeit `running` am Mixer ist – auch kurz in der Zukunft;
+        None, wenn das Deck nicht spielt oder der Start noch nicht so weit ist."""
+        if self._channel is None or self._mode != "playing" or running is None:
+            return None
+        return self._channel.position_at(running)
+
     def position(self):
         """Aktuelle Abspielposition in Sekunden (0, solange nichts geladen ist)."""
-        if self._playbin is None or self._mode == "stopped":
+        if self._channel is None or self._mode == "stopped":
             return 0.0
-        ok, position = self._playbin.query_position(Gst.Format.TIME)
-        return position / Gst.SECOND if ok else 0.0
+        return self._channel.position()
+
+    def display_position(self):
+        """Position für die Anzeige: gleichmäßig weiterlaufend. Die Uhr der Ausgabe springt je nach
+        Gerät in kleinen Schüben; dazwischen wird mit dem Tempo hochgerechnet und sanft an die
+        Meldung angeglichen. Sprünge (Seek, Loop) werden sofort übernommen."""
+        raw = self.position()
+        now = time.monotonic()
+        if self._mode != "playing" or self._shown is None or (
+                self._channel is not None and self._channel.starting()):
+            # vor dem Hörbarwerden nicht hochrechnen: sonst liefe die Anzeige vor und würde
+            # zurückgezogen (wirkt wie verschlepptes Anlaufen)
+            self._shown = (raw, now)
+            return raw
+        last, then = self._shown
+        predicted = last + (now - then) * self._rate
+        shown = raw if abs(raw - predicted) > 0.25 else predicted + (raw - predicted) * 0.08
+        self._shown = (shown, now)
+        return shown
 
     @property
     def duration(self):
@@ -234,72 +442,43 @@ class PlayerBar(Gtk.Box):
         """Springt zur Position (Sekunden), wenn gerade ein Titel geladen ist.
 
         Ein Sprung innerhalb der aktiven Schleife behält sie, ein Sprung hinaus beendet sie."""
-        if self._playbin is None or self._mode == "stopped":
+        if self._channel is None or self._mode == "stopped":
             return
         seconds = max(0.0, seconds)
-        if self._loop is not None:
-            start, end = self._loop
-            if start <= seconds < end:
-                self._segment_seek(seconds, end, flush=True)
-                return
-            self.clear_loop()
-        self._playbin.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                                  int(seconds * Gst.SECOND))
+        if self._loop is not None and not self._loop[0] <= seconds < self._loop[1]:
+            self._loop = None
+            self.emit("loop-changed")
+        self._seek_to(seconds)
 
     # ---------- Schleifen ----------
-    def _segment_seek(self, position, end, flush):
-        """Spielt ab `position` bis `end`; am Ende meldet GStreamer "Segment fertig" statt EOS."""
-        flags = Gst.SeekFlags.SEGMENT | Gst.SeekFlags.ACCURATE
-        if flush:
-            flags |= Gst.SeekFlags.FLUSH
-        self._playbin.seek(1.0, Gst.Format.TIME, flags, Gst.SeekType.SET,
-                           int(position * Gst.SECOND), Gst.SeekType.SET, int(end * Gst.SECOND))
-
     def set_loop(self, start, end, from_position=None):
         """Lässt start..end in einer Schleife laufen. Die Wiedergabe setzt bei `from_position`
         (Standard: aktuelle Position) fort; liegt sie außerhalb, beginnt sie am Schleifenanfang."""
-        if (self._playbin is None or self._mode == "stopped" or end <= start + 0.005
+        if (self._channel is None or self._mode == "stopped" or end <= start + 0.005
                 or self.track is None):
             return
         position = self.position() if from_position is None else from_position
+        # in der Nähe (eben gesetzt, halbiert, verdoppelt): ohne Unterbrechung und im Takt – der
+        # Zweig schneidet am Ende selbst und springt, wenn er schon dahinter ist, an die Stelle,
+        # an der die Schleife jetzt wäre. Weiter weg (Loop-Cue anderswo): hinspringen
+        nearby = start - 0.5 <= position <= end + (end - start) + 0.05
         if not start <= position < end:
             position = start
         self._loop = (start, end)
-        self._loop_exit_from = None
-        self._segment_seek(position, end, flush=True)
+        if self._mode == "playing" and nearby:
+            self._channel.set_loop(start, end)
+        else:
+            self._seek_to(position)
         self.emit("loop-changed")
 
     def clear_loop(self):
         """Beendet die Schleife; die Wiedergabe läuft an der aktuellen Stelle normal weiter."""
         if self._loop is None:
             return
-        end = self._loop[1]
         self._loop = None
-        self._loop_exit_from = end
-        if self._playbin is not None and self._mode != "stopped":
-            # Nur das Ende der laufenden Schleife aufheben (Stopp = -1: bis zum Ende des Titels);
-            # ohne Flush, damit die Wiedergabe ohne Unterbrechung weiterläuft
-            ok = self._playbin.seek(1.0, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
-                                    Gst.SeekType.NONE, 0, Gst.SeekType.SET, -1)
-            if not ok:                                  # Rückfall: kurzer Sprung an dieselbe Stelle
-                self._playbin.seek(1.0, Gst.Format.TIME,
-                                   Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                                   Gst.SeekType.SET, int(self.position() * Gst.SECOND),
-                                   Gst.SeekType.SET, -1)
+        if self._channel is not None:
+            self._channel.set_loop(None)            # kein Seek nötig: es wird nur nicht mehr geschnitten
         self.emit("loop-changed")
-
-    def _on_segment_done(self, bus, message):
-        """Ende der Schleife erreicht: ohne Flush zurück zum Anfang (nahtlos)."""
-        if message.src != self._playbin:
-            return
-        if self._loop is not None:
-            start, end = self._loop
-            self._segment_seek(start, end, flush=False)
-        elif self._loop_exit_from is not None:
-            # Die Schleife wurde genau am Segmentende beendet: ohne Pause hinter dem Ende weiterspielen
-            end, self._loop_exit_from = self._loop_exit_from, None
-            self._playbin.seek(1.0, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
-                               Gst.SeekType.SET, int(end * Gst.SECOND), Gst.SeekType.SET, -1)
 
     def load_track(self, track, start=0.0):
         """Lädt den Track pausiert (z. B. zum Bearbeiten), auf Wunsch an der Position `start`."""
@@ -311,14 +490,10 @@ class PlayerBar(Gtk.Box):
         if not path or not os.path.isfile(path):
             self.emit("error", "Keine Audiodatei gefunden:\n" + (path or "(kein Pfad hinterlegt)"))
             return
-        if not self._ensure_engine():
-            return
-        self._playbin.set_state(Gst.State.NULL)
-        self._playbin.set_property("uri", GLib.filename_to_uri(os.path.abspath(path), None))
         changed = track is not self.track
         self._loop = None
-        self._loop_exit_from = None
-        self.track = track
+        if not self._start(track, start, play):
+            return
         text = f"{track.artist} – {track.title}" if track.artist else track.title
         self.title.set_label(text)
         self.title.set_tooltip_text(text or None)       # voller Name, falls gekürzt
@@ -328,43 +503,50 @@ class PlayerBar(Gtk.Box):
         else:
             self.cover.set_from_icon_name("audio-x-generic-symbolic")
         self._set_duration(float(track.duration or 0))      # bis GStreamer die echte Länge kennt
-        self.scale.set_value(0)
-        self.elapsed.set_label("0:00")
-        self._pending_start = start if start > 0.05 else None
-        # Mit Startposition (oder nur geladen) erst pausiert; _on_async_done fährt die Position
-        # an und startet dann, falls abgespielt werden soll
-        self._playbin.set_state(
-            Gst.State.PAUSED if (self._pending_start is not None or not play) else Gst.State.PLAYING)
-        self._mode = "playing" if play else "paused"
-        self._start_ticks()
-        self._update_ui()
+        self.scale.set_value(start)
+        self.elapsed.set_label(fmt_time(start))
         if changed:
             self.emit("track-changed")
         self.emit("loop-changed")
 
+    def _start(self, track, start, play, keep_loop=False):
+        """Neuen Zweig für den Track anlegen und an `start` anfahren (abspielen oder angehalten)."""
+        self._drop_channel()
+        channel = self._new_channel(track.path)
+        if channel is None:
+            return False
+        self.track = track
+        if not keep_loop:
+            self._loop = None
+        self._mode = "playing" if play else "paused"
+        self._seek_to(start, play)
+        self._start_ticks()
+        self._update_ui()
+        return True
+
     def toggle(self):
         """Abspielen / Pause. Ohne geladenen Titel wird der markierte (sonst erste) gespielt."""
-        if self.track is None or self._playbin is None:
-            track = self._default_track() if self._default_track else None
+        if self.track is None or self._channel is None:
+            track = self.track or (self._default_track() if self._default_track else None)
             if track is not None:
                 self.play_track(track)
             return
         if self._mode == "playing":
-            self._playbin.set_state(Gst.State.PAUSED)
+            self._channel.pause()
             self._mode = "paused"
-        else:                                   # pausiert oder gestoppt
-            self._playbin.set_state(Gst.State.PLAYING)
+        else:                                   # pausiert: weiter an derselben Stelle; gestoppt: von vorn
+            position = self._channel.position() if self._mode == "paused" else 0.0
             self._mode = "playing"
+            self._seek_to(position, True)
             self._start_ticks()
         self._update_ui()
 
     def stop(self):
-        if self._playbin is None:
+        if self._channel is None:
             return
-        self._playbin.set_state(Gst.State.NULL)
-        self._pending_start = None
+        self._channel.stop()
+        self._channel.set_loop(None)
         had_loop, self._loop = self._loop is not None, None
-        self._loop_exit_from = None
         self._mode = "stopped"
         self.scale.set_value(0)
         self.elapsed.set_label("0:00")
@@ -375,12 +557,12 @@ class PlayerBar(Gtk.Box):
     def shutdown(self):
         """Beim Schließen des Fensters aufrufen."""
         self._stop_ticks()
-        if self._playbin is not None:
-            self._playbin.set_state(Gst.State.NULL)
+        self._drop_channel()
+        audioengine.shutdown()
 
     # ---------- Position ----------
     def _on_change_value(self, scale, scroll_type, value):
-        if self._playbin is not None and self._mode != "stopped":
+        if self._channel is not None and self._mode != "stopped":
             value = max(0.0, min(value, self._duration or value))
             self.seek(value)
             self.elapsed.set_label(fmt_time(value))
@@ -403,17 +585,13 @@ class PlayerBar(Gtk.Box):
             self._tick_id = 0
 
     def _tick(self):
-        if self._mode == "stopped" or self._playbin is None:
+        if self._mode == "stopped" or self._channel is None:
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
-        ok, duration = self._playbin.query_duration(Gst.Format.TIME)
-        if ok and duration > 0:
-            self._set_duration(duration / Gst.SECOND)
-        ok, position = self._playbin.query_position(Gst.Format.TIME)
-        if ok:
-            seconds = position / Gst.SECOND
-            self.scale.set_value(seconds)
-            self.elapsed.set_label(fmt_time(seconds))
+        self._set_duration(self._channel.duration())
+        seconds = self._channel.position()
+        self.scale.set_value(seconds)
+        self.elapsed.set_label(fmt_time(seconds))
         return GLib.SOURCE_CONTINUE
 
     # ---------- Anzeige ----------

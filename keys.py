@@ -85,3 +85,23 @@ def sort_key(text):
         return (1, 0, str(text or "").casefold())
     number = int(name(*parsed, "camelot")[:-1])
     return (0, number, 0 if parsed[1] else 1)
+
+
+def semitones(rate):
+    """Verschiebung der Tonhöhe in Halbtönen bei Tempo `rate` ohne Keylock (+6 % ≈ +1)."""
+    import math
+    return 12.0 * math.log2(rate) if rate > 0 else 0.0
+
+
+def transpose(text, steps, fmt=None):
+    """Tonart um `steps` Halbtöne verschoben, im Format fmt (Standard: eingestelltes; bei „wie
+    gespeichert“ in der Schreibweise der gespeicherten Tonart). "" wenn nicht erkennbar."""
+    parsed = parse(text)
+    if parsed is None:
+        return ""
+    fmt = fmt or _format
+    if fmt == "original":
+        match = _NUMBERED.match(str(text).strip())
+        fmt = ("openkey" if match.group(2).upper() in "MD" else "camelot") if match else "musical"
+    pitch, minor = parsed
+    return name((pitch + steps) % 12, minor, fmt)

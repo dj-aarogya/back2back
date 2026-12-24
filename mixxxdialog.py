@@ -1,4 +1,7 @@
-"""Fenster „Mit Mixxx abgleichen“: Optionen, Vorschau, Anwenden (Rechenarbeit in mixxxsync.py)."""
+"""Fenster „Mit Mixxx abgleichen“: Optionen, Vorschau, Anwenden (Rechenarbeit in mixxxsync.py).
+Dasselbe Fenster dient dem Traktor-Abgleich in beide Richtungen (Side TRAKTOR, traktorsync.py)."""
+from dataclasses import dataclass
+
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
@@ -9,8 +12,38 @@ from merge3 import PULL
 from trackeditor import _available_height
 
 DETAIL_LIMIT = 40
-PREFER = [("ours", "Back2Back"), ("theirs", "Mixxx")]
 IMPORT_MODES = [("base", "nur aus dem Basis-Pfad"), ("all", "alle")]   # sonst "none"
+
+
+@dataclass
+class Side:
+    """Die Gegenseite des Abgleichs: Name, Felder, Einstellungen und Texte."""
+    name: str
+    fields: list
+    field_labels: dict
+    import_folder: str
+    setting: str                 # gemerkte Optionen
+    marks: str                   # gemerkte Häkchen der Playlist-Auswahl
+    page: str                    # Seite der Einstellungen (Experteneinstellungen)
+    source_label: str            # „Mixxx-Datenbank“ …
+    import_label: str            # Schalter „Playlists … importieren“
+    playlist_kind: str           # „Mixxx-Playlist(s)/Crate(s)“ …
+    backend: object = None       # mixxxsync.Backend (None = Mixxx)
+
+    def prefer(self):
+        return [("ours", "Back2Back"), ("theirs", self.name)]
+
+
+MIXXX = Side("Mixxx", ms.FIELDS, ms.FIELD_LABELS, ms.IMPORT_FOLDER, "sync_mixxx", "mixxx_marks", "mixxx",
+             "Mixxx-Datenbank", "Playlists und Crates importieren", "Mixxx-Playlist(s)/Crate(s)")
+PREFER = MIXXX.prefer()
+
+
+def traktor_side(backend=None):
+    import traktorsync as ts
+    return Side("Traktor", ts.FIELDS, ts.FIELD_LABELS, ts.IMPORT_FOLDER, "sync_traktor_both", "traktor_marks",
+                "traktor", "collection.nml", "Übrige Traktor-Playlists importieren", "Traktor-Playlist(s)",
+                backend)
 
 
 def _label(text="", **props):
@@ -32,64 +65,67 @@ def _shown(name, value):
     return str(value) if value else "–"
 
 
-def saved_options(settings):
-    """Die gemerkten Optionen (Einstellung "sync_mixxx") im Format von options()."""
-    saved = settings.get("sync_mixxx")
+def saved_options(settings, side=MIXXX):
+    """Die gemerkten Optionen (Einstellung "sync_mixxx" bzw. der Side) im Format von options()."""
+    saved = settings.get(side.setting)
     saved = saved if isinstance(saved, dict) else {}
     fields = saved.get("fields")
     base_folder = settings.get("library_folder", "") or ""
     mode = saved.get("import_mode", "base" if base_folder else "none")   # Standard ohne Basis-Pfad: nichts
-    return {"fields": set(fields) if isinstance(fields, list) else {f for f, _l in ms.FIELDS},
+    return {"fields": set(fields) if isinstance(fields, list) else {f for f, _l in side.fields},
             "prefer": "theirs" if saved.get("prefer") == "theirs" else "ours",
             "create": bool(saved.get("create", True)),
             "import": mode if mode in ("none", "base", "all") else "none",
             "base_folder": base_folder,
             "playlists_export": bool(saved.get("playlists_export", saved.get("playlists", True))),
             "playlists_import": bool(saved.get("playlists_import", saved.get("playlists", True))),
-            "more_lists": bool(saved.get("more_lists", _marked_outside_playlists(settings)))}
+            "more_lists": bool(saved.get("more_lists", _marked_outside_playlists(settings, side)))}
 
 
-def _marked_outside_playlists(settings):
-    """Vor „Weitere Listen exportieren“ angehakte Einträge außerhalb von „Playlists“: dann gilt
+def _marked_outside_playlists(settings, side=MIXXX):
+    """Vor „Weitere Listen zeigen“ angehakte Einträge außerhalb von „Playlists“: dann gilt
     die Einstellung als eingeschaltet, damit nichts aus Mixxx verschwindet."""
-    marks = settings.get("mixxx_marks")
+    marks = settings.get(side.marks)
     if not isinstance(marks, dict):
         return False
     return any(value and key.split("\x1f")[0] not in ("Playlists", "Abgleich")
                for key, value in marks.items())
 
 
-def store_options(settings, opts, tree=None):
+def store_options(settings, opts, tree=None, side=MIXXX):
     """Merkt opts (und die Häkchen der Playlist-Auswahl) in den Einstellungen."""
-    settings["sync_mixxx"] = {"fields": sorted(opts["fields"]), "prefer": opts["prefer"],
+    settings[side.setting] = {"fields": sorted(opts["fields"]), "prefer": opts["prefer"],
                               "create": opts["create"], "import_mode": opts["import"],
                               "playlists_export": opts["playlists_export"],
                               "playlists_import": opts["playlists_import"],
                               "more_lists": opts["more_lists"]}
     if tree is not None:               # Häkchen außerhalb der gezeigten Einträge bleiben gemerkt
-        old = settings.get("mixxx_marks")
-        settings["mixxx_marks"] = {**(old if isinstance(old, dict) else {}), **tree.marks()}
+        old = settings.get(side.marks)
+        settings[side.marks] = {**(old if isinstance(old, dict) else {}), **tree.marks()}
 
 
 class MixxxOptions(Gtk.Box):
     """Die Optionen des Mixxx-Abgleichs samt Playlist-Auswahl; im Abgleich-Fenster und in den
     Einstellungen (für den automatischen Abgleich). make_tree(more, marks) -> checktree.CheckTree
-    (more: auch die Einträge außerhalb von „Playlists“) oder None. expert: expert.ExpertSwitch der
-    Einstellungen; ohne ihn steht „Weitere Listen exportieren“ nur im Expertenmodus da (oder wenn
-    es an ist)."""
+    (more: auch die Einträge außerhalb von „Playlists“) oder None. expert_switch: expert.ExpertSwitch
+    der Einstellungen; ohne ihn stehen unbekannte Tracks, Playlists und Crates importieren und
+    „Weitere Listen zeigen“ nur im Expertenmodus da (oder wenn sie von der Vorgabe abweichen)."""
 
-    def __init__(self, settings, make_tree=None, on_change=None, expert_switch=None):
+    def __init__(self, settings, make_tree=None, on_change=None, expert_switch=None, side=MIXXX):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.side = side
+        n = side.name
         self._settings = settings
+        self._expert_switch = expert_switch
         self._changed = on_change or (lambda: None)
-        saved = saved_options(settings)
+        saved = saved_options(settings, side)
         self._make_tree = make_tree
         self.tree = make_tree(saved["more_lists"], None) if make_tree is not None else None
         tree = self.tree
 
         self._fields = {}
         grid = Gtk.Grid(column_spacing=18, row_spacing=4)
-        for i, (name, text) in enumerate(ms.FIELDS):
+        for i, (name, text) in enumerate(side.fields):
             check = Gtk.CheckButton(label=text, active=name in saved["fields"])
             check.connect("toggled", lambda _c: self._changed())
             grid.attach(check, i % 2, i // 2, 1, 1)
@@ -98,18 +134,18 @@ class MixxxOptions(Gtk.Box):
 
         row = Gtk.Box(spacing=8)
         row.append(_label("Bei Änderungen auf beiden Seiten gewinnt"))
-        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in PREFER])
+        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in side.prefer()])
         self._prefer.set_selected(1 if saved["prefer"] == "theirs" else 0)
         self._prefer.connect("notify::selected", lambda *_a: self._changed())
         row.append(self._prefer)
         self.append(row)
 
-        self._create = self._option("Fehlende Tracks in Mixxx anlegen", saved["create"])
+        self._create = self._option(f"Fehlende Tracks in {n} anlegen", saved["create"])
         # Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks): Haken + Auswahl, woher
         row = Gtk.Box(spacing=8)
-        self._import_on = Gtk.CheckButton(label="Unbekannte Tracks aus Mixxx importieren",
+        self._import_on = Gtk.CheckButton(label=f"Unbekannte Tracks aus {n} importieren",
                                           active=saved["import"] != "none",
-                                          tooltip_text="Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks)")
+                                          tooltip_text=f"Tracks, die nur {n} kennt (z. B. von anderen USB-Sticks)")
         self._import = Gtk.DropDown.new_from_strings([label for _k, label in IMPORT_MODES])
         has_base = bool(saved["base_folder"])
         mode = saved["import"] if saved["import"] != "none" else ("base" if has_base else "all")
@@ -123,20 +159,19 @@ class MixxxOptions(Gtk.Box):
         row.append(self._import_on)
         row.append(self._import)
         self.append(row)
-        self._import_playlists = self._option(
-            f"Playlists und Crates importieren (schreibgeschützt in „Abgleich → {ms.IMPORT_FOLDER}“)",
-            saved["playlists_import"])
-        self._playlists = self._option("Playlists mit Mixxx synchronisieren", saved["playlists_export"])
-        self._more = Gtk.CheckButton(label="Weitere Listen exportieren", active=saved["more_lists"],
+        self._expert_only(row, lambda: self._import_mode() != ("base" if self._base_folder else "none"),
+                          (self._import_on, "toggled"), (self._import, "notify::selected"))
+        self._import_playlists = self._option(side.import_label, saved["playlists_import"])
+        self._import_playlists.set_tooltip_text(f"Schreibgeschützt unter „Abgleich → {side.import_folder}“")
+        self._expert_only(self._import_playlists, lambda: not self._import_playlists.get_active(),
+                          (self._import_playlists, "toggled"))
+        self._playlists = self._option(f"Playlists mit {n} synchronisieren", saved["playlists_export"])
+        self._more = Gtk.CheckButton(label="Weitere Listen zeigen", active=saved["more_lists"],
                                      margin_start=24,
                                      tooltip_text="Auch Einträge außerhalb von „Playlists“ (Mediathek, Formate, "
-                                                  "Favoriten …) zur Auswahl; sie gehen nur nach Mixxx")
+                                                  f"Favoriten …) zur Auswahl; sie gehen nur nach {n}")
         self._more.connect("toggled", self._on_more_toggled)
-        if expert_switch is not None:
-            expert_switch.only(self._more, "mixxx", lambda: self._more.get_active())
-            expert_switch.watch(self._more, "toggled")
-        else:
-            self._more.set_visible(bool(settings.get(expert.KEY)) or saved["more_lists"])
+        self._expert_only(self._more, lambda: self._more.get_active(), (self._more, "toggled"))
         if tree is not None:
             tree.on_change = self._changed
             self._scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
@@ -151,10 +186,19 @@ class MixxxOptions(Gtk.Box):
         else:
             self.append(self._more)
 
+    def _expert_only(self, widget, differs, *watch):
+        """widget nur im Expertenmodus zeigen, oder wenn differs() (weicht von der Vorgabe ab)."""
+        if self._expert_switch is not None:
+            self._expert_switch.only(widget, self.side.page, differs)
+            for source, signal in watch:
+                self._expert_switch.watch(source, signal)
+        else:
+            widget.set_visible(bool(self._settings.get(expert.KEY)) or differs())
+
     def _on_more_toggled(self, check):
         """Auswahl mit oder ohne die Einträge außerhalb von „Playlists“ neu aufbauen."""
         if self.tree is not None and self._make_tree is not None:
-            old = self._settings.get("mixxx_marks")
+            old = self._settings.get(self.side.marks)
             marks = {**(old if isinstance(old, dict) else {}), **self.tree.marks()}
             self.tree = self._make_tree(check.get_active(), marks)
             self.tree.on_change = self._changed
@@ -197,19 +241,21 @@ class MixxxOptions(Gtk.Box):
         self.append(check)
         return check
 
+    def _import_mode(self):
+        return IMPORT_MODES[self._import.get_selected()][0] if self._import_on.get_active() else "none"
+
     def options(self):
         return {"fields": {n for n, c in self._fields.items() if c.get_active()},
-                "prefer": PREFER[self._prefer.get_selected()][0],
+                "prefer": self.side.prefer()[self._prefer.get_selected()][0],
                 "create": self._create.get_active(),
-                "import": (IMPORT_MODES[self._import.get_selected()][0]
-                           if self._import_on.get_active() else "none"),
+                "import": self._import_mode(),
                 "base_folder": self._base_folder,
                 "playlists_export": self._playlists.get_active(),
                 "playlists_import": self._import_playlists.get_active(),
                 "more_lists": self._more.get_active()}
 
     def store(self, settings):
-        store_options(settings, self.options(), self.tree)
+        store_options(settings, self.options(), self.tree, self.side)
 
 
 class MixxxWindow(Gtk.Window):
@@ -219,8 +265,11 @@ class MixxxWindow(Gtk.Window):
     Playlists im Format von mixxxsync.plan."""
 
     def __init__(self, parent, library, make_tree, playlists_of, mdata, base, settings, on_apply, is_running,
-                 existing_import=None):
-        super().__init__(title="Mit Mixxx abgleichen", transient_for=parent, modal=True)
+                 existing_import=None, side=MIXXX):
+        n = side.name
+        super().__init__(title=f"Mit {n} abgleichen" + (" (beide Richtungen)" if side is not MIXXX else ""),
+                         transient_for=parent, modal=True)
+        self.side = side
         self.set_default_size(720, -1)
         self.library, self.mdata, self.base = library, mdata, base
         self.our_playlists = lambda: playlists_of(self._opts.tree)
@@ -230,14 +279,14 @@ class MixxxWindow(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
         first = not base.get("tracks")
-        box.append(_label(f"Mixxx-Datenbank: {mdata.path}" + (
+        box.append(_label(f"{side.source_label}: {mdata.path}" + (
             "\nErster Abgleich: Wo eine Seite leer ist, füllt die andere sie; wo beide etwas haben, "
             "gilt die unten gewählte Seite." if first else "")))
         self._summary = _label()
         box.append(self._summary)
 
         self._running = Gtk.Box(spacing=8)
-        self._running.append(_label("Mixxx läuft gerade. Bitte Mixxx beenden – sonst überschreibt es "
+        self._running.append(_label(f"{n} läuft gerade. Bitte {n} beenden – sonst überschreibt es "
                                     "die Änderungen beim Schließen.", hexpand=True,
                                     css_classes=["error"]))
         again = Gtk.Button(label="Erneut prüfen")
@@ -245,7 +294,7 @@ class MixxxWindow(Gtk.Window):
         self._running.append(again)
         box.append(self._running)
 
-        self._opts = MixxxOptions(settings, make_tree, self._refresh)
+        self._opts = MixxxOptions(settings, make_tree, self._refresh, side=side)
         box.append(self._opts)
 
         self._effects = _label(selectable=True)
@@ -276,49 +325,53 @@ class MixxxWindow(Gtk.Window):
         self.set_default_size(self.get_width(), -1)
         self.queue_resize()
 
+    def _import_mode(self):
+        return IMPORT_MODES[self._import.get_selected()][0] if self._import_on.get_active() else "none"
+
     def options(self):
         return self._opts.options()
 
     def _refresh(self):
         opts = self.options()
         plan = self._plan = ms.plan(self.library, self.our_playlists(), self.mdata, self.base, opts,
-                                    self._existing_import)
+                                    self._existing_import, backend=self.side.backend)
+        n, labels, folder = self.side.name, self.side.field_labels, self.side.import_folder
         known = sum(1 for t in self.mdata.tracks.values() if not t.deleted)
         self._summary.set_label(
             f"Zugeordnet: {len(plan.pairs)} Tracks · nur in Back2Back: {len(plan.to_mixxx) if opts['create'] else '–'}"
-            f" · Mixxx kennt {known} Tracks")
+            f" · {n} kennt {known} Tracks")
         pull, push, conflicts = plan.counts()
         lines = []
         if pull:
-            lines.append("Aus Mixxx übernehmen: " + " · ".join(
-                f"{ms.FIELD_LABELS[f]} {n}" for f, n in pull.items()))
+            lines.append(f"Aus {n} übernehmen: " + " · ".join(
+                f"{labels[f]} {count}" for f, count in pull.items()))
         if push:
-            lines.append("Nach Mixxx schreiben: " + " · ".join(
-                f"{ms.FIELD_LABELS[f]} {n}" for f, n in push.items()))
+            lines.append(f"Nach {n} schreiben: " + " · ".join(
+                f"{labels[f]} {count}" for f, count in push.items()))
         if conflicts:
             lines.append(f"Auf beiden Seiten geändert: {conflicts} Feld(er) – es gilt "
-                         f"{dict(PREFER)[opts['prefer']]}.")
+                         f"{dict(self.side.prefer())[opts['prefer']]}.")
         if plan.to_mixxx:
-            lines.append(f"Neu in Mixxx: {len(plan.to_mixxx)} Track(s)")
+            lines.append(f"Neu in {n}: {len(plan.to_mixxx)} Track(s)")
         if plan.from_mixxx:
-            lines.append(f"Neu in der Mediathek: {len(plan.from_mixxx)} Track(s) aus Mixxx")
+            lines.append(f"Neu in der Mediathek: {len(plan.from_mixxx)} Track(s) aus {n}")
         skipped = plan.only_mixxx - len(plan.from_mixxx) - plan.missing_files
         if skipped:
-            lines.append(f"{skipped} Track(s), die nur Mixxx kennt, bleiben außerhalb der Mediathek "
-                         f"(auch in „Abgleich → {ms.IMPORT_FOLDER}“ fehlen sie).")
+            lines.append(f"{skipped} Track(s), die nur {n} kennt, bleiben außerhalb der Mediathek "
+                         f"(auch in „Abgleich → {folder}“ fehlen sie).")
         if opts["import"] == "base" and not opts["base_folder"]:
-            lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Allgemein) – es wird nichts übernommen.")
+            lines.append("Kein Basis-Pfad eingestellt (Einstellungen → Mediathek) – es wird nichts übernommen.")
         if plan.no_file:
-            lines.append(f"{plan.no_file} Track(s) aus Back2Back werden nicht in Mixxx angelegt: "
+            lines.append(f"{plan.no_file} Track(s) aus Back2Back werden nicht in {n} angelegt: "
                          "ihre Audiodatei fehlt auf diesem Gerät.")
         if plan.missing_files:
-            lines.append(f"{plan.missing_files} Mixxx-Track(s) ohne Datei bleiben außen vor.")
+            lines.append(f"{plan.missing_files} {n}-Track(s) ohne Datei bleiben außen vor.")
         if opts["playlists_export"]:
-            parts = [f"{len(plan.pl_create)} neu", f"{len(plan.pl_push)} nach Mixxx",
-                     f"{len(plan.pl_pull)} aus Mixxx", f"{len(plan.pl_delete)} in Mixxx entfernt"]
+            parts = [f"{len(plan.pl_create)} neu", f"{len(plan.pl_push)} nach {n}",
+                     f"{len(plan.pl_pull)} aus {n}", f"{len(plan.pl_delete)} in {n} entfernt"]
             lines.append("Playlists: " + " · ".join(parts))
         if opts["playlists_import"]:
-            lines.append(f"„Abgleich → {ms.IMPORT_FOLDER}“ ({len(plan.pl_import)} Mixxx-Playlist(s)/Crate(s)) "
+            lines.append(f"„Abgleich → {folder}“ ({len(plan.pl_import)} {self.side.playlist_kind}) "
                          + ("wird aktualisiert" if plan.pl_import_changed else "unverändert"))
         running = self._is_running()
         self._running.set_visible(running)
@@ -332,24 +385,25 @@ class MixxxWindow(Gtk.Window):
 
     def _show_details(self, plan):
         lines = []
+        n, labels = self.side.name, self.side.field_labels
         for action in plan.actions[:DETAIL_LIMIT]:
-            arrow = "← Mixxx" if action.action == PULL else "→ Mixxx"
+            arrow = f"← {n}" if action.action == PULL else f"→ {n}"
             old, new = ((action.ours, action.theirs) if action.action == PULL
                         else (action.theirs, action.ours))
-            lines.append(f"{arrow}  {ms.FIELD_LABELS[action.field]}: {_shown(action.field, old)} -> "
+            lines.append(f"{arrow}  {labels[action.field]}: {_shown(action.field, old)} -> "
                          f"{_shown(action.field, new)}{'  (beide geändert)' if action.conflict else ''}"
                          f"   [{action.track.artist} - {action.track.title}]")
         if len(plan.actions) > DETAIL_LIMIT:
             lines.append(f"… und {len(plan.actions) - DETAIL_LIMIT} weitere")
         for track in plan.to_mixxx[:DETAIL_LIMIT]:
-            lines.append(f"neu in Mixxx: {track.artist} - {track.title}")
+            lines.append(f"neu in {n}: {track.artist} - {track.title}")
         for mt in plan.from_mixxx[:DETAIL_LIMIT]:
-            lines.append(f"neu aus Mixxx: {mt.artist} - {mt.title}  ({mt.location})")
+            lines.append(f"neu aus {n}: {mt.artist} - {mt.title}  ({mt.location})")
         names = ms.NAME_SEPARATOR
-        lines += [f"Playlist neu in Mixxx: {names.join(p)}" for p, _i in plan.pl_create]
-        lines += [f"Playlist → Mixxx: {names.join(p)}" for p, _m, _i in plan.pl_push]
-        lines += [f"Playlist ← Mixxx: {names.join(p)}" for p, _i in plan.pl_pull]
-        lines += [f"Playlist in Mixxx entfernt: {t}" for t, _m in plan.pl_delete]
+        lines += [f"Playlist neu in {n}: {names.join(p)}" for p, _i in plan.pl_create]
+        lines += [f"Playlist → {n}: {names.join(p)}" for p, _m, _i in plan.pl_push]
+        lines += [f"Playlist ← {n}: {names.join(p)}" for p, _i in plan.pl_pull]
+        lines += [f"Playlist in {n} entfernt: {t}" for t, _m in plan.pl_delete]
         self._details.get_buffer().set_text("\n".join(lines) or "Keine Änderungen.")
 
     def _apply(self, _button):
