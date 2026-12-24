@@ -4,12 +4,14 @@ Ein Knoten wird als Spec(title, ids, children) beschrieben: children=None ist ei
 von Track-IDs), sonst ein Ordner. SourceList baut daraus die Einträge der Seitenleiste.
 """
 import datetime
+import functools
 from collections import namedtuple
 
 MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
           "August", "September", "Oktober", "November", "Dezember"]
 
 
+@functools.lru_cache(maxsize=8192)          # dieselben Daten kommen bei jedem Neuaufbau vor
 def parse_date(text):
     """'YYYY', 'YYYY-MM' oder 'YYYY-MM-DD' -> (jahr, monat|None, tag|None), sonst None."""
     if not text:

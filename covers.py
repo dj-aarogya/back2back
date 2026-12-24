@@ -4,6 +4,7 @@ Beim Ändern wird das gewählte Bild (png, jpg, webp …) als cover.png in diese
 Alle Tracks im selben Ordner teilen sich damit dasselbe Cover.
 """
 import os
+import time
 
 import gi
 gi.require_version("Gdk", "4.0")
@@ -13,6 +14,47 @@ COVER_NAME = "cover.png"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _cache = {}        # Pfad -> (Änderungszeit, Textur)
+
+# Dateisystem-Abfragen beim Anzeigen sparen: GTK legt bei jedem Wechsel rund 200 Tabellenzeilen
+# an, jede fragte nach cover.png und dessen Änderungszeit. Beides gilt CHECK_SECONDS lang.
+CHECK_SECONDS = 30
+_folder_cover = {}     # Ordner -> (geprüft um, Pfad der cover.png oder "")
+_mtimes = {}           # Pfad -> (geprüft um, Änderungszeit oder None)
+
+
+def cover_in(folder):
+    """Pfad der cover.png im Ordner oder "" (zwischengespeichert)."""
+    now = time.monotonic()
+    hit = _folder_cover.get(folder)
+    if hit is not None and now - hit[0] < CHECK_SECONDS:
+        return hit[1]
+    candidate = os.path.join(folder, COVER_NAME)
+    path = candidate if os.path.isfile(candidate) else ""
+    _folder_cover[folder] = (now, path)
+    return path
+
+
+def _mtime(path):
+    now = time.monotonic()
+    hit = _mtimes.get(path)
+    if hit is not None and now - hit[0] < CHECK_SECONDS:
+        return hit[1]
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = None
+    _mtimes[path] = (now, mtime)
+    return mtime
+
+
+def forget(folder=None):
+    """Zwischengespeicherte Prüfungen vergessen (eines Ordners oder alle), z. B. nach neuem Cover."""
+    if folder is None:
+        _folder_cover.clear()
+        _mtimes.clear()
+        return
+    _folder_cover.pop(folder, None)
+    _mtimes.pop(os.path.join(folder, COVER_NAME), None)
 
 
 def load_texture(path):
@@ -52,6 +94,7 @@ def save_cover_bytes(data, folder):
             raise OSError("cover.png konnte nicht geschrieben werden.")
     os.replace(tmp, dest)
     _cache.pop(dest, None)
+    forget(os.path.dirname(dest))
     return dest
 
 
@@ -75,6 +118,7 @@ def save_cover(source_path, track_path):
         raise OSError("cover.png konnte nicht geschrieben werden.")
     os.replace(tmp, dest)
     _cache.pop(dest, None)
+    forget(os.path.dirname(dest))
     return dest
 
 
@@ -105,13 +149,79 @@ def _store_thumb(path, mtime, texture):
         _thumbs.popitem(last=False)
 
 
+def request_folder_thumbnail(folder, callback):
+    """Wie request_thumbnail, aber für die cover.png eines Ordners: Ob es sie gibt und wann sie
+    sich geändert hat, prüft der Hintergrund-Thread (Festplatte/Netzlaufwerk bremst sonst das
+    Anzeigen). callback(textur_oder_None) kommt im Hauptthread."""
+    global _pool
+    now = time.monotonic()
+    hit = _folder_cover.get(folder)
+    if hit is not None and now - hit[0] < CHECK_SECONDS:
+        path = hit[1]
+        if not path:
+            callback(None)
+            return
+        mtime = _mtimes.get(path, (0, None))[1]
+        thumb = _thumbs.get(path)
+        if thumb and thumb[0] == mtime:
+            _thumbs.move_to_end(path)
+            callback(thumb[1])
+            return
+    if GdkPixbuf is None:
+        path = cover_in(folder)
+        request_thumbnail(path, callback) if path else callback(None)
+        return
+    key = ("folder", folder)
+    if key in _pending:
+        _pending[key].append(callback)
+        return
+    _pending[key] = [callback]
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumbs")
+    known = {p: t[0] for p, t in list(_thumbs.items())}         # Momentaufnahme für den Thread
+
+    def work():
+        path = os.path.join(folder, COVER_NAME)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return "", None, None
+        if known.get(path) == mtime:
+            return path, mtime, None                            # schon im Speicher
+        try:
+            return path, mtime, GdkPixbuf.Pixbuf.new_from_file_at_scale(path, THUMB_SIZE, THUMB_SIZE, True)
+        except GLib.Error:
+            return path, mtime, None
+
+    def finish(future):
+        path, mtime, pixbuf = future.result()
+
+        def deliver():
+            checked = time.monotonic()
+            _folder_cover[folder] = (checked, path)
+            texture = None
+            if path:
+                _mtimes[path] = (checked, mtime)
+                if pixbuf is not None:
+                    texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+                    _store_thumb(path, mtime, texture)
+                else:
+                    thumb = _thumbs.get(path)
+                    texture = thumb[1] if thumb and thumb[0] == mtime else None
+            for cb in _pending.pop(key, []):
+                cb(texture)
+            return False
+        GLib.idle_add(deliver)
+
+    _pool.submit(work).add_done_callback(finish)
+
+
 def request_thumbnail(path, callback):
     """Ruft callback(textur_oder_None) im Hauptthread auf; sofort, wenn das Bild schon im
     Zwischenspeicher liegt, sonst nach dem Laden im Hintergrund."""
     global _pool
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
+    mtime = _mtime(path)
+    if mtime is None:
         callback(None)
         return
     hit = _thumbs.get(path)

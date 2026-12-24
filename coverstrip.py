@@ -5,6 +5,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Graphene
 
+import os
+
 import covers
 
 STRIP_WIDTH = 72
@@ -32,6 +34,17 @@ class CoverStrip(Gtk.Widget):
         self.queue_draw()
         if path:
             covers.request_thumbnail(path, lambda texture, path=path: self._arrived(path, texture))
+
+    def show_track(self, track):
+        """Cover aus dem Ordner der Audiodatei; ob es eines gibt, prüft der Hintergrund."""
+        path = getattr(track, "path", "") if track is not None else ""
+        folder = os.path.dirname(path) if path else ""
+        self._path = folder
+        self._texture = None
+        self.queue_draw()
+        if folder:
+            covers.request_folder_thumbnail(
+                folder, lambda texture, folder=folder: self._arrived(folder, texture))
 
     def _arrived(self, path, texture):
         if path == self._path:                          # Zelle wurde nicht inzwischen neu belegt

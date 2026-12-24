@@ -65,7 +65,7 @@ from trackeditor import TrackEditor, _available_height
 DATA_FILE = storage.default_path()
 NAVIDROME_DELAY = 60                    # Sekunden Ruhe nach einer Änderung bis zum Auto-Abgleich
 DECK_MIN_HEIGHT = 380                   # Deck-Panel: Höhe, ab der es nicht mehr scrollt
-DECK_SMALLEST = 200                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
+DECK_SMALLEST = 120                     # … und mindestens so hoch, auch auf kleinen Bildschirmen
 
 # Diese Sources bekommen eine Ordnerstruktur Jahr/Monat/Tag nach dem Kaufdatum der Exemplare
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
@@ -279,12 +279,17 @@ def on_activate(app):
     pending = {"id": 0}
     saved_hooks = []                                            # nach jedem Speichern gerufen
 
-    def do_save():
+    def do_save(background=False):
+        """Speichern. background: nur der Schnappschuss im Hauptthread, Schreiben im Hintergrund
+        (geplantes Speichern nach Änderungen); sonst sofort und erst danach zurück."""
         pending["id"] = 0
         for hook in saved_hooks:
             hook()
         try:
-            storage.save(DATA_FILE, library, sl, settings)
+            if background:
+                storage.save_in_background(DATA_FILE, library, sl, settings)
+            else:
+                storage.save(DATA_FILE, library, sl, settings)
         except OSError as err:
             print("Speichern fehlgeschlagen:", err)
         return GLib.SOURCE_REMOVE
@@ -299,7 +304,7 @@ def on_activate(app):
     def schedule_save(*_args):
         if pending["id"]:
             GLib.source_remove(pending["id"])
-        pending["id"] = GLib.timeout_add_seconds(1, do_save)
+        pending["id"] = GLib.timeout_add_seconds(1, do_save, True)
 
     def remember_window_state():
         """Fenstergröße, Breite der Seitenleiste, Höhe der Filtertabellen und Spalten merken."""
@@ -331,10 +336,16 @@ def on_activate(app):
     win.connect("close-request", on_close)
 
     # ---- Änderungen an der Mediathek ----
-    def library_changed():
-        """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen."""
+    def library_changed(check_files=True):
+        """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen.
+        check_files: danach prüfen, ob die Audiodateien noch da sind (nicht nötig, wenn sich nur
+        Angaben wie Favorit oder Tags geändert haben)."""
+        if check_files:                     # allgemeine Änderung: Suchtext/Filterwerte neu ableiten
+            for track in library.values():
+                track.forget_derived()
         refresh_groups()
-        schedule_file_check()
+        if check_files:
+            schedule_file_check()
         item = sl.selected_item() or browser.context
         if item is not None and item.key == INVENTORY:
             pass                                                # refresh_inventory zeigt es neu
@@ -2023,7 +2034,9 @@ def on_activate(app):
 
     sl.connect("tag-requested", on_tag_requested)
     browser.connect("playlist-edited", schedule_save)
-    browser.connect("tracks-edited", lambda w, tracks: library_changed())   # Favoriten ändern Listen
+    # Favoriten, Exemplare, Tags ändern Listen der Seitenleiste; die Dateien bleiben dieselben
+    browser.connect("tracks-edited", lambda w, tracks: library_changed(check_files=False))
+    browser.connect("tracks-retouched", schedule_save)              # Bewertung, Farbe: nur speichern
 
     def on_organize_requested(_w, tracks):
         organize(tracks, announce=True)
@@ -2332,6 +2345,24 @@ def on_activate(app):
             if before and not browser.filters_visible:
                 browser.set_filters_visible(True)
 
+    def fit_details(*_args):
+        """Mindesthöhe der Details so wählen, dass das Fenster nicht größer werden muss: Auf kleinen
+        Bildschirmen scrollen die Details in sich. Platz = jetzige Fensterhöhe (höchstens der
+        Bildschirm) minus der Mindesthöhe des übrigen Fensters (Filter schon eingeklappt).
+        Zu großes Mindestmaß würde das Fenster über den Bildschirm wachsen lassen (und es aus der
+        Maximierung holen)."""
+        if deck_error is not None:
+            return
+        def low(widget):
+            return widget.measure(Gtk.Orientation.VERTICAL, -1)[0]
+        # Mindesthöhe des Fensters ohne die Details (enthält Rahmen, Trennlinien, Ränder)
+        used = low(win) - (low(deck_revealer) if deck_revealer.get_reveal_child() else 0)
+        height = win.get_height() or 0
+        if height <= 0 or height > _available_height(win, 0):
+            height = _available_height(win, 40)
+        room = height - used - 2                                    # Trennlinie über den Details
+        deck_scroll.set_min_content_height(max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, room)))
+
     def on_deck_toggled(button):
         if deck_error is not None and button.get_active():
             button.set_active(False)
@@ -2341,17 +2372,12 @@ def on_activate(app):
         if button.get_active() and deck_error is None:
             fold_filters(True)                      # beim Schließen erst, wenn das Deck weg ist
         if button.get_active() and deck_error is None:
-            # Auf kleinen Bildschirmen scrollt das Deck in sich, statt das Fenster über den
-            # Bildschirm hinaus wachsen zu lassen: Platz = Bildschirm minus Kopfleiste, Tabellen
-            # (Mindesthöhe), Player-Leiste und Reserve für Fensterrahmen und Bedienleisten.
-            header_h = header.measure(Gtk.Orientation.VERTICAL, -1)[0]
-            used = (header_h + paned.measure(Gtk.Orientation.VERTICAL, -1)[0]
-                    + bottom_bar.measure(Gtk.Orientation.VERTICAL, -1)[0] + 80)
-            deck_scroll.set_min_content_height(
-                max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, _available_height(win, used))))
+            fit_details()
         deck_revealer.set_reveal_child(button.get_active())
 
     deck_toggle.connect("toggled", on_deck_toggled)
+    if mix_view is not None:                    # Deck B dazu/weg: die Details passen sich an
+        mix_view.connect("mode-changed", lambda *_a: fit_details())
     deck_revealer.connect("notify::child-revealed",
                           lambda r, _p: None if r.get_child_revealed() else fold_filters(False))
 
