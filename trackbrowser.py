@@ -1081,8 +1081,7 @@ class TrackBrowser(Gtk.Paned):
         if attr == "cover":
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._on_cover_setup)
-            factory.connect("bind", lambda f, li: li.get_child().show_cover(
-                li.get_item().cover_path()))
+            factory.connect("bind", lambda f, li: li.get_child().show_track(li.get_item()))
             factory.connect("unbind", lambda f, li: li.get_child().show_cover(""))
             factory.connect("teardown", lambda f, li: self._cover_items.discard(li))
             col = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True)
@@ -1571,7 +1570,7 @@ class TrackBrowser(Gtk.Paned):
         for list_item in getattr(self, "_cover_items", []):
             track = list_item.get_item()
             if track is not None:
-                list_item.get_child().show_cover(track.cover_path())
+                list_item.get_child().show_track(track)
 
     def refresh_keys(self):
         """Nach Änderung der Tonart-Darstellung: Zellen der Tonart-Spalte neu zeichnen."""

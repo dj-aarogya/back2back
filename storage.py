@@ -144,11 +144,38 @@ def save_in_background(path, library, sidebar, settings=None):
 
 
 # ---------- Laden ----------
+# Beim Start liest load_settings die Datei, gleich danach load: der zweite Durchgang nimmt die
+# schon gelesenen Daten, solange die Datei unverändert ist (einmal, dann vergessen)
+_read_once = None       # (Pfad, (Änderungszeit, Größe), Daten)
+
+
+def _stamp(path):
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size
+
+
+def _read(path):
+    global _read_once
+    cached, _read_once = _read_once, None
+    if cached is not None and cached[0] == path:
+        try:
+            if cached[1] == _stamp(path):
+                return cached[2]
+        except OSError:
+            pass
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
 def load_settings(path):
     """Liest nur die Einstellungen (z. B. Lautstärke); {} wenn Datei fehlt oder defekt ist."""
+    global _read_once
     try:
+        stamp = _stamp(path)
         with open(path, encoding="utf-8") as fh:
-            return dict(json.load(fh).get("settings", {}))
+            data = json.load(fh)
+        _read_once = (path, stamp, data)
+        return dict(data.get("settings", {}))
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
@@ -166,8 +193,7 @@ def _import_nodes(sidebar, nodes, parent):
 def load(path, sidebar):
     """Liest die Datei, legt die Playlists in der Sidebar an und gibt die Library
     (dict: track_id -> Track) zurück. Wirft OSError/ValueError/KeyError/TypeError bei Problemen."""
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = _read(path)
 
     library = {}
     for entry in data.get("tracks", []):

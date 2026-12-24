@@ -76,7 +76,7 @@ class SearchResults(Gtk.Box):
             self._attach(strip, list_item)
 
         factory.connect("setup", setup)
-        factory.connect("bind", lambda f, li: li.get_child().show_cover(li.get_item().cover_path()))
+        factory.connect("bind", lambda f, li: li.get_child().show_track(li.get_item()))
         factory.connect("unbind", lambda f, li: li.get_child().show_cover(""))
         column = Gtk.ColumnViewColumn(title="", factory=factory)
         column.set_fixed_width(80)

@@ -149,6 +149,73 @@ def _store_thumb(path, mtime, texture):
         _thumbs.popitem(last=False)
 
 
+def request_folder_thumbnail(folder, callback):
+    """Wie request_thumbnail, aber für die cover.png eines Ordners: Ob es sie gibt und wann sie
+    sich geändert hat, prüft der Hintergrund-Thread (Festplatte/Netzlaufwerk bremst sonst das
+    Anzeigen). callback(textur_oder_None) kommt im Hauptthread."""
+    global _pool
+    now = time.monotonic()
+    hit = _folder_cover.get(folder)
+    if hit is not None and now - hit[0] < CHECK_SECONDS:
+        path = hit[1]
+        if not path:
+            callback(None)
+            return
+        mtime = _mtimes.get(path, (0, None))[1]
+        thumb = _thumbs.get(path)
+        if thumb and thumb[0] == mtime:
+            _thumbs.move_to_end(path)
+            callback(thumb[1])
+            return
+    if GdkPixbuf is None:
+        path = cover_in(folder)
+        request_thumbnail(path, callback) if path else callback(None)
+        return
+    key = ("folder", folder)
+    if key in _pending:
+        _pending[key].append(callback)
+        return
+    _pending[key] = [callback]
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumbs")
+    known = {p: t[0] for p, t in list(_thumbs.items())}         # Momentaufnahme für den Thread
+
+    def work():
+        path = os.path.join(folder, COVER_NAME)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return "", None, None
+        if known.get(path) == mtime:
+            return path, mtime, None                            # schon im Speicher
+        try:
+            return path, mtime, GdkPixbuf.Pixbuf.new_from_file_at_scale(path, THUMB_SIZE, THUMB_SIZE, True)
+        except GLib.Error:
+            return path, mtime, None
+
+    def finish(future):
+        path, mtime, pixbuf = future.result()
+
+        def deliver():
+            checked = time.monotonic()
+            _folder_cover[folder] = (checked, path)
+            texture = None
+            if path:
+                _mtimes[path] = (checked, mtime)
+                if pixbuf is not None:
+                    texture = Gdk.Texture.new_for_pixbuf(pixbuf)
+                    _store_thumb(path, mtime, texture)
+                else:
+                    thumb = _thumbs.get(path)
+                    texture = thumb[1] if thumb and thumb[0] == mtime else None
+            for cb in _pending.pop(key, []):
+                cb(texture)
+            return False
+        GLib.idle_add(deliver)
+
+    _pool.submit(work).add_done_callback(finish)
+
+
 def request_thumbnail(path, callback):
     """Ruft callback(textur_oder_None) im Hauptthread auf; sofort, wenn das Bild schon im
     Zwischenspeicher liegt, sonst nach dem Laden im Hintergrund."""
