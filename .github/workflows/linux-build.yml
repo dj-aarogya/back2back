@@ -1,0 +1,149 @@
+name: Linux-Build
+
+# Baut Back2Back für Linux als .deb (Debian 12+, Ubuntu 24.04+) und als Flatpak, prüft beide und
+# lädt sie als Artefakte hoch. Bei einem Tag „v…“ kommen sie zusätzlich in das (Vorab-)Release.
+# Gebaut wird nur der Branch „linux“ (sonst von Hand: workflow_dispatch).
+on:
+  push:
+    branches: [linux]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Version bestimmen
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0~beta$(date +%Y%m%d).${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "DEBVERSION=${version//-/\~}" >> "$GITHUB_ENV"
+
+      - name: Paket bauen
+        run: sh packaging/linux/build-deb.sh "$DEBVERSION"
+
+      - name: Installieren und Selbsttest
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb ./dist/back2back_*_all.deb
+          mkdir -p smoke
+          code=0
+          HOME=$(mktemp -d) GSK_RENDERER=cairo timeout 300 xvfb-run -a back2back --smoke-test "$PWD/smoke" \
+            2> smoke-stderr.txt || code=$?
+          tail -40 smoke-stderr.txt || true
+          cat smoke/smoke-test.txt || echo "Kein Bericht vom Selbsttest"
+          exit $code
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Back2Back-deb-${{ env.VERSION }}
+          path: dist/back2back_*_all.deb
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: selbsttest-deb-${{ env.VERSION }}
+          path: |
+            smoke/
+            smoke-stderr.txt
+          if-no-files-found: ignore
+
+      - name: In das Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          name: Back2Back ${{ env.VERSION }}
+          prerelease: true
+          body_path: packaging/RELEASE.md
+          files: dist/back2back_*_all.deb
+
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Version bestimmen
+        run: |
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            echo "VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=beta-$(date +%Y%m%d)-$(echo $GITHUB_SHA | cut -c1-7)" >> "$GITHUB_ENV"
+          fi
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: Back2Back-${{ env.VERSION }}.flatpak
+          manifest-path: packaging/linux/com.wellenwandler.Back2Back.yml
+          cache-key: flatpak-builder-${{ github.sha }}
+          upload-artifact: true
+
+      - name: Bundle installieren (wie beim Nutzer)
+        run: |
+          # flatpak run braucht eine Machine-ID
+          [ -s /etc/machine-id ] || dbus-uuidgen > /etc/machine-id 2>/dev/null || \
+            python3 -c "import uuid; print(uuid.uuid4().hex)" > /etc/machine-id
+          ls -l *.flatpak
+          flatpak install -y --noninteractive --system ./Back2Back-*.flatpak
+          flatpak info com.wellenwandler.Back2Back
+
+      - name: Module und GStreamer-Elemente im Flatpak prüfen
+        run: |
+          dbus-run-session -- flatpak run --command=python3 com.wellenwandler.Back2Back -c "
+          import gi
+          gi.require_version('Gtk', '4.0'); gi.require_version('Gst', '1.0')
+          from gi.repository import Gtk, Gst
+          import cairo, numpy, mutagen
+          Gst.init(None)
+          print('Gtk', Gtk.get_major_version(), Gtk.get_minor_version(), Gst.version_string(), 'numpy', numpy.__version__)
+          need = ['audioconvert', 'audiomixer', 'audioresample', 'audiotestsrc', 'autoaudiosink', 'capsfilter',
+                  'clocksync', 'identity', 'pulsesink', 'scaletempo', 'uridecodebin', 'volume',
+                  'mpg123audiodec', 'flacparse', 'flacdec', 'wavparse', 'vorbisdec', 'opusdec', 'qtdemux', 'id3demux']
+          missing = [e for e in need if Gst.ElementFactory.find(e) is None]
+          print('fehlt:', missing or 'nichts')
+          aac = [e for e in ('avdec_aac', 'faad', 'fdkaacdec') if Gst.ElementFactory.find(e)]
+          print('AAC-Decoder:', aac or 'keiner')
+          raise SystemExit(1 if missing else 0)
+          "
+
+      - name: Selbsttest im Flatpak
+        run: |
+          mkdir -p smoke
+          code=0
+          timeout 300 dbus-run-session -- xvfb-run -a flatpak run --filesystem="$PWD/smoke" \
+            com.wellenwandler.Back2Back --smoke-test "$PWD/smoke" 2> smoke-stderr.txt || code=$?
+          tail -40 smoke-stderr.txt || true
+          cat smoke/smoke-test.txt || echo "Kein Bericht vom Selbsttest"
+          exit $code
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: selbsttest-flatpak-${{ env.VERSION }}
+          path: |
+            smoke/
+            smoke-stderr.txt
+          if-no-files-found: ignore
+
+      - name: In das Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          name: Back2Back ${{ env.VERSION }}
+          prerelease: true
+          body_path: packaging/RELEASE.md
+          files: Back2Back-${{ env.VERSION }}.flatpak

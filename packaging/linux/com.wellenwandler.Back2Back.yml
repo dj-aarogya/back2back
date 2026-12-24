@@ -1,0 +1,50 @@
+# Flatpak-Bauplan, siehe .github/workflows/linux-build.yml. GTK 4, GStreamer, PyGObject und pycairo
+# bringt die GNOME-Laufzeit mit; NumPy und Mutagen kommen per pip dazu.
+# Lokal: flatpak-builder --user --install --force-clean build packaging/linux/com.wellenwandler.Back2Back.yml
+id: com.wellenwandler.Back2Back
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: back2back
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network                 # Tidal, Navidrome, Netzwerk-Abgleich
+  - --filesystem=home               # Musik, Mediathek (~/.local/share/back2back), Mixxx/Traktor/Rekordbox
+  - --filesystem=/media             # USB-Sticks für den Pioneer-Export
+  - --filesystem=/run/media
+  - --filesystem=/mnt
+  - --talk-name=org.freedesktop.FileManager1   # „Im Dateimanager zeigen“
+modules:
+  - name: python-deps
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+    build-commands:
+      - pip3 install --no-cache-dir --prefix=/app numpy mutagen
+      - python3 -c "import cairo" || pip3 install --no-cache-dir --prefix=/app pycairo
+
+  - name: back2back
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - .flatpak-builder
+          - dist
+          - build
+          - flatpak_app
+          - __pycache__
+    build-commands:
+      - install -d /app/share/back2back
+      - install -m 644 *.py /app/share/back2back/
+      - cp -r icons /app/share/back2back/
+      - install -Dm755 packaging/linux/back2back.sh /app/bin/back2back
+      - install -Dm644 packaging/linux/com.wellenwandler.Back2Back.desktop -t /app/share/applications/
+      - install -Dm644 packaging/linux/com.wellenwandler.Back2Back.metainfo.xml -t /app/share/metainfo/
+      - for dir in icons/hicolor/*/apps; do install -Dm644 $dir/com.wellenwandler.Back2Back.png -t /app/share/icons/hicolor/$(basename $(dirname $dir))/apps/; done

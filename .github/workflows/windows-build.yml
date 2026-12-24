@@ -112,15 +112,11 @@ jobs:
             smoke-stderr.txt
           if-no-files-found: ignore
 
-      - name: Beta-Release anlegen
+      - name: In das Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          name: Back2Back ${{ env.VERSION }} (Windows)
+          name: Back2Back ${{ env.VERSION }}
           prerelease: true
+          body_path: packaging/RELEASE.md
           files: Back2Back-windows-${{ env.VERSION }}.zip
-          body: |
-            Beta-Version für Windows 10/11 (64 Bit).
-
-            ZIP entpacken und `Back2Back.exe` starten. Bei Problemen `Back2Back-Debug.exe`
-            starten – das Konsolenfenster zeigt Fehlermeldungen. Details in LIESMICH.txt.

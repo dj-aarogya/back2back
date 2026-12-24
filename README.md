@@ -155,7 +155,17 @@ Das ZIP gibt es unter [Releases](https://github.com/dj-aarogya/back2back/release
 `LIESMICH.txt` im ZIP.
 
 ### Linux
-Voraussetzungen sind Python ≥ 3.10, GTK 4, PyGObject, GStreamer (base, good, bad),
+Fertige Pakete gibt es unter [Releases](https://github.com/dj-aarogya/back2back/releases)
+oder als Artefakt des Workflows „Linux-Build“:
+
+- **Flatpak** (jede Distribution mit Flatpak): `flatpak install --user Back2Back-….flatpak`,
+  die GNOME-Laufzeit lädt Flatpak dabei von Flathub nach.
+- **.deb** (Debian 12+, Ubuntu 24.04+, Linux Mint 22+): `sudo apt install ./back2back_…_all.deb`
+
+Beide nutzen dieselbe Mediathek wie das direkt gestartete Programm
+(`~/.local/share/back2back/`).
+
+Direkt aus dem Quellcode: Voraussetzungen sind Python ≥ 3.10, GTK 4, PyGObject, GStreamer (base, good, bad),
 pycairo, NumPy und Mutagen.
 
 Debian/Ubuntu:

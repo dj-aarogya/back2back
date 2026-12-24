@@ -21,8 +21,16 @@ TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags")
 
 
+def user_data_dir():
+    """Datenordner des Benutzers (~/.local/share). Im Flatpak der des Systems, nicht der eigene
+    unter ~/.var/app: so finden Flatpak und direkt gestartetes Programm dieselbe Mediathek."""
+    if os.environ.get("FLATPAK_ID"):
+        return os.environ.get("HOST_XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return GLib.get_user_data_dir()
+
+
 def default_path():
-    folder = os.path.join(GLib.get_user_data_dir(), "back2back")
+    folder = os.path.join(user_data_dir(), "back2back")
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, "library.json")
 

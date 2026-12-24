@@ -8,9 +8,21 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 DESKTOP="$DATA/applications/$APP_ID.desktop"
 
+update_icon_cache() {
+    # nur einen schon vorhandenen Cache auffrischen; ohne Cache findet GTK die Icons auch so
+    if [ -f "$DATA/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -f -t "$DATA/icons/hicolor" || rm -f "$DATA/icons/hicolor/icon-theme.cache"
+    fi
+    touch "$DATA/icons/hicolor" 2>/dev/null || true
+}
+
 if [ "$1" = "--remove" ]; then
     rm -f "$DESKTOP"
     find "$DATA/icons/hicolor" -name "$APP_ID.png" -delete 2>/dev/null || true
+    # Icon-Cache nachziehen: ein veralteter Cache meldet das gelöschte Icon weiter als vorhanden,
+    # dann zeigt das Menü auch für ein per .deb/Flatpak installiertes Back2Back kein Icon
+    update_icon_cache
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$DATA/applications" || true
     echo "Back2Back aus dem Anwendungsmenü entfernt."
     exit 0
 fi
@@ -35,6 +47,6 @@ Categories=AudioVideo;Audio;Player;
 StartupWMClass=$APP_ID
 DESKTOP_FILE
 
-command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$DATA/icons/hicolor" || true
+update_icon_cache
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$DATA/applications" || true
 echo "Back2Back steht jetzt im Anwendungsmenü ($DESKTOP)."

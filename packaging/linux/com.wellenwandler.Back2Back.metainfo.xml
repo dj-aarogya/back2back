@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.wellenwandler.Back2Back</id>
+  <name>Back2Back</name>
+  <summary>Musiksammlung, DJ-Decks und Pioneer-USB-Export</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>Back2Back verwaltet deine Musik-Mediathek mit Audiodateien und physischen Tonträgern
+      (Vinyl, CD, Tape), analysiert Tracks (Tempo, Beatgrid, Tonart) und exportiert sie für
+      Pioneer-DJ-Player.</p>
+    <p>Zwei Decks mit Crossfader, Sync und Keylock zum Vorhören und Zusammenstellen, Abgleich mit
+      Rekordbox, Traktor, Mixxx, iTunes, Navidrome und Tidal sowie Etiketten für die Sammlung.</p>
+  </description>
+  <launchable type="desktop-id">com.wellenwandler.Back2Back.desktop</launchable>
+  <url type="homepage">https://github.com/dj-aarogya/back2back</url>
+  <content_rating type="oars-1.1"/>
+</component>
