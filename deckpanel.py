@@ -32,6 +32,9 @@ def _hex(rgb):
     return "#%02x%02x%02x" % tuple(int(c * 255) for c in rgb)
 
 
+CUE_LIST_MAX_HEIGHT = 240           # Cue-Listen: ab etwa sechs Zeilen scrollen
+
+
 class DeckPanel(Gtk.Box):
     def __init__(self, deck, player):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10,
@@ -150,8 +153,19 @@ class DeckPanel(Gtk.Box):
 
         self._memory_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self._hot_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        memory_scroll = Gtk.ScrolledWindow(child=self._memory_list, min_content_height=130, vexpand=True)
-        hot_scroll = Gtk.ScrolledWindow(child=self._hot_list, min_content_height=130, vexpand=True)
+        # Leer nur eine Hinweiszeile; mit Cues wächst die Liste mit und scrollt ab etwa sechs Zeilen
+        self._memory_list.set_placeholder(Gtk.Label(
+            label="Keine Memory-Cues – „Memory-Cue“ setzt einen an der Abspielposition",
+            wrap=True, margin_top=6, margin_bottom=6, css_classes=["dim-label"]))
+        self._hot_list.set_placeholder(Gtk.Label(
+            label="Keine Hot Cues – eine der Tasten A–H oben (oder 1–8) setzt einen",
+            wrap=True, margin_top=6, margin_bottom=6, css_classes=["dim-label"]))
+        self._cue_scrolls = []
+        for listbox in (self._memory_list, self._hot_list):
+            self._cue_scrolls.append(Gtk.ScrolledWindow(
+                child=listbox, propagate_natural_height=True, max_content_height=CUE_LIST_MAX_HEIGHT,
+                hscrollbar_policy=Gtk.PolicyType.NEVER))
+        memory_scroll, hot_scroll = self._cue_scrolls
 
         memory_buttons = self._row(
             self._button("◀ M", lambda: self.deck.jump_memory(-1), action="memory_prev"),
@@ -160,9 +174,13 @@ class DeckPanel(Gtk.Box):
         self._memory_frame = Gtk.Frame(label="Memory-Cues",
                                        child=column(memory_buttons, memory_scroll))
         hot_frame = Gtk.Frame(label="Hot Cues", child=column(pad, hot_scroll))
-        cues = Gtk.Box(spacing=10, homogeneous=True, vexpand=True)
-        cues.append(self._memory_frame)
-        cues.append(hot_frame)
+        # Nebeneinander, wenn die Breite reicht, sonst untereinander (kleine Bildschirme)
+        cues = self._cues_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                                            min_children_per_line=1, max_children_per_line=2,
+                                            column_spacing=10, row_spacing=10)
+        for frame in (self._memory_frame, hot_frame):
+            frame.set_hexpand(True)
+            cues.append(Gtk.FlowBoxChild(child=frame, focusable=False))
         self.append(cues)
 
     @staticmethod
@@ -377,14 +395,18 @@ class DeckPanel(Gtk.Box):
         memory = sorted((c for c in cues if c.slot < 0), key=lambda c: c.start)
         hot = sorted((c for c in cues if c.slot >= 0), key=lambda c: c.slot)
         for listbox, items in ((self._memory_list, memory), (self._hot_list, hot)):
-            child = listbox.get_first_child()
-            while child is not None:
-                following = child.get_next_sibling()
-                listbox.remove(child)
-                child = following
+            row = listbox.get_row_at_index(0)          # nur Zeilen entfernen, nicht den Hinweis
+            while row is not None:
+                listbox.remove(row)
+                row = listbox.get_row_at_index(0)
             for number, cue in enumerate(items, 1):
                 listbox.append(self._cue_row(cue, str(number) if cue.slot < 0 else cue_letter(cue)))
         self._memory_frame.set_label(f"Memory-Cues ({len(memory)}/{MEMORY_CUE_COUNT})")
+        # Platz nur nehmen, wenn es etwas zu zeigen gibt
+        filled = bool(memory or hot)
+        self._cues_box.set_vexpand(filled)
+        for scroll in self._cue_scrolls:
+            scroll.set_vexpand(filled)
 
     def _cue_row(self, cue, mark):
         row = Gtk.Box(spacing=6, margin_top=3, margin_bottom=3, margin_start=6, margin_end=6)
