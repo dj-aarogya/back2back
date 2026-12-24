@@ -191,6 +191,13 @@ Vorabversionen für Macs mit Intel-Prozessor (ab macOS 10.15 Catalina) als `.dmg
 „Programme“ ziehen. Die App ist nicht signiert: beim ersten Start Rechtsklick → „Öffnen“.
 Tastenkürzel nutzen dort ⌘ statt Strg.
 
+Selbst bauen (Intel oder Apple Silicon, ab macOS 10.15): im Terminal im Ordner des Quellcodes
+```bash
+bash packaging/macos/build-local.sh
+```
+Das lädt beim ersten Mal Miniforge und die Pakete von conda-forge nach `~/back2back-build`
+(1–2 GB), baut `Back2Back.app`, startet den Selbsttest und legt eine DMG in `dist/` ab.
+
 ## Daten
 Mediathek und Einstellungen liegen in `library.json`:
 - Linux und macOS: `~/.local/share/back2back/` (im Finder versteckt: ⌘⇧. zeigt ihn)

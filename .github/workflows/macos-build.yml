@@ -2,12 +2,12 @@ name: macOS-Build
 
 # Baut Back2Back für macOS (conda-forge + PyInstaller) als .app in einer .dmg, für Intel und
 # Apple Silicon, startet die App zum Selbsttest und lädt die DMGs als Artefakte hoch. Bei einem
-# Tag „v…“ kommen sie zusätzlich in das (Vorab-)Release. Gebaut wird nur der Branch „macos“
-# (sonst von Hand: workflow_dispatch).
+# Tag „v…“ kommen sie zusätzlich in das (Vorab-)Release. Gebaut wird der Branch „macos“ oder
+# von Hand (workflow_dispatch, z. B. mit dem Tag als Ref). Bei Tags vorerst nicht automatisch:
+# GitHub hat Mac-Jobs zuletzt keinen Rechner zugeteilt. Lokal: packaging/macos/build-local.sh
 on:
   push:
     branches: [macos]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
