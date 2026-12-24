@@ -44,5 +44,21 @@ CONTROL
 
 mkdir -p "$ROOT/dist"
 OUT="$ROOT/dist/back2back_${VERSION}_all.deb"
+# Menü-Icon und Starter sofort bekannt machen (falls die Distribution das nicht selbst per Trigger tut)
+for script in postinst postrm; do
+    cat > "$STAGE/DEBIAN/$script" <<'SCRIPT'
+#!/bin/sh
+set -e
+if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f /usr/share/icons/hicolor/index.theme ]; then
+    gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+exit 0
+SCRIPT
+    chmod 755 "$STAGE/DEBIAN/$script"
+done
+
 dpkg-deb --root-owner-group --build "$STAGE" "$OUT" >/dev/null
 echo "$OUT"
