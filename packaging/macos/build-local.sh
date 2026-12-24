@@ -38,10 +38,10 @@ if [ ! -x "$CONDA/bin/conda" ]; then
     rm -f "$BUILD/miniforge.sh"
 fi
 
-# g-ir-host-tools: g-ir-compiler, mit dem PyInstaller auf dem Mac die Bibliothekspfade in den
-# GObject-Typinformationen (typelibs) anpasst
+# gobject-introspection: g-ir-compiler samt Grund-GIRs (freetype2, cairo …), mit denen PyInstaller auf
+# dem Mac die Bibliothekspfade in den GObject-Typinformationen (typelibs) anpasst
 PKGS="gtk4 pygobject pycairo gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
-      numpy mutagen pyinstaller adwaita-icon-theme hicolor-icon-theme librsvg g-ir-host-tools"
+      numpy mutagen pyinstaller adwaita-icon-theme hicolor-icon-theme librsvg gobject-introspection"
 if [ ! -x "$ENV/bin/python" ]; then
     echo "== Pakete von conda-forge (dauert beim ersten Mal ein paar Minuten)"
     "$CONDA/bin/conda" create -y -q -p "$ENV" -c conda-forge --override-channels python=3.12 $PKGS
