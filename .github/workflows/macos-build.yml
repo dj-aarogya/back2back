@@ -22,9 +22,10 @@ jobs:
           - runner: macos-15-intel
             arch: intel
             min_macos: "10.15"
-          - runner: macos-15
-            arch: apple-silicon
-            min_macos: "11.0"
+          # Apple Silicon folgt, sobald Intel läuft (Intel läuft dort auch über Rosetta 2)
+          # - runner: macos-15
+          #   arch: apple-silicon
+          #   min_macos: "11.0"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -124,5 +125,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
+          name: Back2Back ${{ env.VERSION }}
           prerelease: true
+          body_path: packaging/RELEASE.md
           files: ${{ env.DMG }}
