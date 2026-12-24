@@ -108,7 +108,8 @@ class DeckPanel(Gtk.Box):
             self._button("+10 ms", lambda: self.deck.nudge(0.010)),
             self._button("Beat hier", lambda: self.deck.beat_here(self._bpm_spin.get_value())),
             self._button("Takt 1 hier", lambda: self.deck.downbeat_here())))
-        self.append(Gtk.Frame(label="Beatgrid und Tonart", child=grid_box))
+        # Beatgrid und Tonart braucht man vor allem anfangs: ganz unten, nach Loops und Cues
+        grid_frame = Gtk.Frame(label="Beatgrid und Tonart", child=grid_box)
 
         # ----- Loops -----
         self._loop_size = Gtk.DropDown.new_from_strings([size_label(s) for s in LOOP_SIZES])
@@ -182,6 +183,7 @@ class DeckPanel(Gtk.Box):
             frame.set_hexpand(True)
             cues.append(Gtk.FlowBoxChild(child=frame, focusable=False))
         self.append(cues)
+        self.append(grid_frame)
         # Leere Hinweiszeilen nehmen keinen Platz (zählt auf kleinen Bildschirmen)
         for label in (self._status, self._loop_info):
             label.set_visible(bool(label.get_label()))

@@ -263,7 +263,6 @@ class DeckStrip(Gtk.Box):
             if factor < 0:
                 nudge.append(self.sync)               # zwischen den beiden Dreiecken
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=False)
-        self._nudge_box = nudge
         for widget in ((nudge, self._tempo) if index else (self._tempo, nudge)):
             self.controls.append(widget)
         self._scrub_resume = False
@@ -351,12 +350,6 @@ class DeckStrip(Gtk.Box):
             return
         self.set_percent((spin.get_value() / bpm - 1.0) * 100.0)
         self._sync_bpm_spin()
-
-    def set_waveforms_visible(self, visible):
-        """Übersicht, Wellenform, Pitch-Fader und Tempo zeigen oder (kompaktes Deck im
-        Bearbeiten-Modus) verbergen; Kopfzeile und Details-Taste bleiben."""
-        for widget in (self.overview, self.view, self.pitch, self._tempo, self._nudge_box):
-            widget.set_visible(visible)
 
     def _on_zoom_scroll(self, controller, _dx, dy, on_zoom):
         if on_zoom is None or not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
@@ -824,24 +817,7 @@ class MixView(Gtk.Box):
         if self.editors.get_child_by_name(NAMES[index]) is not None:
             self.editors.set_visible_child_name(NAMES[index])
         self._sync_details()
-        self._show_compact()
         self.emit("active-changed", index)
-
-    # ---------- Bearbeiten-Modus ----------
-    def set_compact(self, compact):
-        """Bearbeiten-Modus (Details offen): das nicht angewählte Deck schrumpft auf seine
-        Kopfzeile (Titel, Zeit, Tasten); das angewählte behält die Wellenform zum Bearbeiten."""
-        compact = bool(compact)
-        if compact != getattr(self, "_compact", False):
-            self._compact = compact
-            self._show_compact()
-
-    def _show_compact(self):
-        compact = getattr(self, "_compact", False)
-        for i, strip in enumerate(self.strips):
-            strip.set_waveforms_visible(not (compact and self.two and i != self.active))
-        if hasattr(self, "mode_button"):
-            self.mode_button.set_visible(not compact)       # 1/2 Decks: im Listen-Modus
 
     # ---------- Zoom ----------
     def set_window(self, seconds, save=True):
@@ -909,7 +885,6 @@ class MixView(Gtk.Box):
         self.emit("mode-changed", two)
 
     def _show_mode(self):
-        self._show_compact()
         self.strips[1].set_visible(self.two)
         self.strips[1].controls.set_visible(self.two)
         self._fader_box.set_visible(self.two)

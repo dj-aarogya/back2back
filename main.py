@@ -2348,8 +2348,7 @@ def on_activate(app):
     edit_state = {"on": False, "busy": False}
 
     def fit_details(*_args):
-        """Bearbeiten-Modus (Details offen): Die Details bekommen den Platz, das zweite Deck schrumpft
-        auf eine Zeile. Passt die Tabelle mit wenigstens drei Zeilen (Mindesthöhe) noch neben die
+        """Bearbeiten-Modus (Details offen): Die Details bekommen den Platz. Passt die Tabelle mit wenigstens drei Zeilen (Mindesthöhe) noch neben die
         vollständigen Details, bleibt sie mit der Seitenleiste stehen; sonst (kleine Bildschirme)
         verschwinden beide, und die Details füllen das Fenster und scrollen bei Bedarf in sich.
         Gerechnet wird mit der jetzigen Fensterhöhe: Ein größeres Mindestmaß würde das Fenster über
@@ -2366,7 +2365,6 @@ def on_activate(app):
         def low(widget):
             return widget.measure(Gtk.Orientation.VERTICAL, -1)[0]
         edit_state["on"] = on
-        mix_view.set_compact(on)
         if not on:                                              # Liste zusammenstellen: wie gewohnt
             main_stack.set_visible(True)
             sidebar.set_visible(True)
@@ -2379,7 +2377,7 @@ def on_activate(app):
         height = win.get_height() or 0
         if height <= 0 or height > _available_height(win, 0):
             height = _available_height(win, 40)
-        # Fenster ohne Tabelle und Details: Kopfleiste, Decks (kompakt), Trennlinien, Rahmen
+        # Fenster ohne Tabelle und Details: Kopfleiste, Decks, Trennlinien, Rahmen
         main_stack.set_visible(True)
         shown = deck_revealer.get_reveal_child()
         base = low(win) - low(paned) + (2 if shown else 0)
