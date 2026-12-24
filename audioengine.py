@@ -45,6 +45,13 @@ MIXER_WAIT_MACOS = {"low": 150, "normal": 150, "high": 250}
 if sys.platform == "darwin":
     LATENCY_MODES = {mode: values[:3] + (max(values[3], MIXER_WAIT_MACOS[mode]),)
                      for mode, values in LATENCY_MODES.items()}
+# Windows (wasapisink, directsoundsink): Das Gerät holt sich seinen ganzen Puffer im Voraus (Standard
+# 200 ms). Was später als diese Zeit vor dem Hörbarwerden ankommt, liegt schon hinter der Lesestelle
+# und wird ohne Fehlermeldung verworfen – mit 60 ms Vorrat blieb die Wiedergabe ganz stumm. Deshalb
+# dort immer ein eigener, kleinerer Puffer und deutlich mehr Vorrat als dieser
+DEVICE_SLACK_WINDOWS = 40        # ms zusätzliche Latenz, damit der Mixer den Vorrat auch liefern kann
+if sys.platform == "win32":
+    LATENCY_MODES = {"low": (40, 110, 40, 20), "normal": (80, 150, 80, 40), "high": (120, 220, 150, 80)}
 DEFAULT_LATENCY = "normal"
 PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
                                  # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
@@ -324,6 +331,8 @@ class Engine:
             query = Gst.Query.new_latency()
             if pad_or_bin.query(query):
                 latency = max(latency, query.parse_latency()[1])
+        if latency and sys.platform == "win32":  # sonst mischt der Mixer nur knapp vor dem Gerät her
+            latency += DEVICE_SLACK_WINDOWS * Gst.MSECOND
         if latency and self.pipeline.get_latency() != latency:
             self.pipeline.set_latency(latency)
             self.pipeline.recalculate_latency()
