@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Back2Back
+Comment=Musiksammlung, DJ-Decks, Pioneer-USB-Export und Etiketten
+Exec=back2back
+Icon=com.wellenwandler.Back2Back
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=DJ;Mediathek;Vinyl;Rekordbox;Pioneer;Mixxx;Traktor;
+StartupWMClass=com.wellenwandler.Back2Back

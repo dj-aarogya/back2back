@@ -54,7 +54,8 @@ def candidates():
     else:
         paths = [os.path.join(home, ".mixxx", "mixxxdb.sqlite"),
                  os.path.join(home, ".var", "app", "org.mixxx.Mixxx", ".mixxx", "mixxxdb.sqlite"),
-                 os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"),
+                 os.path.join(os.environ.get("HOST_XDG_DATA_HOME" if os.environ.get("FLATPAK_ID")
+                                             else "XDG_DATA_HOME") or os.path.join(home, ".local", "share"),
                               "mixxx", "mixxxdb.sqlite")]
     return sorted(paths, key=lambda p: not os.path.isfile(p))
 
