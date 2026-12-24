@@ -90,17 +90,18 @@ jobs:
           cache-key: flatpak-builder-${{ github.sha }}
           upload-artifact: true
 
-      - name: Testumgebung im Container
+      - name: Bundle installieren (wie beim Nutzer)
         run: |
-          # flatpak --run braucht eine Machine-ID; Xvfb für den Selbsttest
+          # flatpak run braucht eine Machine-ID
           [ -s /etc/machine-id ] || dbus-uuidgen > /etc/machine-id 2>/dev/null || \
             python3 -c "import uuid; print(uuid.uuid4().hex)" > /etc/machine-id
-          command -v xvfb-run || dnf install -y -q xorg-x11-server-Xvfb xvfb-run || true
+          ls -l *.flatpak
+          flatpak install -y --noninteractive --system ./Back2Back-*.flatpak
+          flatpak info com.wellenwandler.Back2Back
 
       - name: Module und GStreamer-Elemente im Flatpak prüfen
         run: |
-          flatpak-builder --disable-rofiles-fuse --run flatpak_app packaging/linux/com.wellenwandler.Back2Back.yml \
-            python3 -c "
+          dbus-run-session -- flatpak run --command=python3 com.wellenwandler.Back2Back -c "
           import gi
           gi.require_version('Gtk', '4.0'); gi.require_version('Gst', '1.0')
           from gi.repository import Gtk, Gst
@@ -121,8 +122,8 @@ jobs:
         run: |
           mkdir -p smoke
           code=0
-          timeout 300 xvfb-run -a flatpak-builder --disable-rofiles-fuse --run flatpak_app packaging/linux/com.wellenwandler.Back2Back.yml \
-            back2back --smoke-test "$PWD/smoke" 2> smoke-stderr.txt || code=$?
+          timeout 300 dbus-run-session -- xvfb-run -a flatpak run --filesystem="$PWD/smoke" \
+            com.wellenwandler.Back2Back --smoke-test "$PWD/smoke" 2> smoke-stderr.txt || code=$?
           tail -40 smoke-stderr.txt || true
           cat smoke/smoke-test.txt || echo "Kein Bericht vom Selbsttest"
           exit $code
