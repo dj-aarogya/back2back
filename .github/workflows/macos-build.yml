@@ -82,8 +82,10 @@ jobs:
           print('Gtk', Gtk.get_major_version(), Gtk.get_minor_version(), Gst.version_string(), 'numpy', numpy.__version__)
           need = ['audioconvert', 'audiomixer', 'audioresample', 'audiotestsrc', 'autoaudiosink', 'osxaudiosink',
                   'capsfilter', 'clocksync', 'identity', 'scaletempo', 'uridecodebin', 'volume', 'appsink',
-                  'mpg123audiodec', 'flacparse', 'flacdec', 'wavparse', 'vorbisdec', 'opusdec', 'qtdemux', 'id3demux']
+                  'mpg123audiodec', 'flacparse', 'wavparse', 'vorbisdec', 'opusdec', 'qtdemux', 'id3demux']
           missing = [e for e in need if Gst.ElementFactory.find(e) is None]
+          if not any(Gst.ElementFactory.find(e) for e in ('flacdec', 'avdec_flac')):
+              missing.append('flacdec/avdec_flac')
           print('fehlt:', missing or 'nichts')
           print('AAC-Decoder:', [e for e in ('avdec_aac', 'atdec', 'faad') if Gst.ElementFactory.find(e)] or 'keiner')
           raise SystemExit(1 if missing else 0)

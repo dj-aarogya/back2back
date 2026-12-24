@@ -62,8 +62,11 @@ import cairo, numpy, mutagen
 Gst.init(None)
 print('Gtk', Gtk.get_major_version(), Gtk.get_minor_version(), Gst.version_string(), 'numpy', numpy.__version__)
 need = ['audioconvert', 'audiomixer', 'audioresample', 'autoaudiosink', 'osxaudiosink', 'scaletempo',
-        'uridecodebin', 'volume', 'appsink', 'mpg123audiodec', 'flacdec', 'wavparse', 'qtdemux']
+        'uridecodebin', 'volume', 'appsink', 'mpg123audiodec', 'flacparse', 'wavparse', 'qtdemux']
 missing = [e for e in need if Gst.ElementFactory.find(e) is None]
+# FLAC: flacdec (gst-plugins-good) oder avdec_flac (gst-libav); manche Ausgaben haben nur letzteren
+if not any(Gst.ElementFactory.find(e) for e in ('flacdec', 'avdec_flac')):
+    missing.append('flacdec/avdec_flac')
 print('fehlt:', missing or 'nichts')
 raise SystemExit(1 if missing else 0)
 PY
