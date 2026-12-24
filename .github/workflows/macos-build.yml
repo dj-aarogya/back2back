@@ -19,12 +19,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
+          # Intel-Paket auf einem Apple-Silicon-Rechner gebaut: Python und alle Bibliotheken sind
+          # x86_64 (conda-forge osx-64) und laufen dort über Rosetta 2. Eigene Intel-Rechner
+          # (macos-15-intel) teilt GitHub kaum noch zu.
+          - runner: macos-15
             arch: intel
+            conda_arch: x64
             min_macos: "10.15"
           # Apple Silicon folgt, sobald Intel läuft (Intel läuft dort auch über Rosetta 2)
           # - runner: macos-15
           #   arch: apple-silicon
+          #   conda_arch: arm64
           #   min_macos: "11.0"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -39,6 +44,7 @@ jobs:
           miniforge-version: latest
           activate-environment: b2b
           python-version: "3.12"
+          architecture: ${{ matrix.conda_arch }}
           channels: conda-forge
           conda-remove-defaults: true
 
@@ -46,6 +52,7 @@ jobs:
         run: |
           conda install -y -q gtk4 pygobject pycairo gstreamer gst-plugins-base gst-plugins-good \
             gst-plugins-bad gst-libav numpy mutagen pyinstaller adwaita-icon-theme hicolor-icon-theme librsvg
+          python -c "import platform; print('Python-Architektur:', platform.machine())"
           conda list | grep -E "^(gtk4|pygobject|gstreamer|gst-|numpy|mutagen|pyinstaller|python) "
 
       - name: Version bestimmen
