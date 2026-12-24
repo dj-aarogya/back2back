@@ -14,6 +14,7 @@ den Segmenten, die der Zweig in den Mixer geschickt hat; so sind die Positionen 
 direkt vergleichbar.
 """
 import os
+import sys
 import threading
 
 import numpy as np
@@ -37,6 +38,13 @@ RATE = 48000                     # Abtastrate der Mischung
 # Mixer: so lange wartet er auf ein Deck, das unter Last (Rechner beschäftigt) zu spät liefert –
 # danach mischt er ohne dessen Ton weiter (Aussetzer)
 LATENCY_MODES = {"low": (40, 30, 40, 20), "normal": (80, 60, None, 40), "high": (120, 150, None, 80)}
+# macOS: scaletempo liefert dort unregelmäßiger (gemessen auf einem Intel-Mac, GStreamer 1.28: im
+# schlechtesten Fall nur 4 ms vor der Zeit am Gerät); mit 40 oder 80 ms Spielraum am Mixer fehlten
+# immer wieder Stücke (Knistern, Stottern), mit 150 ms klang es sauber
+MIXER_WAIT_MACOS = {"low": 150, "normal": 150, "high": 250}
+if sys.platform == "darwin":
+    LATENCY_MODES = {mode: values[:3] + (max(values[3], MIXER_WAIT_MACOS[mode]),)
+                     for mode, values in LATENCY_MODES.items()}
 DEFAULT_LATENCY = "normal"
 PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
                                  # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
