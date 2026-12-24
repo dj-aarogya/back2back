@@ -239,6 +239,8 @@ class Engine:
         if silence is not None:
             pipeline.add(silence)
             silence.link(mixer)
+        if sys.platform == "win32":
+            capsfilter.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._clear_gap)
         bus = pipeline.get_bus()
         bus.add_signal_watch()
         # „Segment fertig“ (Ende einer Schleife) kommt nicht über den Bus: die Pipeline fasst diese
@@ -254,6 +256,17 @@ class Engine:
         _configure_device(sink, self._buffer)
         pipeline.set_state(Gst.State.PLAYING)
         self._query_latency()
+
+    @staticmethod
+    def _clear_gap(_pad, info):
+        """Windows: Stille des Mixers als normalen Ton weitergeben. Bei einem als Lücke (GAP) markierten
+        Puffer wartet der Ausgang, bis die Lücke zu hören wäre, und der ganze Vorrat ist verbraucht.
+        Was danach kommt, ist zu spät; der Mixer holt hastig auf, findet dabei am Deck noch keine
+        Daten und gibt die nächste Lücke aus: Von der Wiedergabe blieben nur Bruchstücke."""
+        buffer = info.get_buffer()
+        if buffer is not None:
+            buffer.unset_flags(Gst.BufferFlags.GAP)
+        return Gst.PadProbeReturn.OK
 
     def _teardown(self):
         if self.pipeline is None:
