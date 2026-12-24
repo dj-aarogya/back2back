@@ -19,13 +19,21 @@ case "$(uname -m)" in
     arm64)  ARCH=apple-silicon; MF=arm64 ;;
     *) echo "Unbekannte Architektur $(uname -m)"; exit 1 ;;
 esac
-echo "== macOS $(sw_vers -productVersion), $ARCH"
+OSX=$(SYSTEM_VERSION_COMPAT=0 sw_vers -productVersion)
+echo "== macOS $OSX, $ARCH"
+# Seit Anfang 2026 baut conda-forge für macOS ≥ 11; ältere Ausgaben der Pakete (für 10.13/10.15)
+# gibt es weiter, conda wählt sie auf älteren Systemen selbst. Nur das Installationsprogramm muss
+# dann eine ältere Miniforge-Version sein (26.1.0-0 ist die letzte für macOS ≥ 10.13).
+if [ "${OSX%%.*}" -lt 11 ]; then
+    MF_URL="https://github.com/conda-forge/miniforge/releases/download/26.1.0-0/Miniforge3-26.1.0-0-MacOSX-$MF.sh"
+else
+    MF_URL="https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-$MF.sh"
+fi
 
 if [ ! -x "$CONDA/bin/conda" ]; then
     echo "== Miniforge laden"
     mkdir -p "$BUILD"
-    curl -fL -o "$BUILD/miniforge.sh" \
-        "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-$MF.sh"
+    curl -fL -o "$BUILD/miniforge.sh" "$MF_URL"
     bash "$BUILD/miniforge.sh" -b -p "$CONDA"
     rm -f "$BUILD/miniforge.sh"
 fi

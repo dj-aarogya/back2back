@@ -49,6 +49,10 @@ jobs:
           conda-remove-defaults: true
 
       - name: Abhängigkeiten (conda-forge)
+        env:
+          # Pakete für die Mindestversion wählen: conda-forge baut neue Ausgaben für macOS ≥ 11,
+          # für 10.15 nimmt conda so die älteren (GTK 4.20, GStreamer 1.28.0, Python 3.12.12)
+          CONDA_OVERRIDE_OSX: ${{ matrix.min_macos }}
         run: |
           conda install -y -q gtk4 pygobject pycairo gstreamer gst-plugins-base gst-plugins-good \
             gst-plugins-bad gst-libav numpy mutagen pyinstaller adwaita-icon-theme hicolor-icon-theme librsvg
