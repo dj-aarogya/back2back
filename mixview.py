@@ -352,7 +352,8 @@ class DeckStrip(Gtk.Box):
         self._sync_bpm_spin()
 
     def _on_zoom_scroll(self, controller, _dx, dy, on_zoom):
-        if on_zoom is None or not controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
+        if on_zoom is None or not controller.get_current_event_state() & (
+                Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK):          # Strg, Mac: auch ⌘
             return False
         # Mausrad: eine Stufe je Raste (feine Räder melden Bruchteile). Touchpad: stufenlos nach
         # Wischstrecke, sonst zoomt jedes der vielen kleinen Ereignisse eine volle Stufe
