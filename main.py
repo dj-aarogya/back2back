@@ -340,6 +340,9 @@ def on_activate(app):
         """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen.
         check_files: danach prüfen, ob die Audiodateien noch da sind (nicht nötig, wenn sich nur
         Angaben wie Favorit oder Tags geändert haben)."""
+        if check_files:                     # allgemeine Änderung: Suchtext/Filterwerte neu ableiten
+            for track in library.values():
+                track.forget_derived()
         refresh_groups()
         if check_files:
             schedule_file_check()

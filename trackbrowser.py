@@ -6,6 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
+import covers
 import keys
 import matching
 import tips
@@ -102,6 +103,16 @@ def natural_key(text):
 
 
 def values_of(track, attr):
+    """Werte eines Tracks für die Filtertabellen oben (zwischengespeichert je Track)."""
+    return track.cached(("values", attr), lambda t: _values_of(t, attr))
+
+
+def folded_values_of(track, attr):
+    """values_of klein geschrieben als Menge (zum Vergleichen mit der Auswahl)."""
+    return track.cached(("folded", attr), lambda t: frozenset(v.casefold() for v in values_of(t, attr)))
+
+
+def _values_of(track, attr):
     """Werte eines Tracks für die Filtertabellen oben. Ein Track kann mehrere haben:
     Genre mit mehreren Einträgen (Semikolon), Artist zusätzlich mit dem Album-Interpreten."""
     if attr == "genre":
@@ -216,7 +227,12 @@ ALWAYS_VISIBLE = {"title", "position"}
 
 
 def search_text(track):
-    """Alles, worin die Suche sucht (klein geschrieben): Track-Felder und Angaben der Exemplare."""
+    """Alles, worin die Suche sucht (klein geschrieben): Track-Felder und Angaben der Exemplare.
+    Zwischengespeichert je Track (und Tonart-Schreibweise)."""
+    return track.cached(("search", keys.current_format()), _search_text)
+
+
+def _search_text(track):
     parts = [track.title, track.artist, track.artists, track.album_artist, track.album,
              track.genre, track.label, track.catalog_number, track.musical_key,
              keys.convert(track.musical_key), track.formats, track.comment, track.tags]
@@ -242,14 +258,6 @@ def _compare(a, b):
     return (a > b) - (a < b)
 
 
-class BrowserEntry(GObject.Object):
-    label = GObject.Property(type=str, default="")
-
-    def __init__(self, label, value=None):
-        super().__init__(label=label)
-        self.value = value          # None = "Alle"
-
-
 class BrowserColumn(Gtk.ScrolledWindow):
     """Eine Auswahl-Tabelle (Genre, Label, ...) mit Eintrag "Alle" an erster Stelle."""
     __gsignals__ = {
@@ -263,7 +271,10 @@ class BrowserColumn(Gtk.ScrolledWindow):
         self.plural = plural
         self._quiet = False
 
-        self.store = Gio.ListStore(item_type=BrowserEntry)
+        # Anzeige als Gtk.StringList (Markup) – schnell auch mit Tausenden Einträgen; die Werte
+        # stehen parallel in self._values (None = „Alle“)
+        self.store = Gtk.StringList()
+        self._values = []
         self.selection = Gtk.SingleSelection(model=self.store)
         self.selection.set_autoselect(True)
         self.selection.set_can_unselect(False)
@@ -271,7 +282,7 @@ class BrowserColumn(Gtk.ScrolledWindow):
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", lambda f, li: li.set_child(
             Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, use_markup=True)))
-        factory.connect("bind", lambda f, li: li.get_child().set_markup(li.get_item().label))
+        factory.connect("bind", lambda f, li: li.get_child().set_markup(li.get_item().get_string()))
 
         view = Gtk.ColumnView(model=self.selection)
         view.append_column(Gtk.ColumnViewColumn(title=title, factory=factory, expand=True))
@@ -282,8 +293,8 @@ class BrowserColumn(Gtk.ScrolledWindow):
 
     @property
     def selected_value(self):
-        entry = self.selection.get_selected_item()
-        return None if entry is None else entry.value
+        pos = self.selection.get_selected()
+        return self._values[pos] if 0 <= pos < len(self._values) else None
 
     @property
     def selected_text(self):
@@ -294,30 +305,36 @@ class BrowserColumn(Gtk.ScrolledWindow):
         return Pango.parse_markup(filter_markup(self.attr, value), -1, "\0")[2]
 
     def reset(self):
-        """Auswahl vergessen (beim Wechsel der Quelle)."""
-        self._quiet = True
-        self.store.remove_all()
-        self._quiet = False
+        """Auswahl vergessen (beim Wechsel der Quelle). Die Einträge bleiben bis zum nächsten
+        set_values stehen (sonst würde die Liste geleert und gleich wieder gefüllt)."""
+        self._forget = True
+        if self.selection.get_selected() not in (0, Gtk.INVALID_LIST_POSITION) and self._values:
+            self._quiet = True
+            self.selection.set_selected(0)
+            self._quiet = False
 
     def set_values(self, values):
         """Werteliste ersetzen. Die bisherige Auswahl bleibt, wenn der Wert noch existiert."""
-        current = self.selected_value
+        current = None if getattr(self, "_forget", False) else self.selected_value
+        self._forget = False
         unique = {}
         for value in values:                   # "Rock" und "rock" sind derselbe Eintrag
             unique.setdefault(value.casefold(), value)
         values = sorted(unique.values(), key=lambda v: filter_sort_key(self.attr, v))
-        entries = [BrowserEntry(f"Alle ({len(values)} {self.plural})", None)]
-        entries += [BrowserEntry(filter_markup(self.attr, v), v) for v in values]
-
-        self._quiet = True
-        self.store.splice(0, self.store.get_n_items(), entries)
+        new = [None] + values
+        labels = [f"Alle ({len(values)} {GLib.markup_escape_text(self.plural)})"]
+        labels += [filter_markup(self.attr, v) for v in values]
         idx = 0
         if current is not None:
-            for i, e in enumerate(entries):
-                if e.value is not None and e.value.casefold() == current.casefold():
-                    idx = i
-                    break
-        self.selection.set_selected(idx)
+            wanted = current.casefold()
+            idx = next((i for i, v in enumerate(new) if v is not None and v.casefold() == wanted), 0)
+
+        self._quiet = True
+        if new != self._values or labels != getattr(self, "_labels", None):
+            self._values, self._labels = new, labels
+            self.store.splice(0, self.store.get_n_items(), labels)
+        if self.selection.get_selected() != idx:
+            self.selection.set_selected(idx)
         self._quiet = False
 
     def _on_sel(self, selection, position, n_items):
@@ -381,8 +398,11 @@ class TrackBrowser(Gtk.Paned):
         # ----- unten: Track-Tabelle -----
         self.track_store = Gio.ListStore(item_type=Track)
         self.view = Gtk.ColumnView()
-        sort_model = Gtk.SortListModel(model=self.track_store, sorter=self.view.get_sorter())
-        self.selection = Gtk.MultiSelection(model=sort_model)
+        # Sortiert wird in Python (_sorted), nicht über einen Gtk.SortListModel: GTK fragte dabei
+        # für jeden Vergleich die Track-Eigenschaften über Python ab (bei 10.000 Tracks ~0,3 s).
+        # Die Spaltenköpfe (Sortierpfeile, Klick) bleiben die von Gtk.ColumnView.
+        self._sort_kinds = {spec[0]: spec[4] for spec in TRACK_COLUMNS}
+        self.selection = Gtk.MultiSelection(model=self.track_store)
         self.view.set_model(self.selection)
         self._pos_column = None         # Spalte "#": Sortierung danach = Listenreihenfolge
         self._column_attrs = {}         # ColumnViewColumn -> Attribut (zum Speichern der Breiten)
@@ -395,6 +415,7 @@ class TrackBrowser(Gtk.Paned):
                 self._cover_column = column
             self.view.append_column(column)
         self._reset_sort()
+        self.view.get_sorter().connect("changed", self._on_sort_changed)
         self.view.connect("activate", self._on_activate)
 
         key_controller = Gtk.EventControllerKey()
@@ -518,6 +539,47 @@ class TrackBrowser(Gtk.Paned):
                 col.reset()
         self._refresh(0)
         self._update_results()
+
+    # ---------- Sortieren ----------
+    def _sort_key(self, attr):
+        kind = self._sort_kinds.get(attr)
+        if kind == "num":
+            return lambda t: getattr(t, attr) or 0
+        if kind == "natural":
+            return lambda t: natural_key(getattr(t, attr))
+        if kind == "bool":
+            return lambda t: bool(getattr(t, attr))
+        if kind == "key":
+            return lambda t: keys.sort_key(getattr(t, attr))
+        if kind == "color":
+            return lambda t: COLOR_ORDER.get(getattr(t, attr), len(COLOR_ORDER))
+        return lambda t: (getattr(t, attr) or "").casefold()
+
+    def _sorted(self, tracks):
+        """tracks (in Listenreihenfolge) nach den Sortierstufen der Spaltenköpfe."""
+        sorter = self.view.get_sorter()
+        levels = [sorter.get_nth_sort_column(i) for i in range(sorter.get_n_sort_columns())]
+        if not levels or (len(levels) == 1 and levels[0][0] is self._pos_column
+                          and levels[0][1] == Gtk.SortType.ASCENDING):
+            return list(tracks)                                  # Listenreihenfolge
+        result = list(tracks)
+        for column, order in reversed(levels):                   # stabil: primäre Stufe zuletzt
+            attr = self._column_attrs.get(column)
+            if attr and self._sort_kinds.get(attr):
+                result.sort(key=self._sort_key(attr), reverse=order == Gtk.SortType.DESCENDING)
+        return result
+
+    def _on_sort_changed(self, sorter, change):
+        """Spaltenkopf geklickt: Tabelle neu ordnen, markierte Tracks bleiben markiert."""
+        count = self.track_store.get_n_items()
+        tracks = sorted((self.track_store.get_item(i) for i in range(count)),
+                        key=lambda t: t.position)               # zurück zur Listenreihenfolge
+        selected = {id(t) for t in self._selected_tracks()}
+        ordered = self._sorted(tracks)
+        self.track_store.splice(0, count, ordered)
+        for pos, track in enumerate(ordered):
+            if id(track) in selected:
+                self.selection.select_item(pos, False)
 
     def _reset_sort(self):
         """Zurück zur Listenreihenfolge (aufsteigend nach "#")."""
@@ -695,9 +757,8 @@ class TrackBrowser(Gtk.Paned):
             sel = col.selected_value
             if sel is not None:
                 wanted = sel.casefold()
-                tracks = [t for t in tracks
-                          if wanted in {v.casefold() for v in values_of(t, attr)}]
-        self.track_store.splice(0, self.track_store.get_n_items(), tracks)
+                tracks = [t for t in tracks if wanted in folded_values_of(t, attr)]
+        self.track_store.splice(0, self.track_store.get_n_items(), self._sorted(tracks))
         self._update_filter_hint()
 
     # ---------- Statuszeile ----------
@@ -1023,6 +1084,7 @@ class TrackBrowser(Gtk.Paned):
             factory.connect("bind", lambda f, li: li.get_child().show_cover(
                 li.get_item().cover_path()))
             factory.connect("unbind", lambda f, li: li.get_child().show_cover(""))
+            factory.connect("teardown", lambda f, li: self._cover_items.discard(li))
             col = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True)
             col.set_fixed_width(width)
             return col
@@ -1055,36 +1117,46 @@ class TrackBrowser(Gtk.Paned):
         strip = CoverStrip()
         list_item.set_child(strip)
         if not hasattr(self, "_cover_items"):
-            self._cover_items = []
-        self._cover_items.append(list_item)
+            self._cover_items = set()                   # abgebaute Zellen fallen bei teardown heraus
+        self._cover_items.add(list_item)
         self._attach_row_controllers(strip, list_item)
 
     def _on_cell_setup(self, factory, list_item):
-        label = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        # Gtk.Inscription statt Gtk.Label: für Tabellenzellen gemacht, vermisst den Text nicht
+        # (GTK legt bei jedem Wechsel rund 200 Zeilen × alle Spalten neu an)
+        label = Gtk.Inscription(xalign=0, hexpand=True, text_overflow=Gtk.InscriptionOverflow.ELLIPSIZE_END)
         list_item.set_child(label)
         self._attach_row_controllers(label, list_item)
 
-    def _attach_row_controllers(self, widget, list_item):
-        """Ziehen, Ablegen (Umsortieren) und Rechtsklick gelten für jede Zelle der Zeile."""
+    @staticmethod
+    def _attach_row_controllers(widget, list_item):
+        """Markiert die Zelle mit ihrem list_item. Ziehen, Ablegen und Rechtsklick hängen nicht
+        an jeder Zelle (GTK legt rund 200 Zeilen auf Vorrat an, bei jedem Wechsel neu), sondern
+        einmal an der Tabelle; sie finden die Zeile über _row_at."""
+        widget._b2b_list_item = list_item
+
+    def _row_at(self, x, y):
+        """(Zellen-Widget, list_item) unter dem Punkt (Koordinaten der Tabelle), sonst (None, None)."""
+        widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not self.view:
+            item = getattr(widget, "_b2b_list_item", None)
+            if item is None:                                 # Rand der Zelle: deren Kind trägt es
+                child = widget.get_first_child()
+                item = getattr(child, "_b2b_list_item", None) if child is not None else None
+                if item is not None:
+                    widget = child
+            if item is not None:
+                return widget, item
+            widget = widget.get_parent()
+        return None, None
+
+    def _setup_row_controllers(self):
         drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
         drag.set_button(Gdk.BUTTON_PRIMARY)         # die rechte Taste öffnet nur das Kontextmenü
-        drag.connect("prepare", self._on_drag_prepare, list_item)
+        drag.connect("prepare", self._on_view_drag_prepare)
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-end", self._on_drag_end)
-        widget.add_controller(drag)
-
-        # Drop: Umsortieren innerhalb einer Playlist
-        drop = text_drop_target(Gdk.DragAction.COPY)
-        drop.connect("motion", self._on_cell_motion, list_item)
-        drop.connect("leave", self._on_cell_leave, list_item)
-        drop.connect("drop", self._on_cell_drop, list_item)
-        widget.add_controller(drop)
-
-        # Rechtsklick: Kontextmenü (den Rand der Zelle fängt _on_table_right_click auf)
-        click = Gtk.GestureClick(button=3)
-        click.connect("pressed", self._on_cell_right_click, list_item)
-        widget.add_controller(click)
-        widget._b2b_list_item = list_item
+        self.view.add_controller(drag)
 
     def _on_cell_bind(self, factory, list_item, attr, fmt):
         track = list_item.get_item()
@@ -1106,12 +1178,19 @@ class TrackBrowser(Gtk.Paned):
 
     @staticmethod
     def _fill_cell(label, track, attr, fmt):
-        value = getattr(track, attr)
-        if attr in MARKUP_COLUMNS:
-            label.set_markup(fmt(value))
+        # Text zwischengespeichert je Track (leert sich bei Änderungen); „#“ ändert sich bei jedem
+        # Anzeigen und die Tonart hängt von der eingestellten Schreibweise ab
+        if attr == "position":
+            text = fmt(track.position)
         else:
-            label.set_label(fmt(value))
+            key = ("cell", attr, keys.current_format() if attr == "musical_key" else None)
+            text = track.cached(key, lambda t: fmt(getattr(t, attr)))
+        if attr in MARKUP_COLUMNS:
+            label.set_markup(text)
+        else:
+            label.set_text(text)
         if attr == "color":
+            value = track.color
             label.set_tooltip_text(color_label(value) if value else None)
 
     def select_tracks(self, tracks):
@@ -1142,6 +1221,10 @@ class TrackBrowser(Gtk.Paned):
         return self.selection.get_item(0)
 
     # ---------- Drag & Drop ----------
+    def _on_view_drag_prepare(self, source, x, y):
+        _widget, list_item = self._row_at(x, y)
+        return None if list_item is None else self._on_drag_prepare(source, x, y, list_item)
+
     def _on_drag_prepare(self, source, x, y, list_item):
         track = list_item.get_item()
         if track is None:
@@ -1171,8 +1254,8 @@ class TrackBrowser(Gtk.Paned):
             return None
         return ctx
 
-    def _on_cell_motion(self, target, x, y, list_item):
-        """Einfügelinie vor/hinter der Zeile, wenn hier umsortiert werden kann."""
+    def _on_cell_motion(self, widget, y, list_item):
+        """Einfügelinie vor/hinter der Zeile, wenn hier umsortiert werden kann (y in der Zelle)."""
         ctx = self._drop_playlist()
         row_track = list_item.get_item()
         dragged = self._drag_ids or self.results.drag_ids      # eigene Tracks oder Suchtreffer
@@ -1180,13 +1263,9 @@ class TrackBrowser(Gtk.Paned):
                 or not dragged or row_track.id in dragged):
             self._indicator.clear()
             return 0
-        widget = target.get_widget()
         after = y > widget.get_height() / 2
         self._indicator.show(row_of(widget), "drop-after" if after else "drop-before")
         return Gdk.DragAction.COPY
-
-    def _on_cell_leave(self, target, list_item):
-        self._indicator.clear()
 
     def _is_sorted(self):
         """True, wenn die Tabelle von der Listenreihenfolge abweicht.
@@ -1200,7 +1279,7 @@ class TrackBrowser(Gtk.Paned):
                     and sorter.get_primary_sort_column() is self._pos_column
                     and sorter.get_primary_sort_order() == Gtk.SortType.ASCENDING)
 
-    def _on_cell_drop(self, target, value, x, y, list_item):
+    def _on_cell_drop(self, widget, value, y, list_item):
         """Tracks innerhalb einer Playlist umsortieren (nur ohne aktive Spaltensortierung)."""
         self._indicator.clear()
         ctx = self._drop_playlist()
@@ -1213,7 +1292,7 @@ class TrackBrowser(Gtk.Paned):
         ids = [int(s) for s in value[len(TRACK_DND_PREFIX):].split(",") if s]
         if row_track.id in ids:
             return False
-        after = y > target.get_widget().get_height() / 2        # untere Zeilenhälfte: dahinter
+        after = y > widget.get_height() / 2                     # untere Zeilenhälfte: dahinter
         return self._move_in_playlist(ctx, ids, row_track.id, after)
 
     def _move_in_playlist(self, playlist, ids, target_id, after):
@@ -1245,16 +1324,34 @@ class TrackBrowser(Gtk.Paned):
         einer Spalte auf beliebige Stelle) ziehen: sie werden ans Ende der Playlist gehängt."""
         drop = text_drop_target(Gdk.DragAction.COPY)
         drop.connect("motion", self._on_view_motion)
+        drop.connect("leave", lambda target: self._indicator.clear())
         drop.connect("drop", self._on_view_drop)
         self.view.add_controller(drop)
 
+    def _cell_point(self, x, y):
+        """(Zellen-Widget, y in der Zelle, list_item) unter dem Punkt oder None."""
+        widget, item = self._row_at(x, y)
+        if widget is None:
+            return None
+        ok, pt = self.view.compute_point(widget, Graphene.Point().init(x, y))
+        return (widget, pt.y if ok else 0.0, item)
+
     def _on_view_motion(self, target, x, y):
+        """Über einer Zeile: umsortieren (Einfügelinie); sonst Suchtreffer ans Ende hängen."""
+        cell = self._cell_point(x, y)
+        if cell is not None and self._on_cell_motion(*cell):
+            return Gdk.DragAction.COPY
         ctx = self._drop_playlist()
         if ctx is not None and ctx.kind == "playlist" and self.results.drag_ids:
             return Gdk.DragAction.COPY
         return 0
 
     def _on_view_drop(self, target, value, x, y):
+        cell = self._cell_point(x, y)
+        if cell is not None:
+            widget, cell_y, item = cell
+            if self._on_cell_drop(widget, value, cell_y, item):
+                return True
         ctx = self._drop_playlist()
         if (ctx is None or ctx.kind != "playlist" or not isinstance(value, str)
                 or not value.startswith(TRACK_DND_PREFIX)):
@@ -1346,9 +1443,10 @@ class TrackBrowser(Gtk.Paned):
 
     # ---------- Kontextmenü der Tabelle ----------
     def _setup_context_menu(self):
-        table_click = Gtk.GestureClick(button=3)          # Bubble: Zellen haben Vorrang
+        table_click = Gtk.GestureClick(button=3)          # Rechtsklick irgendwo in der Tabelle
         table_click.connect("pressed", self._on_table_right_click)
         self.view.add_controller(table_click)
+        self._setup_row_controllers()
         group = Gio.SimpleActionGroup()
         actions = (
             ("edit", lambda a, p: self._request_edit(self._selected_tracks())),
@@ -1469,6 +1567,7 @@ class TrackBrowser(Gtk.Paned):
 
     def refresh_covers(self):
         """Cover der sichtbaren Zeilen neu laden (z. B. wenn cover.png erst nachträglich kam)."""
+        covers.forget()
         for list_item in getattr(self, "_cover_items", []):
             track = list_item.get_item()
             if track is not None:

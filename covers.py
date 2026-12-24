@@ -4,6 +4,7 @@ Beim Ändern wird das gewählte Bild (png, jpg, webp …) als cover.png in diese
 Alle Tracks im selben Ordner teilen sich damit dasselbe Cover.
 """
 import os
+import time
 
 import gi
 gi.require_version("Gdk", "4.0")
@@ -13,6 +14,47 @@ COVER_NAME = "cover.png"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _cache = {}        # Pfad -> (Änderungszeit, Textur)
+
+# Dateisystem-Abfragen beim Anzeigen sparen: GTK legt bei jedem Wechsel rund 200 Tabellenzeilen
+# an, jede fragte nach cover.png und dessen Änderungszeit. Beides gilt CHECK_SECONDS lang.
+CHECK_SECONDS = 30
+_folder_cover = {}     # Ordner -> (geprüft um, Pfad der cover.png oder "")
+_mtimes = {}           # Pfad -> (geprüft um, Änderungszeit oder None)
+
+
+def cover_in(folder):
+    """Pfad der cover.png im Ordner oder "" (zwischengespeichert)."""
+    now = time.monotonic()
+    hit = _folder_cover.get(folder)
+    if hit is not None and now - hit[0] < CHECK_SECONDS:
+        return hit[1]
+    candidate = os.path.join(folder, COVER_NAME)
+    path = candidate if os.path.isfile(candidate) else ""
+    _folder_cover[folder] = (now, path)
+    return path
+
+
+def _mtime(path):
+    now = time.monotonic()
+    hit = _mtimes.get(path)
+    if hit is not None and now - hit[0] < CHECK_SECONDS:
+        return hit[1]
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = None
+    _mtimes[path] = (now, mtime)
+    return mtime
+
+
+def forget(folder=None):
+    """Zwischengespeicherte Prüfungen vergessen (eines Ordners oder alle), z. B. nach neuem Cover."""
+    if folder is None:
+        _folder_cover.clear()
+        _mtimes.clear()
+        return
+    _folder_cover.pop(folder, None)
+    _mtimes.pop(os.path.join(folder, COVER_NAME), None)
 
 
 def load_texture(path):
@@ -52,6 +94,7 @@ def save_cover_bytes(data, folder):
             raise OSError("cover.png konnte nicht geschrieben werden.")
     os.replace(tmp, dest)
     _cache.pop(dest, None)
+    forget(os.path.dirname(dest))
     return dest
 
 
@@ -75,6 +118,7 @@ def save_cover(source_path, track_path):
         raise OSError("cover.png konnte nicht geschrieben werden.")
     os.replace(tmp, dest)
     _cache.pop(dest, None)
+    forget(os.path.dirname(dest))
     return dest
 
 
@@ -109,9 +153,8 @@ def request_thumbnail(path, callback):
     """Ruft callback(textur_oder_None) im Hauptthread auf; sofort, wenn das Bild schon im
     Zwischenspeicher liegt, sonst nach dem Laden im Hintergrund."""
     global _pool
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
+    mtime = _mtime(path)
+    if mtime is None:
         callback(None)
         return
     hit = _thumbs.get(path)

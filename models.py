@@ -295,6 +295,10 @@ class Track(GObject.Object):
         self.copies = list(props.pop("copies", []))
         self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
         self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops
+        # Zwischenspeicher für abgeleitete Werte (Suchtext, Filterwerte); leert sich bei jeder
+        # Änderung einer Eigenschaft und nach update_summary (Exemplare), siehe cached()
+        self._derived = {}
+        self.connect("notify", Track._forget_derived)
         for name, value in props.items():
             setattr(self, name, value)
         self.update_summary()
@@ -318,8 +322,8 @@ class Track(GObject.Object):
         """cover.png im Ordner der Audiodatei, sonst ""."""
         if not self.path:
             return ""
-        candidate = os.path.join(os.path.dirname(self.path), "cover.png")
-        return candidate if os.path.isfile(candidate) else ""
+        import covers                                   # zwischengespeichert je Ordner
+        return covers.cover_in(os.path.dirname(self.path))
 
     def acquisition_dates(self):
         """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (ohne Kaufdatum das
@@ -361,8 +365,28 @@ class Track(GObject.Object):
         """Nur gesucht (alle Exemplare „Gesucht“): steht auf der Wunschliste, nicht in der Mediathek."""
         return bool(self.copies) and all(c.status == "wanted" for c in self.copies)
 
+    @staticmethod
+    def _forget_derived(track, pspec=None):
+        # „#“ (Position in der angezeigten Liste) setzt die Tabelle bei jedem Anzeigen neu;
+        # davon hängt nichts Abgeleitetes ab
+        if pspec is None or pspec.name != "position":
+            track._derived.clear()
+
+    def cached(self, key, compute):
+        """Abgeleiteter Wert aus dem Zwischenspeicher, sonst compute(self) (und merken)."""
+        try:
+            return self._derived[key]
+        except KeyError:
+            value = self._derived[key] = compute(self)
+            return value
+
+    def forget_derived(self):
+        """Zwischenspeicher leeren (nach Änderungen, die keine Eigenschaft melden)."""
+        self._derived.clear()
+
     def update_summary(self):
         """Aktualisiert die abgeleiteten Eigenschaften nach Änderungen an den Exemplaren."""
+        self._derived.clear()
         formats = []
         for copy in self.copies:
             if copy.status == "owned" and copy.format not in formats:
