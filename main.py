@@ -2345,23 +2345,59 @@ def on_activate(app):
             if before and not browser.filters_visible:
                 browser.set_filters_visible(True)
 
+    edit_state = {"on": False, "busy": False}
+
     def fit_details(*_args):
-        """Mindesthöhe der Details so wählen, dass das Fenster nicht größer werden muss: Auf kleinen
-        Bildschirmen scrollen die Details in sich. Platz = jetzige Fensterhöhe (höchstens der
-        Bildschirm) minus der Mindesthöhe des übrigen Fensters (Filter schon eingeklappt).
-        Zu großes Mindestmaß würde das Fenster über den Bildschirm wachsen lassen (und es aus der
-        Maximierung holen)."""
-        if deck_error is not None:
+        """Bearbeiten-Modus (Details offen): Die Details bekommen den Platz. Passt die Tabelle mit wenigstens drei Zeilen (Mindesthöhe) noch neben die
+        vollständigen Details, bleibt sie mit der Seitenleiste stehen; sonst (kleine Bildschirme)
+        verschwinden beide, und die Details füllen das Fenster und scrollen bei Bedarf in sich.
+        Gerechnet wird mit der jetzigen Fensterhöhe: Ein größeres Mindestmaß würde das Fenster über
+        den Bildschirm wachsen lassen (und es aus der Maximierung holen)."""
+        if deck_error is not None or edit_state["busy"]:
             return
+        edit_state["busy"] = True
+        try:
+            _layout_edit_mode(deck_toggle.get_active())
+        finally:
+            edit_state["busy"] = False
+
+    def _layout_edit_mode(on):
         def low(widget):
             return widget.measure(Gtk.Orientation.VERTICAL, -1)[0]
-        # Mindesthöhe des Fensters ohne die Details (enthält Rahmen, Trennlinien, Ränder)
-        used = low(win) - (low(deck_revealer) if deck_revealer.get_reveal_child() else 0)
+        edit_state["on"] = on
+        if not on:                                              # Liste zusammenstellen: wie gewohnt
+            main_stack.set_visible(True)
+            sidebar.set_visible(True)
+            deck_revealer.set_vexpand(False)
+            deck_revealer.set_valign(Gtk.Align.END)
+            deck_scroll.set_vexpand(False)
+            deck_scroll.set_max_content_height(640)
+            deck_scroll.set_min_content_height(DECK_MIN_HEIGHT)
+            return
         height = win.get_height() or 0
         if height <= 0 or height > _available_height(win, 0):
             height = _available_height(win, 40)
-        room = height - used - 2                                    # Trennlinie über den Details
-        deck_scroll.set_min_content_height(max(DECK_SMALLEST, min(DECK_MIN_HEIGHT, room)))
+        # Fenster ohne Tabelle und Details: Kopfleiste, Decks, Trennlinien, Rahmen
+        main_stack.set_visible(True)
+        shown = deck_revealer.get_reveal_child()
+        base = low(win) - low(paned) + (2 if shown else 0)
+        # Höhe der ganzen Details bei der Breite, die sie mit Seitenleiste hätten (die Cue-Listen
+        # stehen je nach Breite neben- oder untereinander)
+        width = (win.get_width() or 1000) - paned.get_position() - 24
+        details = mix_view.editors.measure(Gtk.Orientation.VERTICAL, max(400, width))[1] + 2
+        table = low(main_stack)                                 # Suchzeile, Kopf, 3 Zeilen, Statuszeile
+        room = height - base
+        with_table = room - details >= table
+        main_stack.set_visible(with_table)
+        sidebar.set_visible(with_table)
+        deck_revealer.set_vexpand(not with_table)
+        deck_revealer.set_valign(Gtk.Align.END if with_table else Gtk.Align.FILL)
+        deck_scroll.set_vexpand(not with_table)
+        deck_scroll.set_max_content_height(-1)
+        if with_table:                                          # Details ganz, die Tabelle nimmt den Rest
+            deck_scroll.set_min_content_height(max(DECK_SMALLEST, details - 2))
+        else:                                                   # Details füllen, scrollen bei Bedarf
+            deck_scroll.set_min_content_height(DECK_SMALLEST)
 
     def on_deck_toggled(button):
         if deck_error is not None and button.get_active():
@@ -2371,13 +2407,15 @@ def on_activate(app):
             return
         if button.get_active() and deck_error is None:
             fold_filters(True)                      # beim Schließen erst, wenn das Deck weg ist
-        if button.get_active() and deck_error is None:
-            fit_details()
+        fit_details()
         deck_revealer.set_reveal_child(button.get_active())
 
     deck_toggle.connect("toggled", on_deck_toggled)
-    if mix_view is not None:                    # Deck B dazu/weg: die Details passen sich an
+    if mix_view is not None:                    # Deck B dazu/weg, Fenstergröße: neu aufteilen
         mix_view.connect("mode-changed", lambda *_a: fit_details())
+        for prop in ("maximized", "fullscreened", "default-height"):
+            win.connect(f"notify::{prop}", lambda *_a: GLib.idle_add(
+                lambda: (edit_state["on"] and fit_details()) and False))
     deck_revealer.connect("notify::child-revealed",
                           lambda r, _p: None if r.get_child_revealed() else fold_filters(False))
 
