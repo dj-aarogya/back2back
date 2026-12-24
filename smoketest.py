@@ -1,7 +1,7 @@
 """Selbsttest für gebaute Programme (z. B. den Windows-Build): `Back2Back --smoke-test [Ordner]`.
 
 Startet das Programm normal, prüft nach ein paar Sekunden, ob Wiedergabe (GStreamer samt
-Decodern) und Labeldruck (cairo/Pango) funktionieren, zeichnet ein Testlabel als PNG und beendet
+Decodern) und Etikettendruck (cairo/Pango) funktionieren, zeichnet ein Testetikett als PNG und beendet
 sich. Bericht und PNG landen im angegebenen Ordner (sonst im aktuellen). Exit-Code 0 = alles gut,
 1 = Fehler (auch unbehandelte Ausnahmen während des Laufs zählen).
 """
@@ -50,7 +50,7 @@ class SmokeTest:
 
     def _run(self, app):
         for name, check in (("Fenster", lambda: self._window(app)), ("GStreamer", self._gstreamer),
-                            ("Labeldruck", self._labels)):
+                            ("Etikettendruck", self._labels)):
             try:
                 check()
             except Exception:
@@ -92,7 +92,7 @@ class SmokeTest:
         surface = renderer.render(tracks)
         path = os.path.join(self.folder, "smoke-label.png")
         surface.write_to_png(path)
-        self._log(f"Testlabel {surface.get_width()} × {surface.get_height()} Punkte -> {path}",
+        self._log(f"Testetikett {surface.get_width()} × {surface.get_height()} Punkte -> {path}",
                   surface.get_width() > 0 and surface.get_height() == renderer.height)
 
     def finish(self, status):

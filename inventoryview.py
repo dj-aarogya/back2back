@@ -240,7 +240,7 @@ class InventoryView(Gtk.Box):
         second.append("Tracks zeigen", "inv.show")
         menu.append_section(None, second)
         third = Gio.Menu()
-        third.append("Labels drucken …", "inv.labels")
+        third.append("Etiketten drucken …", "inv.labels")
         menu.append_section(None, third)
         self._popover = make_popover(self.view, menu)
         click = Gtk.GestureClick(button=3)

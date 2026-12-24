@@ -18,11 +18,11 @@ Fehlermeldungen erscheinen. Bitte bei Problemen diese Ausgabe mitschicken.
 Die Mediathek liegt unter %LOCALAPPDATA%\back2back\library.json
 (dort auch die Einstellungen). Vor Updates am besten eine Kopie davon anlegen.
 
-Labeldruck
+Etikettendruck
 ----------
-In Back2Back Tracks markieren und "Export > Labels drucken ..." wählen (oder
-Rechtsklick > "Labels drucken ..."). Ohne Markierung werden alle angezeigten
-Tracks gedruckt. "Drucken ..." öffnet den Druckdialog von Windows; die Labels
+In Back2Back Tracks markieren und "Export > Etiketten drucken ..." wählen (oder
+Rechtsklick > "Etiketten drucken ..."). Ohne Markierung werden alle angezeigten
+Tracks gedruckt. "Drucken ..." öffnet den Druckdialog von Windows; die Etiketten
 bekommen einen grauen Rahmen zum Ausschneiden.
 
 Lizenz

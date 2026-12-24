@@ -1,4 +1,4 @@
-"""Labels für Plattenhüllen: je Label zwei Tracks (auf Papier wahlweise mehr), je Track eine Zeile.
+"""Etiketten für Plattenhüllen: je Etikett zwei Tracks (auf Papier wahlweise mehr), je Track eine Zeile.
 
 Spalten wählbar (siehe COLUMNS, DEFAULT_LAYOUT), Standard: Nr. | Interpret | Titel | BPM | Tonart |
 ● Farbe | Genre | Bewertung | Dauer.
@@ -18,7 +18,7 @@ from models import COLOR_VALUES, FORMAT_LABELS, color_label, format_rating
 
 DPI = 180                                   # Zeichenpunkte je Zoll
 ROW_HEIGHT = 32                             # Höhe einer Zeile in Punkten (≈ 4,5 mm)
-ROWS = 2                                    # Tracks je Label (Vorgabe)
+ROWS = 2                                    # Tracks je Etikett (Vorgabe)
 HEIGHT = ROW_HEIGHT * ROWS
 MAX_PAPER_ROWS = 8
 FONT = "Sans Bold"
@@ -82,7 +82,7 @@ MODE_DEFAULT_ON = {
 }
 
 
-# Album-Etiketten: ein Exemplar je Label auf zwei Zeilen; diese Spalten stehen anfangs oben
+# Album-Etiketten: ein Exemplar je Etikett auf zwei Zeilen; diese Spalten stehen anfangs oben
 ALBUM_FIRST_LINE = ("artist", "album", "year")
 
 
@@ -136,7 +136,7 @@ def layout_from(keys, max_mm=None, variants=None, mode="tracks"):
     return normalize_layout([_column(k, True, max_mm.get(k), variants.get(k), mode) for k in keys], mode)
 
 
-# Eingebaute Vorlagen: Inhalt, Spalten und Zeilen je Label auf Papier
+# Eingebaute Vorlagen: Inhalt, Spalten und Zeilen je Etikett auf Papier
 BUILTIN_TEMPLATES = {
     "Standard": {"mode": "tracks", "columns": DEFAULT_LAYOUT, "rows": 2},
     "DJ kompakt": {"mode": "tracks", "columns": layout_from(("number", "title", "bpm", "key", "color"),
@@ -304,14 +304,14 @@ def pairs(tracks, per_label=ROWS):
 
 class LabelRenderer:
     def __init__(self, layout=None, rows=ROWS, font=FONT, font_px=FONT_PX, mode="tracks"):
-        """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Label. Im Modus "albums"
+        """layout: Spaltenliste (siehe normalize_layout), rows: Tracks je Etikett. Im Modus "albums"
         trägt jedes Label ein Exemplar auf zwei Zeilen (Spalten je nach "line" oben oder unten).
         Schrift ohne Hinting, damit Messen und Drucken in jeder Auflösung gleich breit ausfallen."""
         self.mode = _mode(mode)
         layout = normalize_layout(layout or default_layout(self.mode), self.mode)
         self.columns = [e["key"] for e in layout if e["on"]]
         if self.mode == "albums":
-            self.rows, self.per_label = 2, 1         # Textzeilen je Label, Einträge je Label
+            self.rows, self.per_label = 2, 1         # Textzeilen je Etikett, Einträge je Etikett
             self.lines = [[e["key"] for e in layout if e["on"] and e["line"] == n] for n in (1, 2)]
         else:
             self.rows = self.per_label = max(1, int(rows))
