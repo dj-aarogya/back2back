@@ -42,9 +42,18 @@ fi
 # dem Mac die Bibliothekspfade in den GObject-Typinformationen (typelibs) anpasst
 PKGS="gtk4 pygobject pycairo gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
       numpy mutagen pyinstaller adwaita-icon-theme hicolor-icon-theme librsvg gobject-introspection"
+# Fortran-Laufzeit (für NumPy/OpenBLAS): ab 15.2 für macOS 11 gebaut, ohne dass das Paket es angibt
+PKGS="$PKGS libgfortran5<15.2"
+# Umgebung neu anlegen, wenn sie mit einem älteren Stand dieses Skripts gebaut wurde
+ENV_STAMP=2
+if [ -d "$ENV" ] && [ "$(cat "$ENV/.back2back-env" 2>/dev/null)" != "$ENV_STAMP" ]; then
+    echo "== Umgebung wird neu angelegt (geänderte Paketauswahl)"
+    rm -rf "$ENV"
+fi
 if [ ! -x "$ENV/bin/python" ]; then
     echo "== Pakete von conda-forge (dauert beim ersten Mal ein paar Minuten)"
     "$CONDA/bin/conda" create -y -q -p "$ENV" -c conda-forge --override-channels python=3.12 $PKGS
+    echo "$ENV_STAMP" > "$ENV/.back2back-env"
 else
     echo "== Pakete von conda-forge ergänzen (falls neue dazugekommen sind)"
     "$CONDA/bin/conda" install -y -q -p "$ENV" -c conda-forge --override-channels $PKGS
