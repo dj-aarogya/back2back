@@ -1,8 +1,11 @@
 # Back2Back
 
-Back2Back verwaltet deine Musik-Mediathek, analysiert Tracks und exportiert sie
-für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tonträger
-(Vinyl, CD, Tape).
+Back2Back wurde zur Verwaltung einer Musik-Mediathek für DJs entwickelt. Die Mediathek 
+enthält Audiodateien und physische Tonträger (Vinyl, CD, Tape). Die Daten verschiedener 
+Musik- und DJ-Programme können hier zusammengeführt bzw. direkt im Programm analysiert 
+und verwaltet werden. Der direkte Abgleich zu Traktor oder Mixxx sowie die Möglichkeit
+des Exports auf USB-Stick für Pioneer-DJ-Player machen die Daten für die Performance
+verfügbar.
 
 > Status: Beta. Läuft unter Linux und Windows. Vor Updates bitte die Mediathek sichern
 > (siehe [Daten](#daten)).
@@ -17,15 +20,15 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   Abgangsdatum, Preis und Verkaufswert speichern. Im Mehrfach-Editor ändert der Reiter
   „Exemplare“ die Exemplare eines Formats und Status in allen markierten Tracks.
   Rechtsklick → „Exemplar hinzufügen“ gibt allen markierten Tracks ein Exemplar in einem
-  Format (z. B. das Vinyl zum Download); Label, Kat.-Nr. und Kaufdaten kommen vom vorhandenen.
+  Format (z. B. das Vinyl zum Download); Label, Kat.-Nr. und Kaufdaten kommen vom Vorhandenen.
 - Inventar: alle Album-Exemplare als Tabelle (eine Zeile je Album und Pressung, über alle
   Tracks des Albums zusammengefasst). Filter nach Format und Status, Suche, sortierbare und
   ein-/ausblendbare Spalten mit Summen für Kaufpreise und Verkaufswerte. Markierte Zeilen
   bearbeiten, abgeben (ein Gesamtbetrag wird auf die Exemplare ohne eigenen Verkaufswert
-  aufgeteilt), ihnen ein weiteres Exemplar geben (z. B. das Vinyl zum Download), Labels
+  aufgeteilt), ihnen ein weiteres Exemplar geben (z. B. das Vinyl zum Download), Etiketten
   für genau diese Exemplare drucken oder ihre Tracks in der Mediathek zeigen. Ein „*“ in einer Zelle heißt: die Einträge an den Tracks
   unterscheiden sich. Rechtsklick auf Tracks → „Im Inventar zeigen“ markiert ihre Exemplare.
-- Standorte: unter „Inventar“ steht je Standort eine Liste – Stapel, Kisten, Regale, Koffer,
+- Standorte: unter „Inventar“ steht je Standort eine Liste – z.B.: Stapel, Kisten, Regale, Koffer,
   Taschen … – plus „Ohne Standort“. Rechtsklick → „Neuer Standort …“, Umbenennen, Entfernen.
   Zeilen aus dem Inventar auf einen Standort ziehen oder über „Standort ▸“ zuordnen. Wer
   Exemplare abgibt, leert ihren Standort; ein Stapel zum Verkaufen ist danach leer. Die Liste
@@ -38,7 +41,7 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   - „Tags“ mit einer Liste je Tag (Rechtsklick: Tag in der ganzen Mediathek umbenennen,
     zusammenführen oder entfernen).
 
-  Einzelne Sources lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
+  Einzelne Quellen der Seitenleiste lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
 - Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,
   Artist, Tonart (gleiche Tonart in jeder Schreibweise zusammengefasst, nach Quintenzirkel),
   BPM-Bereiche, Jahrzehnt, Jahr, Bewertung und Farbe.
@@ -57,7 +60,7 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
 - Wellenform, BPM, Beatgrid und Tonart.
 - Bis zu 8 Hot Cues und 8 Memory Cues. „M“ setzt einen Memory Cue; läuft gerade ein Loop,
   wird der Loop als Memory Cue gesichert (nochmal „M“ entfernt ihn). Eine freie Hot-Cue-Taste
-  sichert einen laufenden Loop ebenso. Ein laufender Loop färbt die Loop-Taste grün.
+  sichert einen laufenden Loop ebenso.
 - „Q“ in der Deck-Leiste (Taste Q) schaltet das Einrasten auf den Beat für beide Decks: Cues
   und Loops landen auf dem nächsten Beat, ein frisch geladener Track steht am ersten Cue.
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
@@ -66,50 +69,48 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
   bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt
   R/F für Cue/Play von Deck A und T/G für Deck B (wie zwei CDJs: Cue über Play).
-- Pitch-Fader je Deck (±8 oder ±16 %), Tempo auch als % oder BPM eingeben (bis ±50 %, der
+- Pitch-Fader je Deck (±8 oder ±16 %), Tempo kann auch als % oder BPM eingegeben werden (bis ±50 %, der
   Fader steht dann am Anschlag), Schieben/Bremsen mit den Dreieck-Tasten ◀/▶. Mit Keylock (Key-Taste
-  je Deck, blau = an, Umschalt+K) bleibt die Tonhöhe gleich; ohne Keylock ändert sie sich mit wie
+  je Deck, markiert = an, Umschalt+K) bleibt die Tonhöhe gleich; ohne Keylock ändert sie sich mit wie
   am Plattenspieler. Die Key-Taste zeigt die Tonart des Tracks, ohne Keylock die klingende
   (verschoben in Orange, z. B. „Bbm“ statt „Am“ bei +6 %).
-- Beide Decks laufen über einen gemeinsamen Mixer auf einer Uhr: Zwei gleich schnelle Tracks
-  bleiben synchron, Loops laufen lückenlos.
-- Sync (Taste zwischen ◀ und ▶ oder S): Das Deck übernimmt über das Beatgrid das Tempo des anderen
+- Sync (Taste zwischen ◀ und ▶ oder S): Das Deck richtet sich am Beatgrid aus und übernimmt das Tempo des anderen
   Decks (bei Bedarf doppelt oder halb so schnell); beide Pitch-Fader steuern dann das gemeinsame
   Tempo. Bei einem dynamischen Beatgrid (schwankendes Tempo) folgt es dem Tempo an der jeweiligen
-  Stelle; die BPM-Anzeige zeigt das Tempo an der Abspielposition. Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. Mit
-  ◀/▶ lässt sich der Versatz von Hand korrigieren, er bleibt dann. Hält das andere Deck an, geht
+  Stelle; die BPM-Anzeige zeigt das Tempo an der Abspielposition. 
+  Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. 
+  Mit ◀/▶ lässt sich der Versatz von Hand korrigieren, er bleibt dann. Hält das andere Deck an, geht
   Sync aus.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
-  unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät).
+  unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät) auswählen.
 
 **Käufe**
-- Download-Ordner für Beatport, Bandcamp und Tidal festlegen.
+- Aus dedizierten Download-Ordnern für Beatport, Bandcamp und Tidal können gekaufte Dateien importiert werden.
 - „Neu → Neue Käufe übernehmen …“ übernimmt neue Dateien und entpackt dabei
   ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
-  an der ISRC oder an Interpret und Titel.
+  an der ISRC oder an Interpret und Titel. (wahlweise automatisch beim Start)
 
 **Vinyl-Aufnahmen**
-- Einen Ordner für eigene Aufnahmen von Platten festlegen (Einstellungen →
-  Download-Ordner).
+- Wie die Käufe können Audio-Aufnahmen von Tonträgern aus einem festzulegenden Ordner importiert werden.
 - „Neu → Vinyl-Aufnahmen übernehmen …“ (oder automatisch beim Start): Eine neue
-  Aufnahme wird die Datei des passenden Vinyl-Tracks ohne Datei (gleicher Interpret
+  Aufnahme wird die Quelldatei des passenden Vinyl-Tracks ohne Datei (gleicher Interpret
   und Titel, etwa aus „Vinyl → Nicht digitalisiert“). Passt keiner, wird sie ein
   neuer Track mit Vinyl-Exemplar, ohne Kaufdatum.
 - Hat ein passender Track schon eine Datei oder ist die Zuordnung unklar, wird die
   Aufnahme übersprungen; die Tracks stehen unter „Abgleich → Vinyl-Aufnahmen →
   Unklar zugeordnet“. Die Datei lässt sich dann im Trackeditor von Hand zuweisen.
-- Aufnahmen vorher taggen (mindestens Interpret und Titel): Der Dateiname wird
+- Aufnahmen sollten vorher mit Tags versehen sein (z.B. mit MusikBrainz Picard) (mindestens Interpret und Titel): Der Dateiname wird
   nicht ausgewertet.
 
-**Abgleich** (Menü „Abgleich“)
+**Abgleich**
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
-  Auf Wunsch auch in beide Richtungen (wie bei Mixxx): BPM/Beatgrid, Tonart,
+  Auf Wunsch auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
   Traktor muss dabei geschlossen sein.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
-  Bewertungen.
+  Bewertungen. Wie Traktor muss Mixxx dabei geschlossen sein.
 - **Tidal**:
   - Lieblingstracks und eigene Playlists importieren.
   - Unbekannte Tracks auf die Wunschliste setzen.
@@ -119,32 +120,29 @@ für Pioneer-DJ-Player. Die Mediathek enthält Audiodateien und physische Tontr�
   Favoriten und Bewertungen in beide Richtungen abgleichen; zeigt, welche Tracks
   in Navidrome fehlen. Auf Wunsch automatisch beim Start und nach Änderungen.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
-  Rechnern abgleichen.
-- **Fehlende Dateien suchen**: verschobene Audiodateien wiederfinden.
+  Rechnern im Netzwerk abgleichen.
+- **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden.
 
-**Export** (Menü „Export“)
+**Export**
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
   Wellenformen, Cues und Beatgrid schreiben.
 - **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
   Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
-- **Labels drucken** auf einem normalen Drucker: zum Ausschneiden, mit wählbaren Spalten,
-  Vorlagen und Album-Etiketten je Exemplar. Zu lange Texte werden mit „…“ gekürzt, die
-  Kat.-Nr. in der Mitte, damit ihre letzten drei Zeichen (meist die Nummer) sichtbar bleiben.
+- **Etiketten drucken** mit wählbaren Spalten, Vorlagen und Album-Etiketten je Exemplar.
+  Zu lange Texte werden mit automatisch gekürzt.
 
 **Einrichtung und Einstellungen**
 - Beim ersten Start fragt ein Assistent nach dem Medium (Vinyl, digital, beides), den
   genutzten Programmen, der Tonart-Schreibweise und (freiwillig) nach Mediathek-Ordner, Pfaden
   und Auto-Abgleich der Programme; am Ende führen Knöpfe zur Anmeldung bei Tidal und Navidrome
-  (Einstellungen öffnen sich darüber, danach geht es im Assistenten weiter) und starten auf Wunsch
-  gleich den ersten Abgleich; danach geht es auch hier im Assistenten weiter. Ungenutzte Programme verschwinden aus
+  und starten auf Wunsch gleich den ersten Abgleich. Ungenutzte Programme verschwinden aus
   Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
-  sich einzeln wieder einblenden, dort startet auch der Assistent erneut.
+  sich einzeln wieder einblenden, dort kann der Assistent auch erneut gestartet werden.
 - „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
   Download-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
 - Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
   eigenen Farben.
-- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus. Die Tasten im Deck und in
-  den Deck-Details nennen immer das aktuell eingestellte Tastenkürzel.
+- Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus.
 - Die Menüs der Kopfleiste zeigen ihre Tastenkürzel (z. B. Strg+O importieren, Strg+N neuer
   Track). Ändern lassen sie sich unter Einstellungen → Tastenkürzel (Experteneinstellung).
 
