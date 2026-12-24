@@ -43,7 +43,7 @@ SHORTCUTS = [
     ("Keylock an/aus (angewähltes Deck)", ["<Shift>k"], "keylock"),
     ("Passend zum laufenden Deck an/aus", ["<Shift>p"], "match"),
     ("Sync des aktiven Decks an/aus", ["s"], "sync"),
-    ("Details des aktiven Decks ein-/ausblenden (Bearbeiten-Modus)", ["d", "Tab"], "toggle_deck"),
+    ("Details des aktiven Decks ein-/ausblenden (Bearbeiten-Modus)", ["d"], "toggle_deck"),
     ("Markierten Track in Deck A laden", ["<Shift>a"], "load_a"),
     ("Markierten Track in Deck B laden", ["<Shift>b"], "load_b"),
     ("Aktives Deck wechseln (A/B)", ["x"], "switch_deck"),
