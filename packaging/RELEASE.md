@@ -10,7 +10,8 @@ Bei Problemen `Back2Back-Debug.exe` starten – das Konsolenfenster zeigt Fehler
 **Linux, .deb** (Debian 12+, Ubuntu 24.04+, Linux Mint 22+):
 `sudo apt install ./back2back_…_all.deb`
 
-**macOS** (Intel ab 10.15, Apple Silicon ab 11), falls dabei: DMG öffnen, Back2Back in
-„Programme“ ziehen. Die App ist nicht signiert: beim ersten Start Rechtsklick → „Öffnen“.
+**macOS** (Intel ab 10.15 Catalina; Apple Silicon über Rosetta 2): `Back2Back-macos-….dmg`
+öffnen, Back2Back in „Programme“ ziehen. Die App ist nicht signiert: beim ersten Start
+Rechtsklick → „Öffnen“.
 
 Fehler und Wünsche gerne als Issue.

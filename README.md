@@ -7,7 +7,7 @@ und verwaltet werden. Der direkte Abgleich zu Traktor oder Mixxx sowie die Mögl
 des Exports auf USB-Stick für Pioneer-DJ-Player machen die Daten für die Performance
 verfügbar.
 
-> Status: Beta. Läuft unter Linux und Windows, macOS-Pakete sind in Arbeit. Vor Updates bitte die Mediathek sichern
+> Status: Beta. Läuft unter Linux, Windows und macOS (Intel, ab 10.15). Vor Updates bitte die Mediathek sichern
 > (siehe [Daten](#daten)).
 
 ## Funktionen
