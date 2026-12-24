@@ -2,14 +2,30 @@
 # Ergebnis: dist/Back2Back.app samt GTK, GStreamer und Python; läuft ab macOS 10.15 (Intel)
 # bzw. 11 (Apple Silicon), weil conda-forge seine Bibliotheken für diese Versionen baut.
 import os
+import sys
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
+# conda-forge schreibt in die GObject-Typinformationen nur den Namen der Bibliothek
+# („libgio-2.0.0.dylib“), Homebrew den vollen Pfad. PyInstaller sucht solche Namen unter macOS
+# nur über DYLD_LIBRARY_PATH und in /usr/lib; deshalb zuerst im lib-Ordner der Umgebung suchen.
+CONDA_LIB = os.path.join(sys.prefix, "lib")
+import PyInstaller.utils.hooks.gi as _gi_hooks          # noqa: E402
+
+_find_system_library = _gi_hooks.findSystemLibrary
+
+
+def _find_in_env_first(name):
+    path = os.path.join(CONDA_LIB, name)
+    return path if not os.path.isabs(name) and os.path.isfile(path) else _find_system_library(name)
+
+
+_gi_hooks.findSystemLibrary = _find_in_env_first
 APP_ID = "com.wellenwandler.Back2Back"
 VERSION = os.environ.get("B2B_VERSION", "0.0")
 
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
-    pathex=[ROOT],
+    pathex=[ROOT, CONDA_LIB],          # auch für die Suche über DYLD_LIBRARY_PATH (ctypes)
     hiddenimports=["mutagen", "numpy"],
     datas=[(os.path.join(ROOT, "icons"), "icons")],
     hooksconfig={
