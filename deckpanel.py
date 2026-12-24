@@ -182,6 +182,10 @@ class DeckPanel(Gtk.Box):
             frame.set_hexpand(True)
             cues.append(Gtk.FlowBoxChild(child=frame, focusable=False))
         self.append(cues)
+        # Leere Hinweiszeilen nehmen keinen Platz (zählt auf kleinen Bildschirmen)
+        for label in (self._status, self._loop_info):
+            label.set_visible(bool(label.get_label()))
+            label.connect("notify::label", lambda l, _p: l.set_visible(bool(l.get_label())))
 
     @staticmethod
     def _row(*widgets):
