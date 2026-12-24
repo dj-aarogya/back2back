@@ -20,6 +20,23 @@ def _find_in_env_first(name):
 
 
 _gi_hooks.findSystemLibrary = _find_in_env_first
+
+
+def _adwaita_icons():
+    """Adwaita-Icons für den eigenen icons-Ordner (den Back2Back beim Start als Suchpfad anhängt).
+    Nicht über den GTK-Hook nach share/icons: die symbolischen Links darin (Mauszeiger) bringen
+    PyInstaller beim Einsortieren ins .app-Paket durcheinander. Mauszeiger braucht macOS nicht."""
+    base = os.path.join(sys.prefix, "share", "icons", "Adwaita")
+    out = []
+    for folder, _dirs, files in os.walk(base):
+        rel = os.path.relpath(folder, base)
+        if rel.split(os.sep)[0] == "cursors":
+            continue
+        for name in files:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                out.append((path, os.path.normpath(os.path.join("icons", "Adwaita", rel))))
+    return out
 APP_ID = "com.wellenwandler.Back2Back"
 VERSION = os.environ.get("B2B_VERSION", "0.0")
 
@@ -27,10 +44,10 @@ a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[ROOT, CONDA_LIB],          # auch für die Suche über DYLD_LIBRARY_PATH (ctypes)
     hiddenimports=["mutagen", "numpy"],
-    datas=[(os.path.join(ROOT, "icons"), "icons")],
+    datas=[(os.path.join(ROOT, "icons"), "icons")] + _adwaita_icons(),
     hooksconfig={
         "gi": {
-            "icons": ["Adwaita"],
+            "icons": [],                       # Adwaita kommt über _adwaita_icons() in icons/
             "themes": ["Adwaita"],
             "languages": ["de"],
             "module-versions": {"Gtk": "4.0", "Gdk": "4.0", "Gst": "1.0", "GdkPixbuf": "2.0"},
