@@ -7,7 +7,7 @@ und verwaltet werden. Der direkte Abgleich zu Traktor oder Mixxx sowie die Mögl
 des Exports auf USB-Stick für Pioneer-DJ-Player machen die Daten für die Performance
 verfügbar.
 
-> Status: Beta. Läuft unter Linux und Windows. Vor Updates bitte die Mediathek sichern
+> Status: Beta. Läuft unter Linux und Windows, macOS-Pakete sind in Arbeit. Vor Updates bitte die Mediathek sichern
 > (siehe [Daten](#daten)).
 
 ## Funktionen
@@ -184,9 +184,16 @@ Das legt nur Starter und Icon für den eigenen Benutzer an, das Programm läuft
 weiter aus diesem Ordner. `sh packaging/linux/install.sh --remove` nimmt den
 Eintrag wieder heraus.
 
+### macOS
+Vorabversionen für Macs mit Intel-Prozessor (ab macOS 10.15 Catalina) als `.dmg` unter
+[Releases](https://github.com/dj-aarogya/back2back/releases) bzw. als Artefakt des Workflows
+„macOS-Build“; auf Apple Silicon läuft sie über Rosetta 2. DMG öffnen und Back2Back in
+„Programme“ ziehen. Die App ist nicht signiert: beim ersten Start Rechtsklick → „Öffnen“.
+Tastenkürzel nutzen dort ⌘ statt Strg.
+
 ## Daten
 Mediathek und Einstellungen liegen in `library.json`:
-- Linux: `~/.local/share/back2back/`
+- Linux und macOS: `~/.local/share/back2back/` (im Finder versteckt: ⌘⇧. zeigt ihn)
 - Windows: `%LOCALAPPDATA%\back2back\`
 
 Im selben Ordner liegen auch die Tidal- und Navidrome-Anmeldung (bei Navidrome
@@ -229,7 +236,12 @@ Einkäufe aus dem Tidal-Store liest die Tidal-API nicht aus. Die Downloads
   `trackbrowser.py`, `sourcelist.py`, `mixxxsync.py`, `tidal.py`,
   `pioneerexport.py`.
 - Windows-Build: `.github/workflows/windows-build.yml` (MSYS2 + PyInstaller,
-  Spec in `packaging/windows/`). Ein Tag `v…` erzeugt ein Release.
+  Spec in `packaging/windows/`).
+- Linux-Build: `.github/workflows/linux-build.yml` (.deb und Flatpak, `packaging/linux/`).
+- macOS-Build: `.github/workflows/macos-build.yml` (conda-forge + PyInstaller,
+  `packaging/macos/`).
+- Ein Tag `v…` (z. B. `v0.2.0-beta.1`) baut alle drei und legt ein gemeinsames
+  Vorab-Release mit dem Text aus `packaging/RELEASE.md` an.
 - Selbsttest: `main.py --smoke-test <ordner>`.
 
 ## Lizenz
