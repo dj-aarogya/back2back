@@ -4,7 +4,7 @@ Gegliedert wie der Track-Editor: Reiter „Track“ (in Gruppen) und „Exemplar
 Tonträgern und Dateien). Zur Wahl stehen nur genutzte Quellen, die das Attribut kennen."""
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import GObject, Gtk
 
 import fieldsources as fs
 
@@ -39,11 +39,19 @@ class SourcesPage(Gtk.Box):
             self.append(self._banner)
         self.append(expert_switch.note("sources"))
 
-        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE, vhomogeneous=False)
-        stack.add_titled(self._track_page(), "track", "Track")
-        stack.add_titled(self._copies_page(), "copies", "Exemplare")
-        self.append(Gtk.StackSwitcher(stack=stack, halign=Gtk.Align.START))
-        self.append(stack)
+        # Zwei Knöpfe statt Gtk.Stack: Mit ungleich hohen Seiten zieht der Stack in GTK 4.14 das
+        # Fenster beim Umschalten so breit, wie der längste Text ohne Umbruch wäre
+        tabs = Gtk.Box(halign=Gtk.Align.START, css_classes=["linked"])
+        self.append(tabs)
+        self.tabs, first = {}, None
+        for key, title, page in (("track", "Track", self._track_page()),
+                                 ("copies", "Exemplare", self._copies_page())):
+            button = Gtk.ToggleButton(label=title, active=first is None, group=first)
+            first = first or button
+            button.bind_property("active", page, "visible", GObject.BindingFlags.SYNC_CREATE)
+            tabs.append(button)
+            self.append(page)
+            self.tabs[key] = button
         self._refresh()
 
     # ---------- Aufbau ----------
@@ -198,7 +206,7 @@ class SourcesPage(Gtk.Box):
             text = _label("Fehlende Exemplare anlegen (Composer)", hexpand=True)
             grid.attach(text, 0, len(fs.COPY_ROWS) + 1, 1, 1)
             grid.attach(extra, 1, len(fs.COPY_ROWS) + 1, 1, 1)
-            extra.bind_property("visible", text, "visible", 2)        # SYNC_CREATE
+            extra.bind_property("visible", text, "visible", GObject.BindingFlags.SYNC_CREATE)
         box.append(grid)
         box.append(_label("Hat ein Track mehrere Pressungen und ist unklar, welche die Quelle meint, bleiben sie, "
                           "wie sie sind; die Vorschau nennt sie. Den Status eines Exemplars ändert kein "
