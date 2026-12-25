@@ -1,13 +1,18 @@
 """Selbsttest für gebaute Programme (z. B. den Windows-Build): `Back2Back --smoke-test [Ordner]`.
 
 Startet das Programm normal, prüft nach ein paar Sekunden, ob Wiedergabe (GStreamer samt
-Decodern) und Etikettendruck (cairo/Pango) funktionieren, zeichnet ein Testetikett als PNG und beendet
+Decodern, Tracks nacheinander laden) und Etikettendruck (cairo/Pango) funktionieren, zeichnet ein Testetikett als PNG und beendet
 sich. Bericht und PNG landen im angegebenen Ordner (sonst im aktuellen). Exit-Code 0 = alles gut,
 1 = Fehler (auch unbehandelte Ausnahmen während des Laufs zählen).
 """
+import array
+import math
 import os
 import sys
+import tempfile
+import time
 import traceback
+import wave
 
 from gi.repository import GLib
 
@@ -50,7 +55,7 @@ class SmokeTest:
 
     def _run(self, app):
         for name, check in (("Fenster", lambda: self._window(app)), ("GStreamer", self._gstreamer),
-                            ("Etikettendruck", self._labels)):
+                            ("Decks", self._decks), ("Etikettendruck", self._labels)):
             try:
                 check()
             except Exception:
@@ -75,6 +80,74 @@ class SmokeTest:
         for kind, names in DECODERS.items():
             found = [n for n in names if Gst.ElementFactory.find(n) is not None]
             self._log(f"{kind}: {', '.join(found) or 'nichts gefunden'}", bool(found))
+
+    @staticmethod
+    def _tone(path, hertz):
+        """Zehn Sekunden Sinuston als WAV (44,1 kHz, mono)."""
+        samples = array.array("h", (int(8000 * math.sin(2 * math.pi * hertz * i / 44100))
+                                    for i in range(44100 * 10)))
+        if sys.byteorder == "big":
+            samples.byteswap()
+        with wave.open(path, "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(44100)
+            file.writeframes(samples.tobytes())
+
+    def _decks(self):
+        """Tracks nacheinander laden und spielen, erst in einem Deck allein, dann in zweien: Läuft
+        die Position, und kommt Ton an der Ausgabe an? Ohne Audiogerät (fakesink im Takt der Uhr),
+        damit es auch auf Bau-Rechnern geht; die Selbstheilung hängender Decks ist aus, sie würde
+        Fehler verdecken."""
+        import audioengine
+        import player
+        from models import Track
+        Gst = player.Gst
+        if Gst is None:
+            return
+        heard = [0]
+
+        def count(_pad, info):
+            buffer = info.get_buffer()
+            heard[0] += any(buffer.extract_dup(0, min(buffer.get_size(), 4096)))
+            return Gst.PadProbeReturn.OK
+
+        def make_sink(_name):
+            sink = Gst.ElementFactory.make("fakesink", None)
+            sink.set_property("sync", True)
+            sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, count)
+            return sink
+
+        def wait(seconds, until=None):
+            context, end = GLib.MainContext.default(), time.monotonic() + seconds
+            while time.monotonic() < end and not (until and until()):
+                context.iteration(False)
+                time.sleep(0.002)
+
+        before = player.make_sink, player.REVIVE_AFTER
+        audioengine.shutdown()
+        player.make_sink, player.REVIVE_AFTER = make_sink, ()
+        decks = [player.PlayerBar(), player.PlayerBar()]
+        try:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                tracks = []
+                for i, hertz in enumerate((440, 660)):
+                    track = Track(f"Ton {hertz} Hz")
+                    track.path = os.path.join(folder, f"ton{i}.wav")
+                    self._tone(track.path, hertz)
+                    tracks.append(track)
+                for step, (deck, track) in enumerate(((0, 0), (0, 1), (0, 0), (1, 1), (0, 1), (1, 0)), 1):
+                    bar = decks[deck]
+                    bar.play_track(tracks[track], 1.0)
+                    heard[0] = 0
+                    wait(5, lambda: bar.position() > 1.3 and heard[0] >= 5)
+                    self._log(f"Deck {'AB'[deck]}, {step}. Laden: Stelle {bar.position():.2f} s, "
+                              f"{heard[0]} Puffer mit Ton", bar.position() > 1.3 and heard[0] >= 5)
+                for bar in decks:
+                    bar.stop()
+                audioengine.shutdown()               # Dateien freigeben, bevor der Ordner verschwindet
+        finally:
+            player.make_sink, player.REVIVE_AFTER = before
 
     def _labels(self):
         import labelrender as lr
