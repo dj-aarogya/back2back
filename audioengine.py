@@ -16,6 +16,7 @@ direkt vergleichbar.
 import os
 import sys
 import threading
+import time
 
 import numpy as np
 
@@ -323,6 +324,10 @@ class Engine:
         self._channels.clear()
         self._latency = 0
         self._build()
+        # Erst wenn die Ausgabe läuft, kommen die Decks dazu (auf dem Mac blieb beim ersten Wechsel
+        # nach dem Programmstart ein Deck hängen; das Gerät braucht da länger). Höchstens so lange,
+        # dass die Oberfläche nicht spürbar steht
+        self.pipeline.get_state(500 * Gst.MSECOND)
         for player, state in states:
             player._engine_restore(state)
 
@@ -452,6 +457,8 @@ class Channel:
         self._pending = None                     # (Position, Tempo, abspielen)
         self._released = False
         self._wrap_thread = None                 # Seek ohne Flush unterwegs (_wrap)
+        self.sought = 0.0                        # letzter Sprung (time.monotonic)
+        self._settling = False                   # gleich folgt ein Sprung: keinen neuen beginnen
         self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
         self._out_segment = None                 # Segment am Mixer (das nach dem Sprung)
         self._out_end = None                     # Laufzeit (inkl. Versatz) bis zu der dekodiert ist
@@ -856,7 +863,7 @@ class Channel:
     def _wrap(self, target):
         """Seek ohne Flush nach `target` (ns) mit dem aktuellen Tempo, aus einem eigenen Thread
         (im Streaming-Thread selbst ginge es nicht). Aufruf mit gehaltenem Lock."""
-        if self._released:
+        if self._released or self._settling:
             return
         self._waiting = True
         rate = _stretch_rate(self._rate)
@@ -870,6 +877,21 @@ class Channel:
         if not ok:
             with self._lock:
                 self._waiting = False
+
+    def _settle(self):
+        """Einen Seek ohne Flush (Tempo, Schleife) zu Ende kommen lassen, bevor der Zweig gesperrt,
+        neu angefahren oder abgebaut wird. Er wartet auf den Streaming-Thread; hinge der an der Sperre
+        oder am vollen Mixer, warteten der nächste Sprung und er gegenseitig aufeinander – das Deck
+        oder das ganze Programm stand. Der geleerte Mixer-Eingang nimmt nichts an, der Thread kommt
+        also sofort frei; der Sprung danach (mit Flush) öffnet ihn wieder."""
+        with self._lock:
+            self._settling = True
+            wrap = self._wrap_thread
+        if wrap is None or not wrap.is_alive():
+            return
+        self._mixpad.send_event(Gst.Event.new_flush_start())
+        self._unblock()
+        wrap.join(1.0)
 
     def _emit_eos(self):
         if not self._released:
@@ -887,6 +909,7 @@ class Channel:
         `position` am Mixer sein soll (für einen Start im Takt eines anderen Decks); None = sofort."""
         position = max(0.0, position)
         self._hold = position
+        self.sought = time.monotonic()
         with self._lock:
             # bridge: Die Stelle geht nahtlos weiter (Keylock umgeschaltet) – bis der neue Ton zu
             # hören ist, gilt für die Anzeige der bisherige Plan weiter, statt auf die Zielstelle
@@ -903,6 +926,7 @@ class Channel:
         if not self._ready:
             self._pending = (position, rate, play, at)
             return True
+        self._settle()
         self._block()
         with self._lock:
             self._active = play
@@ -913,6 +937,8 @@ class Channel:
         done = self._volume.send_event(Gst.Event.new_seek(
             _stretch_rate(rate), Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
             Gst.SeekType.SET, int((position - self._preroll) * Gst.SECOND), Gst.SeekType.NONE, -1))
+        with self._lock:
+            self._settling = False
         if play:
             self._unblock()
         return done
@@ -1009,6 +1035,18 @@ class Channel:
         audible = self.engine.audible_time()
         return audible is None or self.position_at(audible) is None
 
+    def describe(self):
+        """Zustand für die Fehlersuche (hängendes Deck)."""
+        def state(element):
+            result, now, pending = element.get_state(0)
+            return f"{now.value_nick}/{pending.value_nick} ({result.value_nick})"
+        pipeline = self.engine.pipeline
+        now = self.engine.running_time()
+        ahead = (self._map[0][0] - now) / Gst.SECOND if self._map and now is not None else 0.0
+        return (f"bereit={self._ready} wartet={self._pending is not None} gesperrt={self.blocked} "
+                f"geplant={bool(self._map)} in={ahead:.2f}s Zweig={state(self.bin)} "
+                f"Ausgabe={state(pipeline) if pipeline is not None else '-'}")
+
     def position_at(self, running):
         """Position (Sekunden), die zur Laufzeit `running` (ns, Pipeline) zu hören ist bzw. sein
         wird – über das jeweilige Segment hochgerechnet. None, solange nichts geplant ist."""
@@ -1076,15 +1114,13 @@ class Channel:
             return
         with self._lock:
             self._released = True                # ab hier kein _wrap mehr
-            wrap = self._wrap_thread
         self.engine.remove_channel(self)
         pipeline = self.engine.pipeline
-        self._unblock()
         if pipeline is not None:
             # Wartet der Zweig gerade am Mixer (dessen Vorrat ist voll), kommt er so sofort frei
             self._mixpad.send_event(Gst.Event.new_flush_start())
-        if wrap is not None:                     # einen laufenden Seek zu Ende kommen lassen
-            wrap.join(1.0)
+            self._settle()
+        self._unblock()
         if pipeline is not None:
             self.bin.set_state(Gst.State.NULL)
             self._src.unlink(self._mixpad)

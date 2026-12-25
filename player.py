@@ -7,6 +7,7 @@ Debian/Mint: sudo apt install gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good \
 gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
 """
 import os
+import sys
 import time
 
 import gi
@@ -90,6 +91,7 @@ def fmt_time(seconds):
     return f"{s // 60}:{s % 60:02d}"
 
 
+REVIVE_AFTER = (1.5, 4.0, 8.0)    # Sekunden, nach denen ein hängendes Deck neu geladen wird
 TITLE_CHARS = 28                  # Breite der Titelanzeige in Zeichen, wenn genug Platz ist
 TITLE_MIN_CHARS = 10              # so schmal darf sie bei Platzmangel werden
 SCALE_MIN_WIDTH = 200             # Mindestbreite des Positionsbalkens in Pixeln (samt Rändern)
@@ -128,6 +130,7 @@ class PlayerBar(Gtk.Box):
         # jedes Abspielen (Play, Cue, Sprung) an der gelieferten Stelle zur gelieferten Laufzeit der
         # Engine mit dem gelieferten Tempo
         self.sync_start = None
+        self._revived = 0                       # so oft neu geladen, weil es nicht in Gang kam (_revive)
         self._jumped = None                     # letzter jump(): (Zweig, Uhrzeit ns, Zielstelle)
 
         self.play_button = Gtk.Button(icon_name="media-playback-start-symbolic",
@@ -620,10 +623,29 @@ class PlayerBar(Gtk.Box):
             GLib.source_remove(self._tick_id)
             self._tick_id = 0
 
+    def _revive(self):
+        """Ein Deck, das spielen soll und nicht in Gang kommt, an derselben Stelle neu laden (sonst
+        hinge es, bis man den Track von Hand neu lädt). Gibt es dreimal, mit wachsender Geduld:
+        Dateien auf langsamen Laufwerken brauchen auch ohne Fehler etwas."""
+        channel = self._channel
+        if self._mode != "playing" or not channel.starting():
+            self._revived = 0
+            return False
+        tries = self._revived
+        if tries >= len(REVIVE_AFTER) or time.monotonic() - channel.sought < REVIVE_AFTER[tries]:
+            return False
+        print(f"Deck kam nicht in Gang, wird neu geladen ({tries + 1}.): {channel.describe()}",
+              file=sys.stderr, flush=True)
+        self._start(self.track, channel.position(), play=True, keep_loop=True)
+        self._revived = tries + 1
+        return True
+
     def _tick(self):
         if self._mode == "stopped" or self._channel is None:
             self._tick_id = 0
             return GLib.SOURCE_REMOVE
+        if self._revive():
+            return GLib.SOURCE_CONTINUE
         self._set_duration(self._channel.duration())
         seconds = self._channel.position()
         self.scale.set_value(seconds)
