@@ -1098,7 +1098,7 @@ class TrackBrowser(Gtk.Paned):
             col.set_fixed_width(width)
             return col
         factory = Gtk.SignalListItemFactory()
-        factory.connect("setup", self._on_cell_setup)
+        factory.connect("setup", self._on_cell_setup, attr)
         factory.connect("bind", self._on_cell_bind, attr, fmt)
         factory.connect("unbind", self._on_cell_unbind)
 
@@ -1130,10 +1130,13 @@ class TrackBrowser(Gtk.Paned):
         self._cover_items.add(list_item)
         self._attach_row_controllers(strip, list_item)
 
-    def _on_cell_setup(self, factory, list_item):
+    def _on_cell_setup(self, factory, list_item, attr):
         # Gtk.Inscription statt Gtk.Label: für Tabellenzellen gemacht, vermisst den Text nicht
         # (GTK legt bei jedem Wechsel rund 200 Zeilen × alle Spalten neu an)
-        label = Gtk.Inscription(xalign=0, hexpand=True, text_overflow=Gtk.InscriptionOverflow.ELLIPSIZE_END)
+        # Katalognummern in der Mitte kürzen wie auf den Etiketten: Das Ende ist meist die Nummer
+        overflow = (Gtk.InscriptionOverflow.ELLIPSIZE_MIDDLE if attr == "catalog_number"
+                    else Gtk.InscriptionOverflow.ELLIPSIZE_END)
+        label = Gtk.Inscription(xalign=0, hexpand=True, text_overflow=overflow)
         list_item.set_child(label)
         self._attach_row_controllers(label, list_item)
 
