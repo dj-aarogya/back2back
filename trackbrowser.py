@@ -416,7 +416,7 @@ class TrackBrowser(Gtk.Paned):
             elif spec[0] == "cover":
                 self._cover_column = column
             self.view.append_column(column)
-        enable_header_drag(self.view)
+        enable_header_drag(self.view, next(c for c, a in self._column_attrs.items() if a == "title"))
         self._reset_sort()
         self.view.get_sorter().connect("changed", self._on_sort_changed)
         self.view.connect("activate", self._on_activate)
@@ -990,7 +990,8 @@ class TrackBrowser(Gtk.Paned):
         hidden = [attr for attr, check in self._column_checks.items() if not check.get_active()]
         columns = self.view.get_columns()
         order = [self._column_attrs.get(columns.get_item(i)) for i in range(columns.get_n_items())]
-        state = {"widths": widths, "hidden": hidden, "order": [a for a in order if a],
+        expand = [attr for column, attr in self._column_attrs.items() if column.get_expand()]
+        state = {"widths": widths, "expand": expand, "hidden": hidden, "order": [a for a in order if a],
                  "status": self._status.get_visible(), "filters": self.shown_filters,
                  "match": dict(self._match_opts)}
         sorter = self.view.get_sorter()
@@ -1008,6 +1009,7 @@ class TrackBrowser(Gtk.Paned):
     def apply_table_state(self, state):
         """Stellt mit table_state() gesicherte Breiten und Sortierung wieder her."""
         if not isinstance(state, dict):
+            self._watch_table_changes()                    # erster Start: ab jetzt sichern
             return
         by_attr = {attr: column for column, attr in self._column_attrs.items()}
         order = state.get("order")
@@ -1036,6 +1038,10 @@ class TrackBrowser(Gtk.Paned):
         for attr, width in (state.get("widths") or {}).items():
             if attr in by_attr and isinstance(width, int) and width > 0:
                 by_attr[attr].set_fixed_width(width)
+        if isinstance(state.get("expand"), list):          # welche Spalten freien Platz füllen
+            for attr, column in by_attr.items():
+                if column.get_expand() or attr in state["expand"]:
+                    column.set_expand(attr in state["expand"])
         sorts = state.get("sorts")
         if not isinstance(sorts, list):
             sorts = [state["sort"]] if isinstance(state.get("sort"), dict) else []
@@ -1058,6 +1064,7 @@ class TrackBrowser(Gtk.Paned):
             sorter.connect("changed", lambda s, change: self.emit("table-changed"))
         for column in self._column_attrs:
             column.connect("notify::fixed-width", lambda c, p: self.emit("table-changed"))
+            column.connect("notify::expand", lambda c, p: self.emit("table-changed"))
         self.view.get_columns().connect("items-changed", self._on_columns_changed)
 
     def _on_columns_changed(self, model, position, removed, added):

@@ -149,8 +149,8 @@ class InventoryView(Gtk.Box):
             width = width if isinstance(width, int) and width > 20 else WIDTHS.get(key)
             if width:
                 column.set_fixed_width(width)
-            else:
-                column.set_expand(True)
+            if key == "album":                       # füllt den Rest (siehe dnd.enable_header_drag)
+                column.set_expand(state.get("expand") is not False or not width)
             # nur für Klick und Pfeil im Spaltenkopf, sortiert wird in _refill
             column.set_sorter(Gtk.CustomSorter.new(
                 lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
@@ -165,10 +165,11 @@ class InventoryView(Gtk.Box):
                 self.view.insert_column(index, self._columns[key])
         for column in self._columns.values():
             column.connect("notify::fixed-width", lambda *_a: self._save_state())
+            column.connect("notify::expand", lambda *_a: self._save_state())
         self.view.get_columns().connect("items-changed", lambda *_a: self._save_state())
         self.view.connect("activate", lambda *_a: self._act(self._on_edit))
         self.selection.connect("selection-changed", lambda *_a: self._update_footer())
-        enable_header_drag(self.view)
+        enable_header_drag(self.view, self._columns["album"])
         drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)       # einmal je Tabelle statt je Zelle
         drag.set_button(Gdk.BUTTON_PRIMARY)
         drag.connect("prepare", self._on_drag_prepare)
@@ -410,7 +411,8 @@ class InventoryView(Gtk.Box):
         widths = {k: c.get_fixed_width() for k, c in self._columns.items() if c.get_fixed_width() > 0}
         self._settings[SETTING] = {"format": self._fmt, "status": self._status,
                                    "columns": sorted(self._shown), "sort": sort,
-                                   "order": order, "widths": widths}
+                                   "order": order, "widths": widths,
+                                   "expand": self._columns["album"].get_expand()}
         self._on_settings()
 
     # ---------- Zellen ----------

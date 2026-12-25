@@ -10,7 +10,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, Gio, GObject, Graphene, Gtk, Pango
 
 from coverstrip import CoverStrip
-from dnd import make_popover, popup_at, set_drag_card
+from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
 from models import Track
 from sourcelist import TRACK_DND_PREFIX
 
@@ -37,6 +37,7 @@ class SearchResults(Gtk.Box):
                                            ("Artist", "artist", 180, True),
                                            ("Album", "album", 180, True)):
             self._add_text_column(title, attr, width, expand)
+        enable_header_drag(self.view, self.view.get_columns().get_item(1))
 
         self.append(Gtk.ScrolledWindow(child=self.view, min_content_height=LIST_HEIGHT,
                                        max_content_height=LIST_HEIGHT, vexpand=False))

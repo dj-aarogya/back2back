@@ -123,11 +123,18 @@ def popup_at(popover, rect):
     GLib.idle_add(show, priority=GLib.PRIORITY_HIGH_IDLE)        # vor dem Zeichnen (siehe audioengine.NOTIFY)
 
 
-def enable_header_drag(view):
-    """Spalten einer Gtk.ColumnView lassen sich am Kopf verschieben – auch dort, wo GTK es selbst
+def enable_header_drag(view, fill=None):
+    """Verschieben und Breite ändern am Kopf einer Gtk.ColumnView, wie man es erwartet.
+
+    Breite: GTK verteilt freien Platz bei jeder Bewegung neu auf die Spalten mit „expand“; die
+    gezogene Kante springt dann von der Maus weg, oder andere Spalten wandern. Deshalb werden beim
+    Anfassen alle Spalten in ihrer jetzigen Breite festgehalten. Beim Loslassen darf fill wieder den
+    Rest füllen, wenn keiner übrig ist (dann wächst sie mit dem Fenster); sonst bleibt er leer.
+
+    Verschieben: Spalten einer Gtk.ColumnView lassen sich am Kopf verschieben – auch dort, wo GTK es selbst
     verhindert: Unter Windows (GTK 4.24) beansprucht der Spaltentitel den Klick schon beim Drücken,
     und das bricht das eben begonnene Ziehen ab. Abgeschaltet wird nur dieses Beanspruchen; Sortieren
-    per Klick und das Ändern der Breite bleiben, wie sie sind."""
+    per Klick bleibt, wie es ist."""
     header = view.get_first_child()
     while header is not None and isinstance(header, Gtk.ListView):
         header = header.get_next_sibling()
@@ -139,7 +146,58 @@ def enable_header_drag(view):
         found = widget.observe_controllers()
         return [c for c in (found.get_item(i) for i in range(found.get_n_items())) if isinstance(c, kind)]
 
+    claimed, resizing = [False], [False]
+
+    def on_state(_gesture, _sequence, state):
+        claimed[0] = state == Gtk.EventSequenceState.CLAIMED
+
+    def columns():
+        found = view.get_columns()
+        return [found.get_item(i) for i in range(found.get_n_items())]
+
+    def hold_widths():
+        """Alle Spalten auf ihre jetzige Breite festlegen."""
+        titles = []
+        title = header.get_first_child()
+        while title is not None:
+            if title.get_visible():
+                ok, box = title.compute_bounds(header)
+                if ok:
+                    titles.append((box.get_x(), round(box.get_width())))
+            title = title.get_next_sibling()
+        visible = [c for c in columns() if c.get_visible()]
+        if len(titles) != len(visible):
+            return
+        titles.sort()                            # die Kinder stehen nicht immer in Spaltenfolge
+        flexible = [c for c in visible if c.get_expand()]
+        for column, (_x, width) in zip(visible, titles):
+            if column not in flexible and column.get_fixed_width() > 0:
+                continue
+            if flexible == [column]:             # genauer als der Titel, der nie schmaler als sein Text wird
+                rest = view.get_width() - sum(c.get_fixed_width() for c in visible if c is not column)
+                width = max(rest, column.get_fixed_width(), 1)
+            column.set_fixed_width(width)
+        for column in columns():
+            if column.get_expand():
+                if column.get_fixed_width() <= 0:              # ausgeblendet, noch ohne Breite
+                    column.set_fixed_width(180)
+                column.set_expand(False)
+
+    def on_end(_gesture, _x, _y):
+        claimed[0] = False
+        if not resizing[0]:
+            return
+        resizing[0] = False
+        used = sum(c.get_fixed_width() for c in columns() if c.get_visible())
+        if fill is not None and used >= view.get_width():
+            fill.set_expand(True)
+
     def on_begin(_gesture, _x, _y):
+        # GTK beansprucht die Geste schon beim Drücken nur, wenn eine Spaltenkante getroffen ist
+        resizing[0] = claimed[0]
+        if resizing[0]:
+            hold_widths()
+            return
         # läuft vor der Geste des Titels; jedes Mal, weil GTK die Titel beim Verschieben neu anlegt
         title = header.get_first_child()
         while title is not None:
@@ -154,7 +212,9 @@ def enable_header_drag(view):
             title = title.get_next_sibling()
 
     for gesture in controllers(header, Gtk.GestureDrag):
+        gesture.connect("sequence-state-changed", on_state)
         gesture.connect("drag-begin", on_begin)
+        gesture.connect("drag-end", on_end)
 
 
 def row_of(widget):
