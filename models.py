@@ -11,7 +11,7 @@ import dataclasses
 import datetime
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from gi.repository import GObject
@@ -219,6 +219,8 @@ class Copy:
     date_released: str = ""              # Erscheinungsdatum dieser Ausgabe
     location: str = ""                   # Standort (Regal, Kiste …)
     note: str = ""
+    # Kennung innerhalb des Tracks (erst vergeben, wenn ein Abgleich sie braucht: Track.copy_uid)
+    uid: str = field(default="", compare=False)
 
     @classmethod
     def from_dict(cls, data):
@@ -237,7 +239,7 @@ class Copy:
             names = tuple(f.name for f in dataclasses.fields(self))
             setattr(self.__class__, "_field_names", names)
         values = self.__dict__
-        return {name: values[name] for name in names}
+        return {name: values[name] for name in names if name != "uid" or values[name]}
 
     def matches(self, fmt=None, status=None):
         """Passt das Exemplar zur Auswahl (None = egal)?"""
@@ -328,6 +330,7 @@ class Track(GObject.Object):
         self.copies = list(props.pop("copies", []))
         self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
         self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops
+        self.seen = dict(props.pop("seen", None) or {})   # Stand mit den Hauptquellen, siehe fieldsources
         # Zwischenspeicher für abgeleitete Werte (Suchtext, Filterwerte); leert sich bei jeder
         # Änderung einer Eigenschaft und nach update_summary (Exemplare), siehe cached()
         self._derived = {}
@@ -392,6 +395,15 @@ class Track(GObject.Object):
             if copy.status == "owned":
                 return copy
         return self.copies[0] if self.copies else None
+
+    def copy_uid(self, copy):
+        """Kennung eines Exemplars, bei Bedarf vergeben: „1“, „2“ … Eine Nummer, zu der es noch einen
+        gemerkten Stand gibt (gelöschtes Exemplar), wird nicht wieder benutzt."""
+        if not copy.uid:
+            taken = {c.uid for c in self.copies} | {key.split(".")[0] for marks in self.seen.values()
+                                                    for key in marks if "." in key}
+            copy.uid = str(max((int(u) for u in taken if u.isdigit()), default=0) + 1)
+        return copy.uid
 
     def has_owned_copy(self, fmt):
         return any(c.status == "owned" and c.format == fmt for c in self.copies)

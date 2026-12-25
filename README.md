@@ -107,6 +107,9 @@ verfügbar.
   nicht ausgewertet.
 
 **Abgleich**
+- **Quellen**: je Attribut (Bewertung, Tonart, Label …) eine Hauptquelle wählen, bei Exemplaren getrennt
+  nach Tonträgern und Dateien. Die Hauptquelle überschreibt, die anderen füllen nur Lücken. Von Hand
+  Geändertes bleibt, bis die Hauptquelle ihren Wert selbst ändert; die Vorschau zeigt solche Abweichungen.
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
@@ -227,8 +230,8 @@ Genauer geht es über den Dateipfad:
 In den Experteneinstellungen dieser Seite lassen sich außerdem der automatische
 Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die
 Übernahme der Navidrome-Playlists abschalten. Bei Favoriten und Bewertungen
-gilt: was nur in Navidrome geändert wurde, kommt hierher, sonst gilt der Wert
-von hier. Der letzte Stand liegt in `navidrome-abgleich.json` im Datenordner.
+gilt: eine Änderung auf nur einer Seite geht hinüber; haben beide geändert, gilt
+die Hauptquelle (Einstellungen → Quellen). Der letzte Stand liegt in `navidrome-abgleich.json` im Datenordner.
 
 ## Tidal einrichten
 Für den Tidal-Abgleich brauchst du eine eigene App auf

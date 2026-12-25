@@ -78,7 +78,8 @@ def snapshot(library, sidebar, settings=None):
              **{f: getattr(t, f) for f in TRACK_FIELDS},
              "copies": [c.to_dict() for c in t.copies],
              "grid": _plain(t.grid),
-             "cues": [c.to_dict() for c in t.cues]}
+             "cues": [c.to_dict() for c in t.cues],
+             **({"seen": _plain(t.seen)} if t.seen else {})}
             for t in library.values()
         ],
         "playlists": _export_nodes(sidebar.sources[PLAYLISTS]),
@@ -213,7 +214,7 @@ def load(path, sidebar):
         copies = [Copy.from_dict(c) for c in entry.get("copies", [])]
         cues = [Cue.from_dict(c) for c in entry.get("cues", [])]
         track = Track(int(entry["id"]), uid=entry.get("uid"), copies=copies, grid=entry.get("grid"),
-                      cues=cues, **props)
+                      cues=cues, seen=entry.get("seen"), **props)
         library[track.id] = track
 
     _import_nodes(sidebar, data.get("playlists", []), None)

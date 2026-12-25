@@ -44,6 +44,7 @@ import m3udialog
 import navidromeapi as na
 import navidromedialog
 import externalsync
+import fieldsources
 import keys
 import labelprint
 import labelrender
@@ -598,7 +599,8 @@ def on_activate(app):
         for change in changes:
             counts[change.kind] = counts.get(change.kind, 0) + 1
         show_info("Abgleich angewendet",
-                  (", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+                  (", ".join(sorted(f"{externalsync.FIELD_LABELS.get(k, k)}: {v}"
+                                    for k, v in counts.items() if k != "id"))
                    or "Keine Track-Änderungen.") + made +
                   f"\nSicherung vorher: {backup}")
 
@@ -614,9 +616,22 @@ def on_activate(app):
                           f"Nichts zu übernehmen: die Mediathek ist auf dem Stand der "
                           f"{syncdialog.XML_NAMES[kind]}.")
 
+        def agreed():
+            """Der erste gemerkte Stand erweitert das Format der Mediathek: vorher sichern."""
+            if not settings.get(fieldsources.BACKUP_SETTING):
+                try:
+                    make_backup()
+                except OSError as err:
+                    print("Sicherung vor der Umstellung fehlgeschlagen:", err)
+                    return
+                settings[fieldsources.BACKUP_SETTING] = True
+            schedule_save()
+
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
-                         on_unchanged=unchanged)
+                         on_unchanged=unchanged, on_agreed=agreed,
+                         open_sources=lambda window, after: open_preferences(tab="sources", parent=window,
+                                                                             after=after))
 
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
@@ -628,6 +643,34 @@ def on_activate(app):
             return GLib.SOURCE_REMOVE
         path = syncdialog.saved_xml(settings, kind)
         start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
+        return GLib.SOURCE_REMOVE
+
+    def notice_sources():
+        """Einmalig die Hauptquellen aus den früheren Einstellungen festhalten und melden, wenn dabei
+        mehrere Quellen bei denselben Attributen Vorrang hatten."""
+        conflicts = fieldsources.freeze(settings)
+        if conflicts is None:
+            return GLib.SOURCE_REMOVE
+        schedule_save()
+        if not conflicts:
+            return GLib.SOURCE_REMOVE
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Je Attribut eine Hauptquelle")
+        dialog.set_detail("Bisher hatten beim Abgleich mehrere Quellen Vorrang bei: "
+                          + ", ".join(fieldsources.LABELS[f] for f in conflicts)
+                          + ". Es galt die zuletzt abgeglichene, und die ist jetzt eingestellt. "
+                          "Unter Einstellungen → Quellen kannst du das ändern.")
+        dialog.set_buttons(["Später", "Quellen öffnen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(1)
+
+        def chosen(dlg, result):
+            try:
+                if dlg.choose_finish(result) == 1:
+                    open_preferences(tab="sources")
+            except GLib.Error:
+                pass
+        dialog.choose(win, None, chosen)
         return GLib.SOURCE_REMOVE
 
     # ---- Abgleich mit Mixxx ----
@@ -1583,7 +1626,9 @@ def on_activate(app):
             if gone:
                 sl.remove_track_refs(gone)                      # auch „Abgleich → …“
             if plan.settings_pull:
+                table_before = fieldsources.load(settings)[0]
                 settings.update(plan.settings_pull)
+                fieldsources.forget_changed(library.values(), table_before, fieldsources.load(settings)[0])
                 apply_shared_settings()
             save_now()                                          # erst die Mediathek, dann die Stände
             netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
@@ -1682,7 +1727,9 @@ def on_activate(app):
         tracks = [na.plain(t) for t in library.values() if t.path]
         options = {"scan": bool(settings.get(na.SCAN_SETTING, False)),
                    "ratings": bool(settings.get(na.RATINGS_SETTING, True)),
-                   "import": bool(settings.get(na.IMPORT_SETTING, True))}
+                   "import": bool(settings.get(na.IMPORT_SETTING, True)),
+                   "theirs_win": tuple(fieldsources.Policy(settings, "navidrome").primary(f)
+                                       for f in ("favorite", "rating"))}
         base = load_navidrome_state(key)
 
         def work():
@@ -1798,7 +1845,9 @@ def on_activate(app):
             recordings_before = recordings.folder_from(settings)
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
+            table_before = fieldsources.load(settings)[0]
             settings.update(values)
+            fieldsources.forget_changed(library.values(), table_before, fieldsources.load(settings)[0])
             models.set_color_names(settings.get("color_names"))
             browser.refresh_color_names()
             theme.apply(settings.get("theme"))
@@ -2773,6 +2822,7 @@ def on_activate(app):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
+    GLib.idle_add(notice_sources)                               # Quellen mit Widersprüchen?
     GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
     GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
     GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?

@@ -341,11 +341,12 @@ def remote_marks(song):
     return bool(song.get("starred")), rating
 
 
-def plan_ratings(local, matched, songs_by_id, base):
+def plan_ratings(local, matched, songs_by_id, base, theirs_win=(False, False)):
     """Abgleich in beide Richtungen, je Feld (Favorit, Sterne) für sich, mit dem Stand des letzten
     Abgleichs (base {Track-id: (Favorit, Sterne)}, fehlt = (False, 0)):
-    gleich -> nichts; nur in Navidrome geändert -> hierher; sonst (hier geändert oder beide)
-    -> nach Navidrome (hier gewinnt).
+    gleich -> nichts; nur in Navidrome geändert -> hierher; nur hier geändert
+    -> nach Navidrome; beide -> hier gewinnt, außer theirs_win (Favorit, Sterne): Navidrome ist
+    dafür die Hauptquelle.
     local: {Track-id: (Favorit, Sterne)}. Gibt ({Track-id: (Favorit, Sterne)} für hier,
     {Song-id: Favorit} und {Song-id: Sterne} für Navidrome, neuer Stand) zurück."""
     here, star, rate = {}, {}, {}
@@ -361,8 +362,8 @@ def plan_ratings(local, matched, songs_by_id, base):
             ours, other, old = mine[field], theirs[field], before[field]
             if ours == other:
                 value = ours
-            elif ours == old:
-                value = other                           # nur in Navidrome geändert
+            elif ours == old or (other != old and theirs_win[field]):
+                value = other                           # nur in Navidrome geändert, oder es gewinnt
             else:
                 value = ours
                 (star if field == 0 else rate)[sid] = ours
@@ -382,7 +383,8 @@ def run(client, entries, tracks, owned, base, options, progress=None):
     """Der Abgleich im Hintergrund (ohne Oberfläche).
     entries [(Name, [Tracks])]: Playlists nach Navidrome; tracks: alle Tracks mit Datei (mit
     id, path, artist, title, album, duration, favorite, rating); owned {Name: ID}; base: Stand
-    der Favoriten/Bewertungen. options: scan, ratings, import (bool).
+    der Favoriten/Bewertungen. options: scan, ratings, import (bool),
+    theirs_win (siehe plan_ratings).
     progress(Text, Anteil oder None). Gibt ein dict für summary() und die Übernahme zurück."""
     say = progress or (lambda _text, _fraction=None: None)
     say("Verbinde …")
@@ -414,7 +416,8 @@ def run(client, entries, tracks, owned, base, options, progress=None):
         say("Favoriten und Bewertungen …")
         by_id = {s.get("id"): s for s in songs}
         local = {t.id: (bool(t.favorite), int(t.rating or 0)) for t in tracks}
-        here, star, rate, new_base = plan_ratings(local, matched, by_id, base)
+        here, star, rate, new_base = plan_ratings(local, matched, by_id, base,
+                                                      options.get("theirs_win", (False, False)))
         failed = []
         for on in (True, False):
             ids = [sid for sid, fav in star.items() if fav == on]

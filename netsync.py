@@ -33,15 +33,18 @@ FORMAT = 1
 
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration", "date_added", "bpm",
                 "musical_key", "album_artist", "artists", "disc", "compilation", "favorite",
-                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "copies", "grid", "cues", "loc")
+                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags",
+                "copies", "grid", "cues", "seen", "loc")
 FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "Beatgrid",
                 "musical_key": "Tonart", "bpm": "BPM", "rating": "Bewertung", "color": "Farbe",
                 "title": "Titel", "artist": "Artist", "album": "Album", "genre": "Genre",
-                "year": "Erscheinungsjahr", "isrc": "ISRC", "comment": "Kommentar", "tags": "Tags"}
+                "year": "Erscheinungsjahr", "isrc": "ISRC", "comment": "Kommentar", "tags": "Tags",
+                "seen": "Stand mit den Hauptquellen"}
 # Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
 SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
                    "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",
-                   "delete_files", "expert_mode", "export_copy", "export_sync", "hidden_sources",
+                   "delete_files", "expert_mode", "export_copy", "export_sync", "field_ignore",
+                   "field_sources", "hidden_sources",
                    "inventory_locations", "key_format",
                    "mp3_offset_ms", "reorganize", "save_covers", "shortcuts",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
@@ -94,10 +97,11 @@ def local_path(loc, base, net_audio=""):
 
 # ---------- Stand ----------
 def track_record(track, base, net_audio=""):
-    record = {f: getattr(track, f) for f in TRACK_FIELDS if f not in ("copies", "grid", "cues", "loc")}
+    record = {f: getattr(track, f) for f in TRACK_FIELDS if f not in ("copies", "grid", "cues", "seen", "loc")}
     record["copies"] = [c.to_dict() for c in track.copies]
     record["grid"] = track.grid
     record["cues"] = [c.to_dict() for c in track.cues]
+    record["seen"] = track.seen or None
     record["loc"] = location(track.path, base, net_audio)
     return json.loads(json.dumps(record))               # einheitlich (Tupel -> Listen, Floats)
 
@@ -263,7 +267,9 @@ def plan(local, remote, base, prefer="ours"):
             record, pull, push = {}, {}, {}
             for name in TRACK_FIELDS:
                 a, b = ours.get(name), theirs.get(name)
-                if name == "loc":
+                if name not in theirs:                   # von einer älteren Version geschrieben
+                    action, conflict = (None if merge3.is_empty(a) else PUSH), False
+                elif name == "loc":
                     action, conflict = _decide_loc(old.get(name, MISSING) if old else MISSING,
                                                    a, b, prefer)
                 else:
@@ -332,7 +338,13 @@ def apply_record(track, changes, base, net_audio=""):
         if name == "loc":
             track.path = local_path(value, base, net_audio)
         elif name == "copies":
+            before = track.copies
             track.copies = [Copy.from_dict(c) for c in value or []]
+            for old, new in zip(before, track.copies):   # ältere Versionen kennen die Kennung nicht
+                if not new.uid and old.format == new.format:
+                    new.uid = old.uid
+        elif name == "seen":
+            track.seen = dict(value or {})
         elif name == "cues":
             track.cues = [Cue.from_dict(c) for c in value or []]
         elif name == "grid":

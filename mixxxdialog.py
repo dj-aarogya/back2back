@@ -7,6 +7,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
 import expert
+import fieldsources
 import mixxxsync as ms
 from merge3 import PULL
 from trackeditor import _available_height
@@ -73,7 +74,8 @@ def saved_options(settings, side=MIXXX):
     base_folder = settings.get("library_folder", "") or ""
     mode = saved.get("import_mode", "base" if base_folder else "none")   # Standard ohne Basis-Pfad: nichts
     return {"fields": set(fields) if isinstance(fields, list) else {f for f, _l in side.fields},
-            "prefer": "theirs" if saved.get("prefer") == "theirs" else "ours",
+            "prefer": "theirs" if saved.get("prefer_playlists", saved.get("prefer")) == "theirs" else "ours",
+            "prefer_fields": fieldsources.two_way_prefer(settings, side.page, dict(side.fields)),
             "create": bool(saved.get("create", True)),
             "import": mode if mode in ("none", "base", "all") else "none",
             "base_folder": base_folder,
@@ -92,9 +94,15 @@ def _marked_outside_playlists(settings, side=MIXXX):
                for key, value in marks.items())
 
 
-def store_options(settings, opts, tree=None, side=MIXXX):
-    """Merkt opts (und die Häkchen der Playlist-Auswahl) in den Einstellungen."""
-    settings[side.setting] = {"fields": sorted(opts["fields"]), "prefer": opts["prefer"],
+def store_options(settings, opts, tree=None, side=MIXXX, legacy=None):
+    """Merkt opts (und die Häkchen der Playlist-Auswahl) in den Einstellungen; legacy: die
+    bisherigen Einstellungen, wenn settings nur die neuen Werte aufnimmt."""
+    # „prefer“ galt früher auch für die Felder; daraus leitet fieldsources die Hauptquellen ab,
+    # deshalb bleibt es, wie es war
+    old = (settings if legacy is None else legacy).get(side.setting)
+    old = old if isinstance(old, dict) else {}
+    settings[side.setting] = {"fields": sorted(opts["fields"]), "prefer": old.get("prefer", "ours"),
+                              "prefer_playlists": opts["prefer"],
                               "create": opts["create"], "import_mode": opts["import"],
                               "playlists_export": opts["playlists_export"],
                               "playlists_import": opts["playlists_import"],
@@ -133,12 +141,14 @@ class MixxxOptions(Gtk.Box):
         self.append(grid)
 
         row = Gtk.Box(spacing=8)
-        row.append(_label("Bei Änderungen auf beiden Seiten gewinnt"))
+        row.append(_label("Bei Playlists, die beide Seiten geändert haben, gewinnt"))
         self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in side.prefer()])
         self._prefer.set_selected(1 if saved["prefer"] == "theirs" else 0)
         self._prefer.connect("notify::selected", lambda *_a: self._changed())
         row.append(self._prefer)
         self.append(row)
+        self.append(_label("Bei Feldern, die beide Seiten geändert haben, gewinnt die Hauptquelle "
+                           "(Einstellungen → Quellen).", css_classes=["dim-label"]))
 
         self._create = self._option(f"Fehlende Tracks in {n} anlegen", saved["create"])
         # Tracks, die nur Mixxx kennt (z. B. von anderen USB-Sticks): Haken + Auswahl, woher
@@ -247,6 +257,8 @@ class MixxxOptions(Gtk.Box):
     def options(self):
         return {"fields": {n for n, c in self._fields.items() if c.get_active()},
                 "prefer": self.side.prefer()[self._prefer.get_selected()][0],
+                "prefer_fields": fieldsources.two_way_prefer(self._settings, self.side.page,
+                                                             dict(self.side.fields)),
                 "create": self._create.get_active(),
                 "import": self._import_mode(),
                 "base_folder": self._base_folder,
@@ -255,7 +267,7 @@ class MixxxOptions(Gtk.Box):
                 "more_lists": self._more.get_active()}
 
     def store(self, settings):
-        store_options(settings, self.options(), self.tree, self.side)
+        store_options(settings, self.options(), self.tree, self.side, legacy=self._settings)
 
 
 class MixxxWindow(Gtk.Window):
@@ -281,7 +293,7 @@ class MixxxWindow(Gtk.Window):
         first = not base.get("tracks")
         box.append(_label(f"{side.source_label}: {mdata.path}" + (
             "\nErster Abgleich: Wo eine Seite leer ist, füllt die andere sie; wo beide etwas haben, "
-            "gilt die unten gewählte Seite." if first else "")))
+            "gilt die Hauptquelle (Einstellungen → Quellen)." if first else "")))
         self._summary = _label()
         box.append(self._summary)
 
@@ -349,8 +361,9 @@ class MixxxWindow(Gtk.Window):
             lines.append(f"Nach {n} schreiben: " + " · ".join(
                 f"{labels[f]} {count}" for f, count in push.items()))
         if conflicts:
-            lines.append(f"Auf beiden Seiten geändert: {conflicts} Feld(er) – es gilt "
-                         f"{dict(self.side.prefer())[opts['prefer']]}.")
+            won = sum(1 for a in plan.actions if a.conflict and a.action == PULL)
+            lines.append(f"Auf beiden Seiten geändert: {conflicts} Feld(er) – laut Hauptquelle gilt "
+                         f"bei {won} {n}, bei {conflicts - won} Back2Back.")
         if plan.to_mixxx:
             lines.append(f"Neu in {n}: {len(plan.to_mixxx)} Track(s)")
         if plan.from_mixxx:

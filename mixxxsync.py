@@ -188,7 +188,9 @@ class Plan:
 
 
 def plan(library, our_playlists, mdata, base, opts, existing_import=None, backend=None):
-    """opts: fields (Menge der abzugleichenden Felder), prefer ("ours"/"theirs"), create (fehlende
+    """opts: fields (Menge der abzugleichenden Felder), prefer ("ours"/"theirs": wer bei Playlists
+    gewinnt, die beide Seiten geändert haben), prefer_fields ({Feld: "ours"/"theirs"}, dasselbe je
+    Feld, aus fieldsources), create (fehlende
     Tracks in Mixxx anlegen), import (Tracks, die nur Mixxx kennt: "none" = nicht übernehmen,
     "base" = nur solche unter base_folder, dem Basis-Pfad, "all" = alle), playlists (bool).
     our_playlists: [(Pfad-Tupel, [Track-ids], schreibgeschützt?)] ohne „Abgleich → Mixxx“;
@@ -223,7 +225,8 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None, backen
             if name in ("tempo", "cues") and not mt.rate:
                 continue                                  # Positionen ohne Samplerate unbekannt
             action, conflict = merge3.decide(old.get(name, MISSING), ours[name], theirs[name],
-                                             backend.equal.get(name), prefer)
+                                             backend.equal.get(name),
+                                             opts.get("prefer_fields", {}).get(name, prefer))
             if action:
                 result.actions.append(FieldAction(track, mt, name, action, conflict,
                                                   ours[name], theirs[name]))

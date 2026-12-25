@@ -34,6 +34,7 @@ from urllib.parse import unquote
 
 import beatgrid
 import keys
+from mixxxsync import EQUAL, tempo_value
 from models import normalize_genres, parse_genres, split_comment_tags
 
 DURATION_TOLERANCE = 2.0          # Sekunden Abweichung, die als "gleiche Dauer" gilt
@@ -904,7 +905,10 @@ REKORDBOX_FIELDS = (
 BOOL_FIELDS = ("compilation", "favorite")
 INT_FIELDS = ("rating",)
 FIELD_LABELS = {name: label for name, label, _t in TAG_FIELDS + REKORDBOX_FIELDS}
-MODES = ("off", "fill", "replace")             # ignorieren / nur leere füllen / ersetzen
+FIELD_LABELS.update({"tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
+                     "added": "Hinzufügedatum"})
+# Frühere Einstellungen je Quelle ("off" ignorieren, "fill" nur leere füllen, "replace" ersetzen);
+# daraus leitet fieldsources.derive() die Hauptquellen ab
 DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}
 # Bewertung, Farbe und My Tags pflegt man in Rekordbox: dort gewinnt Rekordbox von Haus aus
 REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color", "tags") else "fill"
@@ -913,7 +917,6 @@ REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color", "tags"
 TRAKTOR_FIELDS = tuple((n, "Katalognummer" if n == "catalog_number" else label, t)
                        for n, label, t in REKORDBOX_FIELDS if n not in ("disc", "tags", "copies"))
 TRAKTOR_DEFAULT_MODES = {name: REKORDBOX_DEFAULT_MODES[name] for name, _l, _t in TRAKTOR_FIELDS}
-NEVER_CLEARED = ("title", "date_purchased", "merchant")   # leerer Wert der Quelle löscht hier nichts
 
 
 def _text(value):
@@ -969,26 +972,37 @@ def itunes_formats(recs, format_of):
     return formats
 
 
-def plan_itunes(records, result, modes=None, *, added=True, format_of=None, new_copy=None):
-    """Änderungen aus iTunes. modes: Feldname -> "off" | "fill" | "replace" (siehe TAG_FIELDS,
-    fehlende Felder: nur leere füllen). Ersetzen löscht auch Werte, die in iTunes leer sind
-    (außer Titel, Kaufdatum und Händler). Dazu kommen das Hinzufügedatum (iTunes-Datum, wenn
-    früher) und die Kennung.
+def _new_notes():
+    """Hinweise eines Plans: agreed: [Funktion], die gleiche Werte als gemeinsamen Stand merkt;
+    kept: [Kept], abweichende Werte, die trotz Hauptquelle bleiben; other: {Feld: Anzahl}
+    abweichender Werte, bei denen eine andere Quelle (oder Back2Back) Vorrang hat."""
+    return {"no_purchase": 0, "no_copy": 0, "duplicates": 0, "skipped_marks": 0, "extras": [],
+            "agreed": [], "kept": [], "other": {}}
+
+
+@dataclass
+class Kept:
+    """Ein Wert, der trotz Hauptquelle bleibt; change übernimmt den der Quelle doch."""
+    reason: str                        # "hand": von Hand geändert; "copies": mehrere Exemplare, unklar
+    change: Change
+    key: tuple                         # (Track-id, Feld, Nummer des Exemplars), gleich bei jedem Plan
+
+
+def plan_itunes(records, result, policy, *, added=True, format_of=None, new_copy=None):
+    """Änderungen aus iTunes (Felder: TAG_FIELDS). policy (fieldsources.Policy) sagt, wo iTunes
+    Vorrang hat; sonst werden nur Lücken gefüllt. Leere Werte löschen nichts. Dazu kommen das
+    Hinzufügedatum (iTunes-Datum, wenn früher) und die Kennung.
 
     Exemplare: format_of(text) -> Format-Schlüssel (importer.format_from_tag), new_copy(format,
     label, catalog_number) -> neues Exemplar. Fehlt dem Track ein Exemplar mit einem
-    Format aus Composer/Sort Composer, wird es angelegt ("fill" und "replace"). Exemplare, die iTunes
+    Format aus Composer/Sort Composer, wird es angelegt. Exemplare, die iTunes
     nicht mehr nennt, werden nie gelöscht, sondern nur in Hinweise["extras"] aufgeführt.
 
     Kaufdatum und Händler (das früheste aus den datePurchased-Playlists) gehen an die Exemplare aus
     purchase_copies (je Format aus Composer/Sort Composer); neu angelegte bekommen sie gleich mit.
 
-    Gibt (Änderungen, Hinweise) zurück; Hinweise["diffs"] zählt je Feld alle Abweichungen,
-    auch bei "off"."""
-    modes = {**DEFAULT_MODES, **(modes or {})}
-    changes = []
-    notes = {"no_purchase": 0, "no_copy": 0, "extras": [],
-             "diffs": {name: 0 for name, _l, _t in TAG_FIELDS}}
+    Gibt (Änderungen, Hinweise) zurück, siehe _new_notes."""
+    changes, notes = [], _new_notes()
     for track, hits in by_track(records, result).values():
         recs = [h[0] for h in sorted(hits, key=lambda h: h[0].rid)]
         if recs[0].ext_id and track.itunes_id != recs[0].ext_id:
@@ -997,34 +1011,34 @@ def plan_itunes(records, result, modes=None, *, added=True, format_of=None, new_
         purchase = [itunes_value(recs, n) for n in ("date_purchased", "merchant")]
         before = len(changes)
         if format_of and new_copy:
-            _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, "iTunes", purchase)
+            _plan_copies(track, recs, policy, format_of, new_copy, changes, notes, "iTunes", purchase)
         targets = purchase_copies(track, recs, format_of)
         if not purchase[0]:
             notes["no_purchase"] += 1
         elif not targets and not any(c.kind == "copies" for c in changes[before:]):
             notes["no_copy"] += 1
-        _plan_fields(track, recs, TAG_FIELDS, modes, changes, notes, targets)
+        _plan_fields(track, recs, TAG_FIELDS, policy, changes, notes, targets)
         if added:
             _plan_added(track, recs, changes)
     return changes, notes
 
 
-def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source, purchase=None):
+def _plan_copies(track, recs, policy, format_of, new_copy, changes, notes, source, purchase=None):
     """Fehlende Exemplare zu den Formaten aus Composer/Sort Composer anlegen (nie löschen).
-    purchase: (Kaufdatum, Händler) für die neuen Exemplare (iTunes), je nach Modus der Felder."""
+    purchase: (Kaufdatum, Händler) für die neuen Exemplare (iTunes), außer bei Ausnahmen."""
     owned = [c for c in track.copies if c.status == "owned"]
     wanted = itunes_formats(recs, format_of)
     have = [c.format for c in track.copies]
     for fmt in wanted:
         if fmt in have:
             continue
-        notes["diffs"]["copies"] += 1
-        if modes["copies"] == "off":
+        if policy.ignored("copies"):
+            notes["other"]["copies"] = notes["other"].get("copies", 0) + 1
             continue
-        values = [itunes_value(recs, n) for n in ("label", "catalog_number")]
+        values = ["" if policy.ignored(n) else itunes_value(recs, n) for n in ("label", "catalog_number")]
         copy = new_copy(fmt, *values)
         for name, value in zip(("date_purchased", "merchant"), purchase or ()):
-            if value and modes.get(name, "fill") != "off":
+            if value and not policy.ignored(name):
                 setattr(copy, name, value)
         changes.append(Change("copies", track, _append_copy(track, copy), ", ".join(have), fmt))
     extra = [c.format for c in owned if wanted and c.format not in wanted]
@@ -1033,30 +1047,110 @@ def _plan_copies(track, recs, modes, format_of, new_copy, changes, notes, source
                                f"({source}: {', '.join(wanted)})")
 
 
-def _plan_fields(track, recs, fields, modes, changes, notes, purchase_targets=()):
-    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach den Modi in `modes`;
-    purchase_targets: die Exemplare für Kaufdatum und Händler (purchase_copies)."""
+def _judge(track, name, policy, changes, notes, *, same, have, offered, value, current, run,
+           copy=None, unclear=False, shown=None):
+    """Ein Feld eines Tracks oder Exemplars nach fieldsources.decide() einordnen. value: Wert für
+    die Kurzform; run(): übernehmen. unclear: mehrere Exemplare, keins passt. shown: (alt, neu)
+    für die Vorschau, wenn es nicht current und value sind."""
+    mark = policy.fingerprint(name, value)
+    before = policy.seen(track, name, copy)
+    primary = policy.primary("dj" if name in ("tempo", "cues") else name, copy)
+    verdict = policy.decide(same, have, offered, mark, before, primary)
+
+    def remember():
+        policy.remember(track, name, mark, copy)
+
+    def take():
+        run()
+        if primary:
+            remember()
+    if verdict == "same":
+        if primary and before != mark:
+            notes["agreed"].append(remember)
+    elif verdict == "other":
+        notes["other"][name] = notes["other"].get(name, 0) + 1
+    elif verdict is not None:
+        change = Change(name, track, take, *(shown or (current, value)))
+        if verdict == "take" and not unclear:
+            changes.append(change)
+            return
+        index = next((i for i, c in enumerate(track.copies) if c is copy), -1)
+        notes["kept"].append(Kept("hand" if verdict == "hand" else "copies", change, (track.id, name, index)))
+
+
+def _plan_fields(track, recs, fields, policy, changes, notes, purchase_targets=()):
+    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach policy; purchase_targets: die
+    Exemplare für Kaufdatum und Händler (purchase_copies). Label und Katalognummer gelten für
+    alle Exemplare im Besitz, getrennt nach Tonträgern und Dateien. Haben mehrere davon
+    verschiedene Werte, ist offen, welches die Quelle meint: Dann ändert sich nur, was leer ist."""
     owned = [c for c in track.copies if c.status == "owned"]
     for name, _label, target in fields:
-        if target == "special":
+        if target == "special" or policy.ignored(name):
             continue
         new = itunes_value(recs, name)
+        value = bool(new) if name in BOOL_FIELDS else new
         targets = {"track": [track], "owned": owned, "purchase": list(purchase_targets)}[target]
         for obj in targets:
             current = getattr(obj, name)
-            if not differs(name, current, new):
-                continue
-            if _is_set(name, new) or name not in NEVER_CLEARED:
-                notes["diffs"][name] += 1
-            mode = modes.get(name, "fill")
-            if mode == "off":
-                continue
-            if mode == "fill" and _is_set(name, current):
-                continue
-            if not _is_set(name, new) and (mode == "fill" or name in NEVER_CLEARED):
-                continue
-            value = bool(new) if name in BOOL_FIELDS else new
-            changes.append(Change(name, track, _setter(obj, name, value), current, value))
+            copy = None if obj is track else obj
+            unclear = False
+            if target == "owned" and _is_set(name, current):
+                values = [getattr(c, name) for c in owned if _is_set(name, getattr(c, name))
+                          and policy.copy_group(c.format) == policy.copy_group(copy.format)]
+                if any(differs(name, values[0], v) for v in values[1:]):
+                    if any(not differs(name, v, new) for v in values) and differs(name, current, new):
+                        continue                          # die Quelle meint ein anderes Exemplar
+                    unclear = True
+            _judge(track, name, policy, changes, notes, same=not differs(name, current, new),
+                   have=_is_set(name, current), offered=_is_set(name, new), value=value,
+                   current=current, run=_setter(obj, name, value), copy=copy, unclear=unclear)
+
+
+def _same_cues(a, b):
+    """Gleiche Cues und Loops (Zeiten auf 5 ms; ob ein Loop von selbst startet, zählt nicht)?"""
+    def ordered(cues):
+        return sorted(cues, key=lambda c: (c.slot < 0, c.slot, c.start))
+    if len(a) != len(b):
+        return False
+    return all((x.kind, x.slot, x.name, x.color.lower()) == (y.kind, y.slot, y.name, y.color.lower())
+               and abs(x.start - y.start) < 0.005
+               and (x.end is None) == (y.end is None) and abs((x.end or 0) - (y.end or 0)) < 0.005
+               for x, y in zip(ordered(a), ordered(b)))
+
+
+def _same_key(a, b):
+    x, y = keys.parse(a), keys.parse(b)
+    return x == y if x and y else _text(a) == _text(b)
+
+
+def _plan_dj(track, rec, policy, library_cue, dt, changes, notes):
+    """BPM mit Raster, Cues und Tonart aus Rekordbox bzw. Traktor. dt: Versatz in Sekunden."""
+    if not policy.ignored("tempo"):
+        grid = rec.grid
+        if grid and dt:
+            grid = beatgrid.normalize(beatgrid.shifted(grid, dt))
+        bpm = rec.bpm if rec.bpm > 0 else round(grid["bpm"], 2) if grid else 0.0
+        here, there = tempo_value(track.bpm, track.grid), tempo_value(bpm, grid)
+
+        def set_tempo(track=track, bpm=bpm, grid=grid):
+            if grid:
+                track.grid = grid
+            track.bpm = bpm
+        if grid or not track.grid:                      # ein Raster hier zählt mehr als bloße BPM dort
+            _judge(track, "tempo", policy, changes, notes, same=EQUAL["tempo"](here, there),
+                   have=bool(track.grid if grid else here), offered=there is not None, value=there,
+                   current=here, run=set_tempo, shown=(f"{track.bpm:g}", f"{bpm:g}"))
+    if not policy.ignored("cues") and rec.cues:
+        notes["skipped_marks"] += rec.skipped_marks
+        cues = [shift_cue(c, dt) if dt else c for c in rec.cues]
+        new = [library_cue(c) for c in cues]
+        _judge(track, "cues", policy, changes, notes, same=_same_cues(track.cues, new),
+               have=bool(track.cues), offered=True, value=cues, current=None,
+               run=_setter(track, "cues", new), shown=(f"{len(track.cues)} Cue(s)", f"{len(new)} Cue(s)"))
+    if not policy.ignored("musical_key"):
+        _judge(track, "musical_key", policy, changes, notes, same=_same_key(track.musical_key, rec.key),
+               have=bool(track.musical_key), offered=bool(rec.key), value=rec.key,
+               current=track.musical_key, run=_setter(track, "musical_key", rec.key))
 
 
 def _plan_added(track, recs, changes):
@@ -1082,67 +1176,41 @@ def shift_cue(cue, seconds):
     return new
 
 
-def plan_rekordbox(records, result, library_cue, *, bpm=True, key=True, grid=True, cues=True,
-                   replace=False, shift=None, modes=None, added=True, format_of=None,
-                   new_copy=None, fields=REKORDBOX_FIELDS, default_modes=None,
-                   id_attr="rekordbox_id", source_name="Rekordbox"):
-    """Änderungen aus Rekordbox. BPM und Tonart gelten immer (Rekordbox gewinnt); Raster und Cues
-    nur für Tracks, die noch keine haben - außer `replace` ist gesetzt. library_cue baut aus einem
+def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=True, format_of=None,
+                   new_copy=None, fields=REKORDBOX_FIELDS, id_attr="rekordbox_id",
+                   source_name="Rekordbox"):
+    """Änderungen aus Rekordbox (Felder: REKORDBOX_FIELDS, dazu BPM mit Raster, Cues und Tonart) nach
+    policy (fieldsources.Policy) wie bei plan_itunes. library_cue baut aus einem
     Cue-Dict das Cue-Objekt (models.Cue.from_dict). shift(track) -> Sekunden gleicht den Versatz
     zwischen Rekordbox' Decoder und dem eigenen aus (z. B. bei MP3); Raster und Cues werden darum
     verschoben.
 
-    Die übrigen Felder (REKORDBOX_FIELDS: Titel, Bewertung, Farbe, Label …) folgen `modes` wie
-    beim iTunes-Abgleich (fehlende: REKORDBOX_DEFAULT_MODES). Composer legt mit format_of/new_copy
-    fehlende Exemplare an; `added` übernimmt das Hinzufügedatum, wenn es früher ist. Bei
-    mehreren Einträgen zum selben Track gilt der beste (best_record).
+    Composer legt mit format_of/new_copy fehlende Exemplare an; `added` übernimmt das
+    Hinzufügedatum, wenn es früher ist. Bei mehreren Einträgen zum selben Track gilt der
+    beste (best_record).
 
     Für Traktor (plan_traktor): andere Felder, keine Kennung (id_attr None)."""
-    modes = {**(REKORDBOX_DEFAULT_MODES if default_modes is None else default_modes), **(modes or {})}
-    changes = []
-    notes = {"duplicates": 0, "skipped_marks": 0, "kept_grid": 0, "kept_cues": 0, "extras": [],
-             "diffs": {name: 0 for name, _l, _t in fields}}
+    changes, notes = [], _new_notes()
     for track, hits in by_track(records, result).values():
         if len(hits) > 1:
             notes["duplicates"] += 1
         rec = best_record(hits)[0]
         if id_attr and getattr(track, id_attr) != rec.ext_id:
             changes.append(Change("id", track, _setter(track, id_attr, rec.ext_id)))
-        if format_of and new_copy and "copies" in modes:
-            _plan_copies(track, [rec], modes, format_of, new_copy, changes, notes, source_name)
-        _plan_fields(track, [rec], fields, modes, changes, notes)
+        if format_of and new_copy:
+            _plan_copies(track, [rec], policy, format_of, new_copy, changes, notes, source_name)
+        _plan_fields(track, [rec], fields, policy, changes, notes)
         if added:
             _plan_added(track, [rec], changes)
-        if bpm and rec.bpm > 0 and abs(rec.bpm - (track.bpm or 0)) > 0.0005:
-            changes.append(Change("bpm", track, _setter(track, "bpm", rec.bpm)))
-        if key and rec.key and rec.key != track.musical_key:
-            changes.append(Change("key", track, _setter(track, "musical_key", rec.key)))
-        if grid and rec.grid:
-            if track.grid and not replace:
-                notes["kept_grid"] += 1
-            else:
-                dt = shift(track) if shift else 0.0
-                new_grid = rec.grid
-                if dt:
-                    new_grid = beatgrid.normalize(beatgrid.shifted(rec.grid, dt))
-                changes.append(Change("grid", track, _setter(track, "grid", new_grid)))
-        if cues and rec.cues:
-            notes["skipped_marks"] += rec.skipped_marks
-            if track.cues and not replace:
-                notes["kept_cues"] += 1
-            else:
-                dt = shift(track) if shift else 0.0
-                new = [library_cue(shift_cue(c, dt) if dt else c) for c in rec.cues]
-                changes.append(Change("cues", track, _setter(track, "cues", new)))
+        _plan_dj(track, rec, policy, library_cue, shift(track) if shift else 0.0, changes, notes)
     return changes, notes
 
 
-def plan_traktor(records, result, library_cue, **options):
+def plan_traktor(records, result, library_cue, policy, **options):
     """Änderungen aus Traktor: wie plan_rekordbox, mit TRAKTOR_FIELDS und ohne Kennung."""
     options.pop("format_of", None)
     options.pop("new_copy", None)
-    return plan_rekordbox(records, result, library_cue, fields=TRAKTOR_FIELDS,
-                          default_modes=TRAKTOR_DEFAULT_MODES, id_attr=None,
+    return plan_rekordbox(records, result, library_cue, policy, fields=TRAKTOR_FIELDS, id_attr=None,
                           source_name="Traktor", **options)
 
 
