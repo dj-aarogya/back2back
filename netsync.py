@@ -343,6 +343,7 @@ def apply_record(track, changes, base, net_audio=""):
             for old, new in zip(before, track.copies):   # ältere Versionen kennen die Kennung nicht
                 if not new.uid and old.format == new.format:
                     new.uid = old.uid
+                    new.discogs_id = new.discogs_id or old.discogs_id
         elif name == "seen":
             track.seen = dict(value or {})
         elif name == "cues":

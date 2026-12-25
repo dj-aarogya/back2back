@@ -195,12 +195,16 @@ class SourcesPage(Gtk.Box):
         for column, (_group, title) in enumerate(fs.COPY_GROUPS):
             grid.attach(_label(title, css_classes=["heading"]), 2 + column, 0, 1, 1)
         for row, (name, text) in enumerate(fs.COPY_ROWS, 1):
+            if all(len(self._sources_for(f"{group}.{name}")) < 2 for group, _title in fs.COPY_GROUPS):
+                continue                                 # keine genutzte Quelle kennt das Attribut
             grid.attach(_label(text, hexpand=True), 0, row, 1, 1)
             extra = self._exceptions([(name, "")])
             if extra is not None:
                 grid.attach(extra, 1, row, 1, 1)
             for column, (group, _title) in enumerate(fs.COPY_GROUPS):
-                grid.attach(self._choice(f"{group}.{name}"), 2 + column, row, 1, 1)
+                field = f"{group}.{name}"
+                if len(self._sources_for(field)) > 1:
+                    grid.attach(self._choice(field), 2 + column, row, 1, 1)
         extra = self._exceptions([("copies", "")])
         if extra is not None:
             text = _label("Fehlende Exemplare anlegen (Composer)", hexpand=True)

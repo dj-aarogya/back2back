@@ -652,7 +652,7 @@ def _traktor_nodes(node, records, by_key):
 # hat, wird entfernt. Zugeordnet wird nach Art und Titel innerhalb desselben Ordners (bei gleichen
 # Titeln nach ihrer Reihenfolge).
 IMPORT_FOLDERS = {"rekordbox": "Rekordbox", "traktor": "Traktor", "itunes": "iTunes", "mixxx": "Mixxx",
-                  "tidal": "Tidal", "navidrome": "Navidrome", "recordings": "Vinyl-Aufnahmen"}
+                  "tidal": "Tidal", "navidrome": "Navidrome", "discogs": "Discogs", "recordings": "Vinyl-Aufnahmen"}
 
 
 def match_nodes(old, new, kind_of, title_of):
@@ -828,6 +828,15 @@ class Change:
     apply: Callable[[], None]
     old: object = None                 # alter und neuer Wert (für die Detailliste)
     new: object = None
+    more: tuple = ()                   # weitere betroffene Tracks (ein Album-Exemplar, siehe discogs)
+    name: str = ""                     # Bezeichnung in der Vorschau statt der des Tracks
+
+    @property
+    def tracks(self):
+        return (self.track, *self.more)
+
+    def __str__(self):
+        return self.name or f"{self.track.artist} - {self.track.title}"
 
 
 def _setter(obj, name, value):
@@ -926,11 +935,21 @@ FILE_TAG_FIELDS = (
     ("date_released", "Erschienen (Ausgabe)", "owned"),
     ("copies", "Exemplare (Composer, Sort Composer)", "special"),
 )
+# Felder der Exemplare aus dem Export der Discogs-Sammlung, siehe discogs.py
+DISCOGS_FIELDS = (
+    ("label", "Label", "owned"),
+    ("catalog_number", "Katalognummer", "owned"),
+    ("date_released", "Erschienen (Ausgabe)", "owned"),
+    ("media_condition", "Zustand Tonträger", "owned"),
+    ("sleeve_condition", "Zustand Hülle", "owned"),
+    ("location", "Standort", "owned"),
+    ("note", "Notiz", "owned"),
+)
 BOOL_FIELDS = ("compilation", "favorite")
 INT_FIELDS = ("rating",)
-FIELD_LABELS = {name: label for name, label, _t in FILE_TAG_FIELDS + TAG_FIELDS + REKORDBOX_FIELDS}
+FIELD_LABELS = {name: label for name, label, _t in DISCOGS_FIELDS + FILE_TAG_FIELDS + TAG_FIELDS + REKORDBOX_FIELDS}
 FIELD_LABELS.update({"tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
-                     "added": "Hinzufügedatum"})
+                     "added": "Hinzufügedatum", "catalog_number": "Katalognummer", "copies": "Neue Exemplare"})
 # Frühere Einstellungen je Quelle ("off" ignorieren, "fill" nur leere füllen, "replace" ersetzen);
 # daraus leitet fieldsources.derive() die Hauptquellen ab
 DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}

@@ -20,7 +20,7 @@ from models import MP3_OFFSET_MS, Copy, Cue, color_label, format_rating
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
                 "itunes": "Die iTunes-Mediathek"}
 TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox", "traktor": "Traktor",
-          fieldsources.FILE_TAGS: "Datei-Tags"}
+          fieldsources.FILE_TAGS: "Datei-Tags", fieldsources.DISCOGS: "Discogs"}
 # Woher einige Angaben kommen (Tooltip)
 INFO = {"rekordbox": "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer als Format "
                      "eines Exemplars.",
@@ -29,7 +29,9 @@ INFO = {"rekordbox": "Der Kommentar gilt wie beim Datei-Import als Katalognummer
                   "früheste) und gelten für die Exemplare der Formate aus Composer/Sort Composer; ohne "
                   "Format für das einzige Exemplar, bei mehreren für Vinyl, sonst File.",
         fieldsources.FILE_TAGS: "Wie beim Import: Grouping ist das Label, Composer das Format eines Exemplars. "
-                                "In die Dateien wird nichts geschrieben."}
+                                "In die Dateien wird nichts geschrieben.",
+        fieldsources.DISCOGS: "Gilt für Tonträger im Besitz. Der Standort ist der Ordner der Discogs-Sammlung. "
+                              "Status, Kaufdatum und Bewertung bleiben, wie sie sind."}
 DETAIL_LIMIT = 150
 KEPT_LIMIT = 200                       # so viele Abweichungen lassen sich einzeln übernehmen
 
@@ -66,18 +68,7 @@ class SyncWindow(Gtk.Window):
         self._options = {}
         self._taken = set()                             # Kept.key der doch zu übernehmenden Werte
         self._kept, self._kept_shown = [], None
-        if kind == "itunes":
-            self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
-                             bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Playlists aus iTunes übernehmen und aktualisieren "
-                             "(ohne datePurchased und eingebaute Listen)",
-                             bool(self._settings.get("sync_itunes_playlists", True)))
-        elif kind != fieldsources.FILE_TAGS:
-            name = TITLES[kind]
-            self._add_option(box, "added", f"Hinzufügedatum aus {name} übernehmen, wenn es früher ist",
-                             self._rb_default("added", True))
-            self._add_option(box, "playlists", f"Playlists aus {name} übernehmen und aktualisieren",
-                             self._rb_default("playlists", False))
+        self._add_options(box)
 
         self._primary = _label(css_classes=["dim-label"])
         row = Gtk.Box(spacing=8)
@@ -105,7 +96,7 @@ class SyncWindow(Gtk.Window):
                                      wrap_mode=Gtk.WrapMode.NONE)
         scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
                                     max_content_height=260, propagate_natural_height=True)
-        expander = Gtk.Expander(label="Details" if kind == fieldsources.FILE_TAGS else
+        expander = Gtk.Expander(label="Details" if kind in (fieldsources.FILE_TAGS, fieldsources.DISCOGS) else
                                 "Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
         expander.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(expander)
@@ -127,6 +118,21 @@ class SyncWindow(Gtk.Window):
     def _rb_default(self, name, default):
         saved = self._settings.get(f"sync_{self.kind}")
         return bool(saved.get(name, default)) if isinstance(saved, dict) else default
+
+    def _add_options(self, box):
+        kind = self.kind
+        if kind == "itunes":
+            self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
+                             bool(self._settings.get("sync_itunes_added", True)))
+            self._add_option(box, "playlists", "Playlists aus iTunes übernehmen und aktualisieren "
+                             "(ohne datePurchased und eingebaute Listen)",
+                             bool(self._settings.get("sync_itunes_playlists", True)))
+        elif kind != fieldsources.FILE_TAGS:
+            name = TITLES[kind]
+            self._add_option(box, "added", f"Hinzufügedatum aus {name} übernehmen, wenn es früher ist",
+                             self._rb_default("added", True))
+            self._add_option(box, "playlists", f"Playlists aus {name} übernehmen und aktualisieren",
+                             self._rb_default("playlists", False))
 
     def _add_option(self, box, name, text, active):
         check = Gtk.CheckButton(label=text, active=active)
@@ -181,6 +187,24 @@ class SyncWindow(Gtk.Window):
         self._primary.set_label(f"Hauptquelle {TITLES[self.kind]}, überschreibt: " + ", ".join(names)
                                 + ". Sonst werden nur leere Felder gefüllt." if names else
                                 f"{TITLES[self.kind]}: für nichts Hauptquelle, es werden nur leere Felder gefüllt.")
+        lines, counts, notes = self._plan(policy, opts)
+        if notes["other"]:
+            lines.insert(0, f"Andere Werte in {TITLES[self.kind]}, hier nicht Hauptquelle (bleiben): "
+                         + _field_counts(notes["other"]))
+        lines.insert(0, "Geänderte Felder: " + (_field_counts(counts) or "keine"))
+        self.agreed = notes["agreed"]
+        self._show_kept(notes["kept"])
+        diff = self._playlist_diff
+        can_apply = bool(self._changes or self._taken_changes()) or bool(
+            diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
+        if not can_apply:
+            lines.append(self._nothing())
+        self._effects.set_text("\n".join(lines))
+        self._show_details()
+        self._apply_button.set_sensitive(can_apply)
+
+    def _plan(self, policy, opts):
+        """Übersicht und Änderungen neu berechnen: (Zeilen, {Feld: Anzahl}, Hinweise)."""
         total = len(self.records)
         r = self.result
         by_track = ex.by_track(self.records, r)
@@ -247,23 +271,13 @@ class SyncWindow(Gtk.Window):
                 extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
                              f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
             lines.extend(extra)
-        if notes["other"]:
-            lines.insert(0, f"Andere Werte in {TITLES[self.kind]}, hier nicht Hauptquelle (bleiben): "
-                         + _field_counts(notes["other"]))
-        lines.insert(0, "Geänderte Felder: " + (_field_counts(counts) or "keine"))
-        self.agreed = notes["agreed"]
-        self._show_kept(notes["kept"])
-        diff = self._playlist_diff
-        can_apply = bool(self._changes or self._taken_changes()) or bool(
-            diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
-        if not can_apply:
-            lines.append("Nichts zu übernehmen, die Mediathek passt zu den Tags – deshalb ist „Anwenden“ gesperrt."
-                         if self.kind == fieldsources.FILE_TAGS else
-                         "Nichts zu übernehmen: weder Tracks noch Playlists würden sich ändern – "
-                         "deshalb ist „Anwenden“ gesperrt.")
-        self._effects.set_text("\n".join(lines))
-        self._show_details()
-        self._apply_button.set_sensitive(can_apply)
+        return lines, counts, notes
+
+    def _nothing(self):
+        if self.kind == fieldsources.FILE_TAGS:
+            return "Nichts zu übernehmen, die Mediathek passt zu den Tags – deshalb ist „Anwenden“ gesperrt."
+        return ("Nichts zu übernehmen: weder Tracks noch Playlists würden sich ändern – "
+                "deshalb ist „Anwenden“ gesperrt.")
 
     def _show_kept(self, kept):
         """Liste der Werte, die trotz Hauptquelle bleiben; angehakt gilt doch der Wert der Quelle."""
@@ -288,7 +302,7 @@ class SyncWindow(Gtk.Window):
             why = "von Hand geändert" if item.reason == "hand" else "mehrere Exemplare, unklar welches"
             check = Gtk.CheckButton(active=item.key in self._taken, child=_label(
                 f"{ex.FIELD_LABELS.get(c.kind, c.kind)}: „{_shown(c.kind, c.old)}“ statt "
-                f"„{_shown(c.kind, c.new)}“ ({why})   {c.track.artist} - {c.track.title}"))
+                f"„{_shown(c.kind, c.new)}“ ({why})   {c}"))
 
             def toggled(button, key=item.key):
                 (self._taken.add if button.get_active() else self._taken.discard)(key)
@@ -402,7 +416,7 @@ def change_lines(changes):
         shown[c.kind] = shown.get(c.kind, 0) + 1
         label = ex.FIELD_LABELS.get(c.kind, c.kind)
         old, new = _shown(c.kind, c.old), _shown(c.kind, c.new)
-        lines.append(f"{label}: „{old}“ -> „{new}“   [{c.track.artist} - {c.track.title}]")
+        lines.append(f"{label}: „{old}“ -> „{new}“   [{c}]")
     return ["Geplante Änderungen (je Feld die ersten 25):"] + lines if lines else []
 
 

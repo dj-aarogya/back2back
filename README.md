@@ -126,6 +126,9 @@ verfügbar.
   aktualisieren und wieder löschen; eigene Playlists von dort übernehmen;
   Favoriten und Bewertungen in beide Richtungen abgleichen; zeigt, welche Tracks
   in Navidrome fehlen. Auf Wunsch automatisch beim Start und nach Änderungen.
+- **Discogs**: Export der eigenen Sammlung (CSV) übernehmen. Label, Katalognummer, Erscheinungsdatum, Zustand,
+  Standort (Ordner der Sammlung) und Notiz gehen an die passenden Tonträger im Inventar, mit Vorschau. Platten,
+  die nur in Discogs oder nur hier stehen, werden aufgelistet; der Status ändert sich nicht.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern im Netzwerk abgleichen.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder

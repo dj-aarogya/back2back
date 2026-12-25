@@ -69,6 +69,7 @@ SHORTCUTS = [
     ("Mit Mixxx abgleichen", [], "sync_mixxx"),
     ("Mit Tidal abgleichen", [], "sync_tidal"),
     ("Mit Navidrome abgleichen", [], "sync_navidrome"),
+    ("Discogs-Sammlung übernehmen", [], "sync_discogs"),
     ("Im Netzwerk abgleichen", [], "sync_network"),
     ("Datei-Tags neu einlesen", [], "read_tags"),
     ("Fehlende Dateien suchen", [], "find_missing"),
@@ -92,7 +93,7 @@ MENU = {"import_files": None, "import_folders": None, "take_purchases": "purchas
         "take_recordings": "recordings", "new_track": None, "sync_rekordbox": "rekordbox",
         "sync_traktor": "traktor", "sync_traktor_both": "traktor", "sync_itunes": "itunes",
         "sync_mixxx": "mixxx", "sync_tidal": "tidal", "sync_navidrome": "navidrome",
-        "sync_network": "network", "find_missing": None, "read_tags": None,
+        "sync_network": "network", "find_missing": None, "read_tags": None, "sync_discogs": None,
         "export_usb": "usb", "export_m3u": None}
 
 # Diese Aktionen gehören zu ganzen Tastengruppen (die Taste bestimmt den Slot) und sind nicht änderbar

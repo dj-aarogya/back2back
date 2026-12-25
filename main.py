@@ -43,6 +43,7 @@ import exportdialog
 import m3udialog
 import navidromeapi as na
 import navidromedialog
+import discogsdialog
 import externalsync
 import tagsync
 import fieldsources
@@ -581,9 +582,9 @@ def on_activate(app):
             return False
         for change in changes:
             change.apply()
-        for track in {c.track.id: c.track for c in changes}.values():
+        for track in {t.id: t for c in changes for t in c.tracks}.values():
             track.update_summary()
-        moved = {c.track.id: c.track for c in changes if c.kind in importer.ORGANIZE_FIELDS}
+        moved = {t.id: t for c in changes if c.kind in importer.ORGANIZE_FIELDS for t in c.tracks}
         if moved and settings.get("reorganize", True):
             organize(list(moved.values()))                      # Dateien folgen den neuen Daten
         made = ""
@@ -696,6 +697,9 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
                          on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources)
+
+    def start_discogs():
+        discogsdialog.start(win, library, show_info, apply_sync, settings, sources_agreed, open_sources)
 
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
@@ -2663,7 +2667,8 @@ def on_activate(app):
         "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": lambda: start_sync("traktor"),
         "sync_traktor_both": start_traktor_both, "sync_itunes": lambda: start_sync("itunes"),
         "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
-        "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags, "export_usb": open_export,
+        "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags,
+        "sync_discogs": start_discogs, "export_usb": open_export,
         "export_m3u": open_playlist_export, "labels": open_labels}
     menu_parts = {**shortcuts.MENU, "labels": "labels"}
 
@@ -2787,7 +2792,7 @@ def on_activate(app):
                  ("Neue Käufe übernehmen …", "take_purchases"),
                  ("Vinyl-Aufnahmen übernehmen …", "take_recordings"),
                  None, ("Neuer Track …", "new_track")])
-    header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome oder anderen Geräten abgleichen, "
+    header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome, Discogs oder anderen Geräten abgleichen, "
                            "fehlende Audiodateien suchen",
                 [("Mit Rekordbox abgleichen …", "sync_rekordbox"),
                  ("Von Traktor übernehmen …", "sync_traktor"),
@@ -2795,7 +2800,8 @@ def on_activate(app):
                  ("Mit iTunes abgleichen …", "sync_itunes"),
                  ("Mit Mixxx abgleichen …", "sync_mixxx"),
                  ("Mit Tidal abgleichen …", "sync_tidal"),
-                 ("Mit Navidrome abgleichen …", "sync_navidrome"), None,
+                 ("Mit Navidrome abgleichen …", "sync_navidrome"),
+                 ("Discogs-Sammlung übernehmen …", "sync_discogs"), None,
                  ("Im Netzwerk abgleichen …", "sync_network"), None,
                  ("Datei-Tags neu einlesen …", "read_tags"),
                  ("Fehlende Dateien suchen …", "find_missing")])

@@ -221,6 +221,7 @@ class Copy:
     note: str = ""
     # Kennung innerhalb des Tracks (erst vergeben, wenn ein Abgleich sie braucht: Track.copy_uid)
     uid: str = field(default="", compare=False)
+    discogs_id: str = field(default="", compare=False)   # Kennung der Ausgabe bei Discogs (release_id)
 
     @classmethod
     def from_dict(cls, data):
@@ -239,7 +240,8 @@ class Copy:
             names = tuple(f.name for f in dataclasses.fields(self))
             setattr(self.__class__, "_field_names", names)
         values = self.__dict__
-        return {name: values[name] for name in names if name != "uid" or values[name]}
+        return {name: values[name] for name in names
+                if name not in ("uid", "discogs_id") or values[name]}
 
     def matches(self, fmt=None, status=None):
         """Passt das Exemplar zur Auswahl (None = egal)?"""

@@ -32,9 +32,10 @@ CONFLICT_SETTING = "field_sources_conflicts" # {Attribut: [Quellen]}: aus derive
 BACKUP_SETTING = "field_sources_backup"      # Sicherung vor dem ersten gemerkten Stand ist gemacht
 OURS = "ours"
 FILE_TAGS = "filetags"
-SOURCES = ("rekordbox", "traktor", "mixxx", "itunes", "navidrome", FILE_TAGS)
+DISCOGS = "discogs"
+SOURCES = ("rekordbox", "traktor", "mixxx", "itunes", "navidrome", DISCOGS, FILE_TAGS)
 TITLES = {OURS: "Back2Back", "rekordbox": "Rekordbox", "traktor": "Traktor", "mixxx": "Mixxx",
-          "itunes": "iTunes", "navidrome": "Navidrome", FILE_TAGS: "Datei-Tags"}
+          "itunes": "iTunes", "navidrome": "Navidrome", DISCOGS: "Discogs", FILE_TAGS: "Datei-Tags"}
 PHYSICAL, FILE = "physical", "file"
 COPY_GROUPS = ((PHYSICAL, "Vinyl / CD / Kassette"), (FILE, "Datei"))
 
@@ -51,7 +52,9 @@ TRACK_GROUPS = (
         ("dj", "BPM, Raster und Cues"), ("musical_key", "Tonart"))),
 )
 COPY_ROWS = (("label", "Label"), ("catalog_number", "Katalognummer"), ("date_released", "Erschienen (Ausgabe)"),
-             ("date_purchased", "Kaufdatum"), ("merchant", "Händler"))
+             ("date_purchased", "Kaufdatum"), ("merchant", "Händler"),
+             ("media_condition", "Zustand Tonträger"), ("sleeve_condition", "Zustand Hülle"),
+             ("location", "Standort"), ("note", "Notiz"))
 COPY_FIELDS = tuple(name for name, _l in COPY_ROWS)
 TRACK_FIELDS = tuple(name for _t, rows in TRACK_GROUPS for name, _l in rows)
 ALL_FIELDS = TRACK_FIELDS + tuple(f"{group}.{name}" for group, _t in COPY_GROUPS for name in COPY_FIELDS)
@@ -61,7 +64,7 @@ LABELS.update({f"{group}.{name}": f"{label} ({title})" for group, title in COPY_
 DJ_PARTS = (("tempo", "BPM und Raster"), ("cues", "Cues und Loops"))   # Ausnahmen innerhalb von „dj“
 
 _FIELDS = {"itunes": ex.TAG_FIELDS, "rekordbox": ex.REKORDBOX_FIELDS, "traktor": ex.TRAKTOR_FIELDS,
-           FILE_TAGS: ex.FILE_TAG_FIELDS}
+           DISCOGS: ex.DISCOGS_FIELDS, FILE_TAGS: ex.FILE_TAG_FIELDS}
 # Was jede Quelle liefern kann (Exemplar-Felder ohne Gruppe)
 PROVIDES = {source: {name for name, _l, _t in fields} for source, fields in _FIELDS.items()}
 for _source in ("rekordbox", "traktor"):
@@ -83,12 +86,14 @@ def base_name(field):
 
 
 def provides(source, field):
+    if source == DISCOGS and field.startswith(FILE + "."):       # Discogs kennt nur Tonträger
+        return False
     return base_name(field) in PROVIDES.get(source, ())
 
 
 def used_sources(settings):
     parts = settings.get("used_parts")
-    return [s for s in SOURCES if not isinstance(parts, list) or s in parts or s == FILE_TAGS]
+    return [s for s in SOURCES if not isinstance(parts, list) or s in parts or s in (DISCOGS, FILE_TAGS)]
 
 
 # ---------- Tabelle ----------
