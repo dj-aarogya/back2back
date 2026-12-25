@@ -44,6 +44,7 @@ import m3udialog
 import navidromeapi as na
 import navidromedialog
 import externalsync
+import tagsync
 import fieldsources
 import keys
 import labelprint
@@ -577,7 +578,7 @@ def on_activate(app):
             backup = make_backup()
         except OSError as err:
             show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
-            return
+            return False
         for change in changes:
             change.apply()
         for track in {c.track.id: c.track for c in changes}.values():
@@ -586,7 +587,8 @@ def on_activate(app):
         if moved and settings.get("reorganize", True):
             organize(list(moved.values()))                      # Dateien folgen den neuen Daten
         made = ""
-        sl.set_sync_lists(kind, options.get("lists") or {})     # „Fehlt in …“, „Unklar zugeordnet“
+        if options.get("lists") is not None:
+            sl.set_sync_lists(kind, options["lists"])           # „Fehlt in …“, „Unklar zugeordnet“
         if options.get("playlists"):                            # „Abgleich → …“ aktualisieren
             folder = sl.import_folder(kind, create=bool(nodes))
             if folder is not None:
@@ -604,6 +606,81 @@ def on_activate(app):
                    or "Keine Track-Änderungen.") + made +
                   f"\nSicherung vorher: {backup}")
 
+    def sources_agreed():
+        """Der erste gemerkte Stand erweitert das Format der Mediathek: vorher sichern."""
+        if not settings.get(fieldsources.BACKUP_SETTING):
+            try:
+                make_backup()
+            except OSError as err:
+                print("Sicherung vor der Umstellung fehlgeschlagen:", err)
+                return
+            settings[fieldsources.BACKUP_SETTING] = True
+        schedule_save()
+
+    def open_sources(window, after):
+        open_preferences(tab="sources", parent=window, after=after)
+
+    # ---- Tags der Audiodateien neu einlesen ----
+    tags_state_file = os.path.join(os.path.dirname(DATA_FILE), "tags-stand.json")
+
+    def read_tags(tracks=None, everything=False):
+        """tracks: diese Tracks; ohne Angabe die ganze Mediathek, aber nur seit dem letzten Mal
+        geänderte Dateien (everything: alle)."""
+        if not importer.can_read_tags():
+            show_info("Tags nicht lesbar", "Dafür fehlt das Python-Modul mutagen.")
+            return
+        whole = tracks is None
+        by_id = {t.id: t for t in (library.values() if whole else tracks) if t.path}
+        if not by_id:
+            show_info("Keine Audiodateien", "Keiner dieser Tracks hat eine Audiodatei.")
+            return
+        entries = [(t.id, t.uid, t.path) for t in by_id.values()]
+        state = tagsync.load_state(tags_state_file, settings) if whole and not everything else None
+
+        def done(result, error):
+            if error is not None:
+                show_info("Tags neu einlesen fehlgeschlagen", str(error))
+                return
+            if result is None:                                  # abgebrochen
+                return
+            records, stamps, unchanged, problems = result
+            if unchanged and not records:
+                offer_all(unchanged, problems)
+                return
+            if not records:
+                show_info("Keine Datei lesbar", "\n".join(problems[:10]))
+                return
+
+            def remember():
+                files = tagsync.load_state(tags_state_file, settings)
+                files.update(stamps)
+                known = {t.uid for t in library.values()}
+                try:
+                    tagsync.save_state(tags_state_file, settings, {u: s for u, s in files.items() if u in known})
+                except OSError as err:
+                    print("Stand der Datei-Tags nicht gespeichert:", err)
+            syncdialog.show_tags(win, by_id, records, unchanged, problems, apply_sync, settings,
+                                 sources_agreed, open_sources, remember)
+        busy.run(win, "Tags neu einlesen", lambda progress, cancelled: tagsync.read(
+            entries, state, progress, cancelled), done)
+
+    def offer_all(unchanged, problems):
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Keine geänderten Dateien")
+        dialog.set_detail(f"{unchanged} Datei(en) sind seit dem letzten Einlesen unverändert."
+                          + (f" {len(problems)} fehlen oder sind nicht lesbar." if problems else ""))
+        dialog.set_buttons(["Schließen", "Alle neu lesen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def chosen(dlg, result):
+            try:
+                if dlg.choose_finish(result) == 1:
+                    read_tags(everything=True)
+            except GLib.Error:
+                pass
+        dialog.choose(win, None, chosen)
+
     def start_sync(kind, path=None, auto=False):
         def existing_playlists(kind):
             folder = sl.import_folder(kind)
@@ -616,22 +693,9 @@ def on_activate(app):
                           f"Nichts zu übernehmen: die Mediathek ist auf dem Stand der "
                           f"{syncdialog.XML_NAMES[kind]}.")
 
-        def agreed():
-            """Der erste gemerkte Stand erweitert das Format der Mediathek: vorher sichern."""
-            if not settings.get(fieldsources.BACKUP_SETTING):
-                try:
-                    make_backup()
-                except OSError as err:
-                    print("Sicherung vor der Umstellung fehlgeschlagen:", err)
-                    return
-                settings[fieldsources.BACKUP_SETTING] = True
-            schedule_save()
-
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
-                         on_unchanged=unchanged, on_agreed=agreed,
-                         open_sources=lambda window, after: open_preferences(tab="sources", parent=window,
-                                                                             after=after))
+                         on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources)
 
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
@@ -2182,6 +2246,7 @@ def on_activate(app):
         busy.run(win, "Raster und Tonart ermitteln", work, done)
 
     browser.connect("analysis-requested", on_analysis_requested)
+    browser.connect("tags-requested", lambda _w, tracks: read_tags(tracks))
     browser.set_organize_enabled(bool(settings.get("library_folder")))
 
     def on_artists_requested(_w, tracks):
@@ -2598,7 +2663,7 @@ def on_activate(app):
         "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": lambda: start_sync("traktor"),
         "sync_traktor_both": start_traktor_both, "sync_itunes": lambda: start_sync("itunes"),
         "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
-        "sync_network": start_net, "find_missing": find_missing, "export_usb": open_export,
+        "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags, "export_usb": open_export,
         "export_m3u": open_playlist_export, "labels": open_labels}
     menu_parts = {**shortcuts.MENU, "labels": "labels"}
 
@@ -2732,6 +2797,7 @@ def on_activate(app):
                  ("Mit Tidal abgleichen …", "sync_tidal"),
                  ("Mit Navidrome abgleichen …", "sync_navidrome"), None,
                  ("Im Netzwerk abgleichen …", "sync_network"), None,
+                 ("Datei-Tags neu einlesen …", "read_tags"),
                  ("Fehlende Dateien suchen …", "find_missing")])
     header_menu("Export", "Mediathek und Playlists exportieren",
                 [("USB-Stick (Pioneer) …", "export_usb"),

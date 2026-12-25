@@ -74,6 +74,9 @@ class Record:
     grid: Optional[dict] = None
     cues: list = field(default_factory=list)       # Dicts wie Cue.to_dict()
     purchases: list = field(default_factory=list)  # [(JJJJ-MM-TT, Händler)] aus datePurchased-Playlists
+    artists: str = ""                              # Datei-Tags: einzelne Künstler, mit Semikolon getrennt
+    isrc: str = ""                                 # Datei-Tags
+    date_released: str = ""                        # Datei-Tags: Erscheinungsdatum der Ausgabe
     skipped_marks: int = 0                         # nicht übernommene Marker (Fade, Load, zu viele)
 
 
@@ -902,9 +905,30 @@ REKORDBOX_FIELDS = (
     ("catalog_number", "Katalognummer (Kommentar)", "owned"),
     ("copies", "Exemplare (Composer)", "special"),
 )
+# Felder der Tags in den Audiodateien (wie TAG_FIELDS; dazu die Tonart), siehe tagsync
+FILE_TAG_FIELDS = (
+    ("title", "Titel", "track"),
+    ("artist", "Artist", "track"),
+    ("album_artist", "Album-Interpret", "track"),
+    ("artists", "Künstler (einzeln)", "track"),
+    ("album", "Album", "track"),
+    ("genre", "Genre", "track"),
+    ("number", "Track-Nr.", "track"),
+    ("disc", "Disc-Nr.", "track"),
+    ("compilation", "Compilation", "track"),
+    ("rating", "Bewertung", "track"),
+    ("year", "Erscheinungsjahr", "track"),
+    ("isrc", "ISRC", "track"),
+    ("comment", "Kommentar", "track"),
+    ("tags", "Tags", "track"),
+    ("label", "Label", "owned"),
+    ("catalog_number", "Katalognummer", "owned"),
+    ("date_released", "Erschienen (Ausgabe)", "owned"),
+    ("copies", "Exemplare (Composer, Sort Composer)", "special"),
+)
 BOOL_FIELDS = ("compilation", "favorite")
 INT_FIELDS = ("rating",)
-FIELD_LABELS = {name: label for name, label, _t in TAG_FIELDS + REKORDBOX_FIELDS}
+FIELD_LABELS = {name: label for name, label, _t in FILE_TAG_FIELDS + TAG_FIELDS + REKORDBOX_FIELDS}
 FIELD_LABELS.update({"tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
                      "added": "Hinzufügedatum"})
 # Frühere Einstellungen je Quelle ("off" ignorieren, "fill" nur leere füllen, "replace" ersetzen);
@@ -941,20 +965,20 @@ def _is_set(name, value):
     return bool(_text(value))
 
 
-def differs(name, current, new):
+def differs(name, current, new, exact_genres=False):
     """Weicht der iTunes-Wert vom Wert der Mediathek ab? (Genre: genügt, wenn er unter den Genres ist;
-    Erscheinungsjahr: nur die Jahreszahl zählt.)"""
+    exact_genres: es müssen dieselben sein. Erscheinungsjahr: nur die Jahreszahl zählt.)"""
     if name in BOOL_FIELDS:
         return bool(current) != bool(new)
     if name in INT_FIELDS:
         return int(current or 0) != int(new or 0)
     current, new = _text(current), _text(new)
-    if name == "genre":
+    if name == "genre" and not exact_genres:
         have = [g.strip().casefold() for g in current.split(";") if g.strip()]
         return bool(have) if not new else new.casefold() not in have
     if name == "year":
         return current[:4] != new[:4]
-    if name == "tags":                              # Reihenfolge und Schreibweise egal
+    if name in ("genre", "artists", "tags"):        # Reihenfolge und Schreibweise egal
         return ({t.casefold() for t in parse_genres(current)}
                 != {t.casefold() for t in parse_genres(new)})
     return current != new
@@ -1037,6 +1061,8 @@ def _plan_copies(track, recs, policy, format_of, new_copy, changes, notes, sourc
             continue
         values = ["" if policy.ignored(n) else itunes_value(recs, n) for n in ("label", "catalog_number")]
         copy = new_copy(fmt, *values)
+        if not policy.ignored("date_released"):
+            copy.date_released = itunes_value(recs, "date_released")
         for name, value in zip(("date_purchased", "merchant"), purchase or ()):
             if value and not policy.ignored(name):
                 setattr(copy, name, value)
@@ -1101,7 +1127,8 @@ def _plan_fields(track, recs, fields, policy, changes, notes, purchase_targets=(
                     if any(not differs(name, v, new) for v in values) and differs(name, current, new):
                         continue                          # die Quelle meint ein anderes Exemplar
                     unclear = True
-            _judge(track, name, policy, changes, notes, same=not differs(name, current, new),
+            _judge(track, name, policy, changes, notes,
+                   same=not differs(name, current, new, policy.exact_genres),
                    have=_is_set(name, current), offered=_is_set(name, new), value=value,
                    current=current, run=_setter(obj, name, value), copy=copy, unclear=unclear)
 
@@ -1147,6 +1174,10 @@ def _plan_dj(track, rec, policy, library_cue, dt, changes, notes):
         _judge(track, "cues", policy, changes, notes, same=_same_cues(track.cues, new),
                have=bool(track.cues), offered=True, value=cues, current=None,
                run=_setter(track, "cues", new), shown=(f"{len(track.cues)} Cue(s)", f"{len(new)} Cue(s)"))
+    _plan_key(track, rec, policy, changes, notes)
+
+
+def _plan_key(track, rec, policy, changes, notes):
     if not policy.ignored("musical_key"):
         _judge(track, "musical_key", policy, changes, notes, same=_same_key(track.musical_key, rec.key),
                have=bool(track.musical_key), offered=bool(rec.key), value=rec.key,
@@ -1212,6 +1243,19 @@ def plan_traktor(records, result, library_cue, policy, **options):
     options.pop("new_copy", None)
     return plan_rekordbox(records, result, library_cue, policy, fields=TRAKTOR_FIELDS, id_attr=None,
                           source_name="Traktor", **options)
+
+
+def plan_tags(records, result, policy, *, format_of=None, new_copy=None):
+    """Änderungen aus den Tags der Audiodateien (Felder: FILE_TAG_FIELDS, dazu die Tonart) nach
+    policy wie bei plan_itunes."""
+    changes, notes = [], _new_notes()
+    for track, hits in by_track(records, result).values():
+        rec = hits[0][0]
+        if format_of and new_copy:
+            _plan_copies(track, [rec], policy, format_of, new_copy, changes, notes, "Datei-Tags")
+        _plan_fields(track, [rec], FILE_TAG_FIELDS, policy, changes, notes)
+        _plan_key(track, rec, policy, changes, notes)
+    return changes, notes
 
 
 def count_kinds(changes):

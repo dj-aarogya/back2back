@@ -128,6 +128,8 @@ verfügbar.
   in Navidrome fehlen. Auf Wunsch automatisch beim Start und nach Änderungen.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern im Netzwerk abgleichen.
+- **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
+  alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
 - **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden.
 
 **Export**

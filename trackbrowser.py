@@ -358,6 +358,7 @@ class TrackBrowser(Gtk.Paned):
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "analysis-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "tags-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
         "inventory-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
@@ -1405,6 +1406,10 @@ class TrackBrowser(Gtk.Paned):
         if tracks:
             self.emit("analysis-requested", tracks)
 
+    def _request_tags(self, tracks):
+        if tracks:
+            self.emit("tags-requested", tracks)
+
     def _request_organize(self, tracks):
         if tracks:
             self.emit("organize-requested", tracks)
@@ -1470,6 +1475,7 @@ class TrackBrowser(Gtk.Paned):
             ("analyze", lambda a, p: self._request_deck(self._selected_tracks(), 0)),
             ("deck_b", lambda a, p: self._request_deck(self._selected_tracks(), 1)),
             ("bulk-analyze", lambda a, p: self._request_analysis(self._selected_tracks())),
+            ("read-tags", lambda a, p: self._request_tags(self._selected_tracks())),
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
             ("artists", lambda a, p: self._request_artists(self._selected_tracks())),
@@ -1547,6 +1553,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Farbe", colors)
         edit.append_submenu("Tags", tag_menu)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
+        edit.append("Datei-Tags neu einlesen …", "tracks.read-tags")
         edit.append("Datei anzeigen", "tracks.reveal")
         edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
         menu.append_section(None, edit)

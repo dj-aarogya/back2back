@@ -19,14 +19,17 @@ from models import MP3_OFFSET_MS, Copy, Cue, color_label, format_rating
 
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
                 "itunes": "Die iTunes-Mediathek"}
-TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox", "traktor": "Traktor"}
+TITLES = {"itunes": "iTunes", "rekordbox": "Rekordbox", "traktor": "Traktor",
+          fieldsources.FILE_TAGS: "Datei-Tags"}
 # Woher einige Angaben kommen (Tooltip)
 INFO = {"rekordbox": "Der Kommentar gilt wie beim Datei-Import als Katalognummer, der Composer als Format "
                      "eines Exemplars.",
         "traktor": "Die Katalognummer kommt aus „Catalog No.“, sonst aus der ersten Zeile des Kommentars.",
         "itunes": "Kaufdatum und Händler kommen aus den datePurchased-Playlists (bei mehreren gilt das "
                   "früheste) und gelten für die Exemplare der Formate aus Composer/Sort Composer; ohne "
-                  "Format für das einzige Exemplar, bei mehreren für Vinyl, sonst File."}
+                  "Format für das einzige Exemplar, bei mehreren für Vinyl, sonst File.",
+        fieldsources.FILE_TAGS: "Wie beim Import: Grouping ist das Label, Composer das Format eines Exemplars. "
+                                "In die Dateien wird nichts geschrieben."}
 DETAIL_LIMIT = 150
 KEPT_LIMIT = 200                       # so viele Abweichungen lassen sich einzeln übernehmen
 
@@ -39,10 +42,12 @@ class SyncWindow(Gtk.Window):
     """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
 
     def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None,
-                 rekordbox=None, existing_playlists=None, open_sources=None):
+                 rekordbox=None, existing_playlists=None, open_sources=None, problems=(), unchanged=0):
         """existing_playlists: Baum des vorhandenen Import-Ordners (Format von storage) oder None;
-        open_sources(Fenster, danach): die Einstellungen auf der Seite „Quellen“ öffnen."""
-        super().__init__(title=f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
+        open_sources(Fenster, danach): die Einstellungen auf der Seite „Quellen“ öffnen.
+        problems, unchanged: bei Datei-Tags nicht lesbare Dateien und Zahl der übersprungenen."""
+        super().__init__(title="Tags neu einlesen" if kind == fieldsources.FILE_TAGS else
+                         f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
         self.set_default_size(640, -1)
         self.kind, self.records, self.result = kind, records, result
         self.library, self.itunes, self._on_apply = library, itunes, on_apply
@@ -50,6 +55,7 @@ class SyncWindow(Gtk.Window):
         self._settings = settings if settings is not None else {}
         self._changes, self._nodes = [], []
         self._existing = existing_playlists
+        self._problems, self._unchanged = list(problems), unchanged
         self._playlist_diff = None
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
@@ -66,7 +72,7 @@ class SyncWindow(Gtk.Window):
             self._add_option(box, "playlists", "Playlists aus iTunes übernehmen und aktualisieren "
                              "(ohne datePurchased und eingebaute Listen)",
                              bool(self._settings.get("sync_itunes_playlists", True)))
-        else:
+        elif kind != fieldsources.FILE_TAGS:
             name = TITLES[kind]
             self._add_option(box, "added", f"Hinzufügedatum aus {name} übernehmen, wenn es früher ist",
                              self._rb_default("added", True))
@@ -99,7 +105,8 @@ class SyncWindow(Gtk.Window):
                                      wrap_mode=Gtk.WrapMode.NONE)
         scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
                                     max_content_height=260, propagate_natural_height=True)
-        expander = Gtk.Expander(label="Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
+        expander = Gtk.Expander(label="Details" if kind == fieldsources.FILE_TAGS else
+                                "Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
         expander.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(expander)
 
@@ -157,6 +164,9 @@ class SyncWindow(Gtk.Window):
         if self.itunes is not None and self.itunes.purchase_problems:
             lines.append("datePurchased-Playlists mit unlesbarem Namen (übersprungen):")
             lines.extend("  " + name for name in self.itunes.purchase_problems[:DETAIL_LIMIT])
+        if self._problems:
+            lines.append(f"Nicht gelesen ({len(self._problems)}):")
+            lines.extend("  " + text for text in self._problems[:DETAIL_LIMIT])
         self._static_lines = lines
         self._change_lines = []
 
@@ -168,9 +178,9 @@ class SyncWindow(Gtk.Window):
         opts = self.options()
         policy = fieldsources.Policy(self._settings, self.kind)
         names = policy.labels()
-        self._primary.set_label(f"{TITLES[self.kind]} überschreibt: " + ", ".join(names) + ". Sonst füllt es nur "
-                                "leere Felder." if names else
-                                f"{TITLES[self.kind]} ist für nichts Hauptquelle und füllt nur leere Felder.")
+        self._primary.set_label(f"Hauptquelle {TITLES[self.kind]}, überschreibt: " + ", ".join(names)
+                                + ". Sonst werden nur leere Felder gefüllt." if names else
+                                f"{TITLES[self.kind]}: für nichts Hauptquelle, es werden nur leere Felder gefüllt.")
         total = len(self.records)
         r = self.result
         by_track = ex.by_track(self.records, r)
@@ -180,12 +190,23 @@ class SyncWindow(Gtk.Window):
             f"unklar: {len(r.ambiguous)} · nicht in der Mediathek: {len(r.unmatched)} · "
             f"Mediathek-Tracks ohne Treffer: {self._missing}")
 
-        if self.kind == "itunes":
+        new_copy = lambda fmt, label, catalog: Copy(format=fmt, label=label, catalog_number=catalog)
+        if self.kind == fieldsources.FILE_TAGS:
+            self._summary.set_text(
+                f"Tags von {total} Datei(en) gelesen."
+                + (f" {self._unchanged} seit dem letzten Mal unverändert, übersprungen." if self._unchanged else "")
+                + (f" {len(self._problems)} nicht gelesen (siehe Details)." if self._problems else ""))
+            self._changes, notes = ex.plan_tags(self.records, r, policy, format_of=importer.format_from_tag,
+                                                new_copy=new_copy)
+            counts = ex.count_kinds(self._changes)
+            lines = []
+            self._change_lines = change_lines(self._changes)
+            self._add_playlist_diff(opts, lines)
+        elif self.kind == "itunes":
             self._changes, notes = ex.plan_itunes(
                 self.records, r, policy,
                 added=opts["added"], format_of=importer.format_from_tag,
-                new_copy=lambda fmt, label, catalog: Copy(
-                    format=fmt, label=label, catalog_number=catalog))
+                new_copy=new_copy)
             self._nodes = []
             if opts["playlists"]:
                 mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
@@ -205,8 +226,7 @@ class SyncWindow(Gtk.Window):
             self._changes, notes = plan(
                 self.records, r, Cue.from_dict, policy, shift=self._shift_for, added=opts["added"],
                 format_of=importer.format_from_tag,
-                new_copy=lambda fmt, label, catalog: Copy(
-                    format=fmt, label=label, catalog_number=catalog))
+                new_copy=new_copy)
             self._nodes = []
             if opts["playlists"] and self.rekordbox is not None:
                 mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
@@ -237,7 +257,9 @@ class SyncWindow(Gtk.Window):
         can_apply = bool(self._changes or self._taken_changes()) or bool(
             diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
         if not can_apply:
-            lines.append("Nichts zu übernehmen: weder Tracks noch Playlists würden sich ändern – "
+            lines.append("Nichts zu übernehmen, die Mediathek passt zu den Tags – deshalb ist „Anwenden“ gesperrt."
+                         if self.kind == fieldsources.FILE_TAGS else
+                         "Nichts zu übernehmen: weder Tracks noch Playlists würden sich ändern – "
                          "deshalb ist „Anwenden“ gesperrt.")
         self._effects.set_text("\n".join(lines))
         self._show_details()
@@ -249,7 +271,7 @@ class SyncWindow(Gtk.Window):
         keys = [k.key for k in kept]
         self._taken &= set(keys)
         self._kept_box.set_visible(bool(kept))
-        self._kept_box.set_label(f"Bleibt, obwohl {TITLES[self.kind]} Hauptquelle ist ({len(kept)})")
+        self._kept_box.set_label(f"Bleibt trotz Hauptquelle {TITLES[self.kind]} ({len(kept)})")
         if keys == self._kept_shown:
             return
         self._kept_shown = keys
@@ -286,6 +308,9 @@ class SyncWindow(Gtk.Window):
             self._refresh()
         every.connect("toggled", all_toggled)
 
+    def has_kept(self):
+        return bool(self._kept)
+
     def _taken_changes(self):
         return [k.change for k in self._kept if k.key in self._taken]
 
@@ -301,7 +326,7 @@ class SyncWindow(Gtk.Window):
         """Was das Aktualisieren des Import-Ordners ändert: Zeile in der Übersicht, Details unten."""
         self._playlist_diff = None
         self._no_source_playlists = False
-        if not opts["playlists"]:
+        if not opts.get("playlists"):
             return
         if not self._source_has_playlists():
             # Ohne Playlists in der Quelle bleibt der Import-Ordner, wie er ist (sonst würde er geleert).
@@ -355,7 +380,7 @@ class SyncWindow(Gtk.Window):
         opts = self.options()
         if getattr(self, "_no_source_playlists", False):
             opts["playlists"] = False                   # Import-Ordner nicht leeren
-        opts["lists"] = self._lists
+        opts["lists"] = self._lists if self.kind != fieldsources.FILE_TAGS else None
         self._on_apply(self._changes + self._taken_changes(), self._nodes, opts)
         self.close()
 
@@ -535,3 +560,22 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
         read(path)
     else:
         dialog.open(win, None, chosen)
+
+
+def show_tags(win, tracks, records, unchanged, problems, on_apply, settings, on_agreed, open_sources, on_done):
+    """Vorschau für neu eingelesene Datei-Tags (tagsync.read). tracks: {Track-id: Track};
+    on_done(): die Dateien gelten als gelesen (angewendet, oder es gab nichts zu übernehmen)."""
+    result = ex.MatchResult({tid: (tracks[tid], 99, "Datei") for tid in records}, [], [])
+
+    def applied(changes, nodes, options):
+        if on_apply(fieldsources.FILE_TAGS, changes, nodes, options) is not False:      # Sicherung ging
+            on_done()
+    window = SyncWindow(win, fieldsources.FILE_TAGS, records, result, {t: tracks[t] for t in records}, applied,
+                        settings=settings, open_sources=open_sources, problems=problems, unchanged=unchanged)
+    if window.agreed:
+        on_agreed()
+    window.remember_agreed()
+    if not window.can_apply() and not window.has_kept():
+        on_done()
+    window.present()
+    return window

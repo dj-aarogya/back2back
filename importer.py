@@ -170,14 +170,25 @@ def _value_reader(audio):
     return easy
 
 
-def read_tags(path):
+def can_read_tags():
+    try:
+        import mutagen  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def read_tags(path, strict=False):
     """Gibt (Eigenschaften als dict, mutagen_vorhanden) zurück.
 
     Schlüssel von Exemplar-Werten stehen in COPY_KEYS, "formats" ist die Liste der Formate der
     Exemplare, "first_copy" (dict) enthält Abweichungen nur für das erste Exemplar. Alle anderen
-    Schlüssel gehören zum Track.
+    Schlüssel gehören zum Track. Ohne Titel-Tag dient der Dateiname als Titel.
+
+    strict: nur, was wirklich in der Datei steht (kein Titel aus dem Dateinamen); ist sie nicht
+    lesbar, ValueError.
     """
-    props = {"title": os.path.splitext(os.path.basename(path))[0]}
+    props = {} if strict else {"title": os.path.splitext(os.path.basename(path))[0]}
     try:
         import mutagen
     except ImportError:
@@ -186,9 +197,13 @@ def read_tags(path):
     try:
         _register_id3_keys()
         audio = mutagen.File(path, easy=True)
-    except Exception:            # defekte oder nicht lesbare Datei: nur den Dateinamen nehmen
+    except Exception as err:     # defekte oder nicht lesbare Datei: nur den Dateinamen nehmen
+        if strict:
+            raise ValueError(str(err)) from err
         return props, True
     if audio is None:
+        if strict:
+            raise ValueError("unbekanntes Format")
         return props, True
 
     reader = _value_reader(audio)

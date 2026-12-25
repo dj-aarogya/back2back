@@ -31,25 +31,27 @@ IGNORE_SETTING = "field_ignore"
 CONFLICT_SETTING = "field_sources_conflicts" # {Attribut: [Quellen]}: aus derive(), noch nicht bestätigt
 BACKUP_SETTING = "field_sources_backup"      # Sicherung vor dem ersten gemerkten Stand ist gemacht
 OURS = "ours"
-SOURCES = ("rekordbox", "traktor", "mixxx", "itunes", "navidrome")
+FILE_TAGS = "filetags"
+SOURCES = ("rekordbox", "traktor", "mixxx", "itunes", "navidrome", FILE_TAGS)
 TITLES = {OURS: "Back2Back", "rekordbox": "Rekordbox", "traktor": "Traktor", "mixxx": "Mixxx",
-          "itunes": "iTunes", "navidrome": "Navidrome"}
+          "itunes": "iTunes", "navidrome": "Navidrome", FILE_TAGS: "Datei-Tags"}
 PHYSICAL, FILE = "physical", "file"
 COPY_GROUPS = ((PHYSICAL, "Vinyl / CD / Kassette"), (FILE, "Datei"))
 
 # Seite „Quellen“: Gruppen wie im Track-Editor
 TRACK_GROUPS = (
     ("Angaben zum Track", (
-        ("title", "Titel"), ("artist", "Artist"), ("album_artist", "Album-Interpret"), ("album", "Album"),
+        ("title", "Titel"), ("artist", "Artist"), ("album_artist", "Album-Interpret"),
+        ("artists", "Künstler (einzeln)"), ("album", "Album"),
         ("genre", "Genre"), ("number", "Track-Nr."), ("disc", "Disc-Nr."), ("compilation", "Compilation"),
-        ("year", "Erscheinungsjahr"), ("comment", "Kommentar"))),
+        ("year", "Erscheinungsjahr"), ("isrc", "ISRC"), ("comment", "Kommentar"))),
     ("Einordnung", (
         ("rating", "Bewertung"), ("color", "Farbe"), ("favorite", "Favorit"), ("tags", "Tags"))),
     ("DJ-Daten", (
         ("dj", "BPM, Raster und Cues"), ("musical_key", "Tonart"))),
 )
-COPY_ROWS = (("label", "Label"), ("catalog_number", "Katalognummer"), ("date_purchased", "Kaufdatum"),
-             ("merchant", "Händler"))
+COPY_ROWS = (("label", "Label"), ("catalog_number", "Katalognummer"), ("date_released", "Erschienen (Ausgabe)"),
+             ("date_purchased", "Kaufdatum"), ("merchant", "Händler"))
 COPY_FIELDS = tuple(name for name, _l in COPY_ROWS)
 TRACK_FIELDS = tuple(name for _t, rows in TRACK_GROUPS for name, _l in rows)
 ALL_FIELDS = TRACK_FIELDS + tuple(f"{group}.{name}" for group, _t in COPY_GROUPS for name in COPY_FIELDS)
@@ -58,11 +60,13 @@ LABELS.update({f"{group}.{name}": f"{label} ({title})" for group, title in COPY_
                for name, label in COPY_ROWS})
 DJ_PARTS = (("tempo", "BPM und Raster"), ("cues", "Cues und Loops"))   # Ausnahmen innerhalb von „dj“
 
-_FIELDS = {"itunes": ex.TAG_FIELDS, "rekordbox": ex.REKORDBOX_FIELDS, "traktor": ex.TRAKTOR_FIELDS}
+_FIELDS = {"itunes": ex.TAG_FIELDS, "rekordbox": ex.REKORDBOX_FIELDS, "traktor": ex.TRAKTOR_FIELDS,
+           FILE_TAGS: ex.FILE_TAG_FIELDS}
 # Was jede Quelle liefern kann (Exemplar-Felder ohne Gruppe)
 PROVIDES = {source: {name for name, _l, _t in fields} for source, fields in _FIELDS.items()}
 for _source in ("rekordbox", "traktor"):
     PROVIDES[_source] |= {"dj", "musical_key"}
+PROVIDES[FILE_TAGS].add("musical_key")
 PROVIDES["mixxx"] = {"dj", "musical_key", "rating", "color"}
 PROVIDES["navidrome"] = {"favorite", "rating"}
 # Felder des Abgleichs in beide Richtungen (mixxxsync/traktorsync) -> Attribut
@@ -84,7 +88,7 @@ def provides(source, field):
 
 def used_sources(settings):
     parts = settings.get("used_parts")
-    return [s for s in SOURCES if not isinstance(parts, list) or s in parts]
+    return [s for s in SOURCES if not isinstance(parts, list) or s in parts or s == FILE_TAGS]
 
 
 # ---------- Tabelle ----------
@@ -156,7 +160,8 @@ def derive(settings):
         for field in ([name] if name not in COPY_FIELDS else [f"{g}.{name}" for g, _t in COPY_GROUPS]):
             candidates.setdefault(field, []).append(source)
 
-    for source, fields in _FIELDS.items():
+    for source in _DEFAULTS:
+        fields = _FIELDS[source]
         modes = {**_DEFAULTS[source], **_saved(settings, f"sync_{source}_modes")}
         for name, _label, _target in fields:
             if modes.get(name) == "off":
@@ -217,6 +222,14 @@ class Policy:
     def ignored(self, name):
         return name in self._ignored
 
+    def ignored_names(self):
+        return set(self._ignored)
+
+    @property
+    def exact_genres(self):
+        """Kennt die Quelle alle Genres eines Tracks (Datei-Tags) oder nur eines (die anderen)?"""
+        return self.source == FILE_TAGS
+
     def labels(self):
         """Beschriftungen der Attribute, bei denen die Quelle Vorrang hat."""
         return [LABELS[f] for f in ALL_FIELDS if self.table[f] == self.source]
@@ -260,9 +273,7 @@ def fingerprint(name, value):
         value = str(value or "").strip()
         if name == "year":
             value = value[:4]
-        elif name == "genre":
-            value = value.casefold()
-        elif name == "tags":
+        elif name in ("genre", "artists", "tags"):
             value = ";".join(sorted(t.casefold() for t in ex.parse_genres(value)))
     return hashlib.blake2b(str(value).encode("utf-8", "replace"), digest_size=4).hexdigest()
 
