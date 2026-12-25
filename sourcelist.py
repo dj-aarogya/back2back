@@ -879,7 +879,8 @@ class SourceList(Gtk.ListView):
             location = self.location_of(row.get_item())
             if location is None:
                 return False
-            GLib.idle_add(lambda: self.emit("location-dropped", location) and False)
+            GLib.idle_add(lambda: self.emit("location-dropped", location) and False,
+                          priority=GLib.PRIORITY_HIGH_IDLE)
             return True
         if row is None or not isinstance(value, str) or not value.startswith(TRACK_DND_PREFIX):
             return False

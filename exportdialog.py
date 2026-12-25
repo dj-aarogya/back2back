@@ -216,7 +216,7 @@ class ExportWindow(Gtk.Window):
             return result["waveform"], result["duration"]
 
         def progress(text, done, total):
-            GLib.idle_add(self._set_progress, text, done, total)
+            GLib.idle_add(self._set_progress, text, done, total, priority=GLib.PRIORITY_DEFAULT)
 
         def worker():
             try:
@@ -228,12 +228,13 @@ class ExportWindow(Gtk.Window):
                 orphans = pe.find_orphans(root, report["keep"]) if sync else None
             except pe.ExportCancelled:
                 GLib.idle_add(self._finished, None, "Abgebrochen. Der Stick ist unvollständig beschrieben; "
-                                                   "ein neuer Export setzt fort.", None)
+                                                   "ein neuer Export setzt fort.", None,
+                              priority=GLib.PRIORITY_DEFAULT)
                 return
             except Exception as err:                     # Schreibfehler (Stick voll, abgezogen …)
-                GLib.idle_add(self._finished, None, f"Export fehlgeschlagen: {err}", None)
+                GLib.idle_add(self._finished, None, f"Export fehlgeschlagen: {err}", None, priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(self._finished, report, "", orphans)
+            GLib.idle_add(self._finished, report, "", orphans, priority=GLib.PRIORITY_DEFAULT)
 
         threading.Thread(target=worker, daemon=True).start()
 

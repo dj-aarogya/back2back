@@ -78,9 +78,13 @@ verfügbar.
   Decks (bei Bedarf doppelt oder halb so schnell); beide Pitch-Fader steuern dann das gemeinsame
   Tempo. Bei einem dynamischen Beatgrid (schwankendes Tempo) folgt es dem Tempo an der jeweiligen
   Stelle; die BPM-Anzeige zeigt das Tempo an der Abspielposition. 
-  Play, Cue und Sprünge setzen im Takt ein, kleine Abweichungen gleicht es selbst aus. 
+  Play, Cue und Sprünge setzen im Takt ein, auf dem Beat, der beim Drücken am nächsten liegt; kleine
+  Abweichungen gleicht es selbst aus. 
   Mit ◀/▶ lässt sich der Versatz von Hand korrigieren, er bleibt dann. Hält das andere Deck an, geht
   Sync aus.
+- Beat- und Takt-Sprünge gehen beim Abspielen um genau so viele Beats vor oder zurück und bleiben im
+  Takt; angehalten springen sie auf den nächsten bzw. vorigen Beat.
+- Klick auf die Zeit im Deck wechselt zwischen gespielter Zeit und Restzeit.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
   unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät) auswählen.
 

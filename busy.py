@@ -7,6 +7,9 @@ Mediathek muss, gibt work zurück, und done(Ergebnis, Fehler) übernimmt es dana
 progress(Text, Anteil 0..1 oder None) ist aus dem Thread heraus erlaubt; cancelled() ist True,
 sobald „Abbrechen“ gedrückt wurde (work hört dann nach dem laufenden Schritt auf).
 
+Meldungen aus Threads immer mit priority=GLib.PRIORITY_DEFAULT: Die von idle_add liegt unter der des
+Neuzeichnens und kommt kaum an die Reihe, wenn GTK beim Abspielen ohne Pause zeichnet (Windows).
+
 Das Fenster erscheint erst nach SHOW_AFTER Sekunden, kurze Arbeiten flackern also nicht.
 """
 import threading
@@ -76,7 +79,7 @@ def run(parent, title, work, done, cancellable=True):
             schedule = not state["dirty"]
             state["dirty"] = True
         if schedule:                                # höchstens ein Auftrag in der Warteschlange
-            GLib.idle_add(refresh)
+            GLib.timeout_add(50, refresh)           # 20-mal je Sekunde genügt
 
     def refresh():
         with lock:
@@ -97,7 +100,7 @@ def run(parent, title, work, done, cancellable=True):
             result, error = work(progress, lambda: window.cancelled), None
         except Exception as err:                    # Meldung statt Absturz
             result, error = None, err
-        GLib.idle_add(finish, result, error)
+        GLib.idle_add(finish, result, error, priority=GLib.PRIORITY_DEFAULT)
 
     def finish(result, error):
         state["over"] = True

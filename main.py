@@ -210,11 +210,15 @@ def on_activate(app):
         tracks = [lib[i] for i in ids if i in lib]
         if not tracks:
             return False
-        GLib.idle_add(lambda: on_deck_requested(None, tracks, index) and False)   # nach dem Drop
+        GLib.idle_add(lambda: on_deck_requested(None, tracks, index) and False, priority=GLib.PRIORITY_DEFAULT)   # nach dem Drop
         return True
 
     def on_mix_window(seconds):
         settings["deck_zoom"] = seconds                         # nur auf diesem Gerät
+        schedule_save()
+
+    def on_mix_remaining(on):
+        settings["deck_remaining"] = on                         # nur auf diesem Gerät
         schedule_save()
 
     def on_mix_mode(_m, two):
@@ -229,7 +233,8 @@ def on_activate(app):
                            volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
                            tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
                            window=settings.get("deck_zoom", 8.0), on_window=on_mix_window,
-                           on_drop=on_mix_drop)
+                           on_drop=on_mix_drop, remaining=settings.get("deck_remaining", False),
+                           on_remaining=on_mix_remaining)
         mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
         mix_view.connect("mode-changed", on_mix_mode)
         deck_scroll = Gtk.ScrolledWindow(
@@ -917,7 +922,7 @@ def on_activate(app):
 
         def work():
             lost = [tid for tid, path in paths if not os.path.isfile(path)]
-            GLib.idle_add(finish, lost)
+            GLib.idle_add(finish, lost, priority=GLib.PRIORITY_DEFAULT)
 
         def finish(lost):
             if generation == file_check["generation"]:          # sonst kommt ein neueres Ergebnis
@@ -971,7 +976,7 @@ def on_activate(app):
                     key = name.casefold()
                     if key in wanted:
                         found.setdefault(key, []).append(os.path.join(folder, name))
-            GLib.idle_add(finish, found)
+            GLib.idle_add(finish, found, priority=GLib.PRIORITY_DEFAULT)
 
         def finish(found):
             moved, unclear = 0, 0
@@ -1324,14 +1329,14 @@ def on_activate(app):
 
         def work():
             try:
-                data = tidal.load_all(client, lambda text: GLib.idle_add(progress.set_text, text))
+                data = tidal.load_all(client, lambda text: GLib.idle_add(progress.set_text, text, priority=GLib.PRIORITY_DEFAULT))
             except tidal.LoginRequired as err:
-                GLib.idle_add(failed, err, True)
+                GLib.idle_add(failed, err, True, priority=GLib.PRIORITY_DEFAULT)
                 return
             except tidal.TidalError as err:
-                GLib.idle_add(failed, err, False)
+                GLib.idle_add(failed, err, False, priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(loaded, data)
+            GLib.idle_add(loaded, data, priority=GLib.PRIORITY_DEFAULT)
 
         def failed(err, login):
             progress.destroy()
@@ -1381,13 +1386,13 @@ def on_activate(app):
         def work():
             try:
                 code = tidal.wait_for_code(redirect, state, lambda: progress.cancelled,
-                                           ready=lambda: GLib.idle_add(open_browser))
+                                           ready=lambda: GLib.idle_add(open_browser, priority=GLib.PRIORITY_DEFAULT))
                 tokens = tidal.exchange_code(client_id, redirect, code, verifier)
                 tidal.save_tokens(tidal_token_file, tokens)
             except (tidal.TidalError, OSError) as err:
-                GLib.idle_add(done, err)
+                GLib.idle_add(done, err, priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(done, None)
+            GLib.idle_add(done, None, priority=GLib.PRIORITY_DEFAULT)
 
         def done(err):
             cancelled = progress.cancelled
@@ -1468,11 +1473,11 @@ def on_activate(app):
             try:
                 client.me()
                 new_pushed, report = tidal.push(client, outgoing, known, pushed, existing,
-                                                lambda text: GLib.idle_add(progress.set_text, text))
+                                                lambda text: GLib.idle_add(progress.set_text, text, priority=GLib.PRIORITY_DEFAULT))
             except tidal.TidalError as err:
-                GLib.idle_add(done, None, None, err)
+                GLib.idle_add(done, None, None, err, priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(done, new_pushed, report, None)
+            GLib.idle_add(done, new_pushed, report, None, priority=GLib.PRIORITY_DEFAULT)
 
         def done(new_pushed, report, err):
             progress.destroy()
@@ -1688,7 +1693,7 @@ def on_activate(app):
                 result, error = None, err
             except Exception as err:                            # unerwartet: Meldung statt Absturz
                 result, error = None, na.NavidromeError(f"{type(err).__name__}: {err}")
-            GLib.idle_add(finish, result, error)
+            GLib.idle_add(finish, result, error, priority=GLib.PRIORITY_DEFAULT)
 
         def finish(result, error):
             navi["busy"] = False
@@ -1939,8 +1944,12 @@ def on_activate(app):
     # ---- Verbindungen ----
     def on_item_selected(_w, item):
         if item is not None and item.key == INVENTORY:
+            shown = main_stack.get_visible_child() is inventory_view
             main_stack.set_visible_child(inventory_view)
-            refresh_inventory()
+            if shown:                                           # nur ein anderer Standort
+                inventory_view.set_location(sl.location_of(item))
+            else:
+                refresh_inventory(entering=True)
             return
         main_stack.set_visible_child(browser)
         browser.show_item(item)
@@ -2177,11 +2186,16 @@ def on_activate(app):
         return list(library.values())
 
     # ---- Inventar (inventory.py, inventoryview.py, inventorydialogs.py) ----
-    def refresh_inventory():
+    def refresh_inventory(entering=False):
+        """Inventar auffrischen, wenn es zu sehen ist. entering: gerade dorthin gewechselt (bei einer
+        großen Mediathek mit Ladehinweis)."""
         inventory_view.set_locations(settings.get(inventory.LOCATIONS_SETTING) or [])
         if main_stack.get_visible_child() is inventory_view:
             inventory_view.set_location(sl.location_of(sl.selected_item()))
-            inventory_view.show_tracks(all_tracks())
+            if entering:
+                inventory_view.load(all_tracks)
+            else:
+                inventory_view.show_tracks(all_tracks())
 
     def units_touched(units):
         for track in inventory.tracks_of(units):
@@ -2736,7 +2750,7 @@ def on_activate(app):
             do_import(paths)
             return GLib.SOURCE_REMOVE
 
-        GLib.idle_add(later)
+        GLib.idle_add(later, priority=GLib.PRIORITY_DEFAULT)
         return True
 
     drop_files.connect("enter", files_enter)

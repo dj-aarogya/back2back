@@ -141,7 +141,7 @@ class NavidromeWindow(Gtk.Window):
             else:
                 self._progress.set_fraction(fraction)
             return GLib.SOURCE_REMOVE
-        GLib.idle_add(show)
+        GLib.idle_add(show, priority=GLib.PRIORITY_DEFAULT)
 
     def _on_start(self, _button):
         self._remember()

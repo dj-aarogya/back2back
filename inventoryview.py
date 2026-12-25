@@ -12,12 +12,14 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 import inventory
 import shortcuts
-from dnd import make_popover, popup_at, set_drag_card
+import tips
+from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
 from sourcelist import INVENTORY_DND_PREFIX
 
 NEW_LOCATION = "\x01neu"               # Ziel von „Standort ▸ Neuer Standort …“
 
+LOADING_FROM = 2000                    # ab so vielen Tracks erst den Ladehinweis zeigen, dann aufbauen
 SETTING = "inventory_view"             # Einstellung: {"format", "status", "columns", "sort"}
 
 
@@ -118,23 +120,28 @@ class InventoryView(Gtk.Box):
             bar.append(widget)
         self._fmt_drop.connect("notify::selected", self._on_filter_changed)
         self._status_drop.connect("notify::selected", self._on_filter_changed)
-        self.search.connect("search-changed", lambda *_a: self._filter.changed(Gtk.FilterChange.DIFFERENT))
+        self.search.connect("search-changed", lambda *_a: self._refill())
 
         # ---- Tabelle ----
+        # Gefiltert und sortiert wird in Python (_refill), die Tabelle bekommt nur das Ergebnis: Über
+        # Gtk.FilterListModel und SortListModel fragte GTK jede Zeile und jeden Vergleich einzeln in
+        # Python ab, und jede Änderung baute die Tabelle neu auf (Sekunden bei großen Mediatheken)
+        self._items = []                     # alle Exemplare (UnitItem) in der Grundreihenfolge
+        self._sort_keys = {key: sort_key for key, _t, _x, sort_key, _v in COLUMNS}
+        self._load_id = 0                    # verzögerter Aufbau (load) steht aus
+        self._scroll_goal = None             # Zeile, zu der noch gescrollt wird (_scroll_later)
+        self._reveal = None                  # danach diese Tracks zeigen (reveal_tracks)
         self._store = Gio.ListStore(item_type=UnitItem)
-        self._filter = Gtk.CustomFilter.new(self._match)
-        filtered = Gtk.FilterListModel(model=self._store, filter=self._filter)
         self.view = Gtk.ColumnView(show_column_separators=True, show_row_separators=False,
                                    reorderable=True, hexpand=True, vexpand=True)
         self.view.add_css_class("data-table")
-        self._sorted = Gtk.SortListModel(model=filtered, sorter=self.view.get_sorter())
-        self.selection = Gtk.MultiSelection(model=self._sorted)
+        self.selection = Gtk.MultiSelection(model=self._store)
         self.view.set_model(self.selection)
         self._columns = {}
         widths = state.get("widths") if isinstance(state.get("widths"), dict) else {}
         for key, title, text, sort_key, _vis in COLUMNS:
             factory = Gtk.SignalListItemFactory()
-            factory.connect("setup", self._setup_cell, key)
+            factory.connect("setup", self._setup_cell, key, text)
             factory.connect("bind", self._bind_cell, key, text)
             column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True,
                                           visible=key in self._shown)
@@ -144,6 +151,7 @@ class InventoryView(Gtk.Box):
                 column.set_fixed_width(width)
             else:
                 column.set_expand(True)
+            # nur für Klick und Pfeil im Spaltenkopf, sortiert wird in _refill
             column.set_sorter(Gtk.CustomSorter.new(
                 lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
             self._columns[key] = column
@@ -160,15 +168,24 @@ class InventoryView(Gtk.Box):
         self.view.get_columns().connect("items-changed", lambda *_a: self._save_state())
         self.view.connect("activate", lambda *_a: self._act(self._on_edit))
         self.selection.connect("selection-changed", lambda *_a: self._update_footer())
-        self._sorted.connect("items-changed", lambda *_a: self._update_footer())
+        enable_header_drag(self.view)
+        drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)       # einmal je Tabelle statt je Zelle
+        drag.set_button(Gdk.BUTTON_PRIMARY)
+        drag.connect("prepare", self._on_drag_prepare)
+        drag.connect("drag-begin", lambda _s, d: set_drag_card(d, self._drag_text, "media-optical-symbolic"))
+        self.view.add_controller(drag)
         self._scroller = scroller = Gtk.ScrolledWindow(child=self.view, vexpand=True)
         self._empty = Gtk.Label(label="Keine Exemplare zu diesen Filtern.", vexpand=True, visible=False)
         self._empty.add_css_class("dim-label")
+        self._loading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, vexpand=True,
+                                valign=Gtk.Align.CENTER, visible=False)
+        self._loading.append(Gtk.Image(icon_name="content-loading-symbolic", pixel_size=32))
+        self._loading.append(Gtk.Label(label="Exemplare werden geladen …", css_classes=["heading"]))
         sort = state.get("sort")
         if isinstance(sort, list) and len(sort) == 2 and sort[0] in self._columns:
             self.view.sort_by_column(self._columns[sort[0]],
                                      Gtk.SortType.DESCENDING if sort[1] else Gtk.SortType.ASCENDING)
-        self.view.get_sorter().connect("changed", lambda *_a: self._save_state())
+        self.view.get_sorter().connect("changed", lambda *_a: (self._refill(), self._save_state()))
 
         # ---- Fußzeile: Summen und Knöpfe ----
         footer = Gtk.Box(spacing=8, margin_top=6, margin_bottom=6, margin_start=8, margin_end=8)
@@ -200,6 +217,7 @@ class InventoryView(Gtk.Box):
         self.append(Gtk.Separator(css_classes=["b2b-line"]))
         self.append(scroller)
         self.append(self._empty)
+        self.append(self._loading)
         self.append(Gtk.Separator(css_classes=["b2b-line"]))
         self.append(footer)
 
@@ -275,23 +293,29 @@ class InventoryView(Gtk.Box):
         self._heading.set_label(location or "Ohne Standort")
         self._heading.set_visible(location is not None)
         self.selection.unselect_all()
-        self._filter.changed(Gtk.FilterChange.DIFFERENT)
+        self._refill()
 
     def shutdown(self):
+        self._cancel_load()
         for popover in (self._popover, self._column_popover):
             popover.popdown()
             popover.unparent()
 
-    def _on_right_click(self, gesture, _n, x, y):
+    def _row_at(self, x, y):
+        """Das list_item der Zelle unter dem Punkt (Koordinaten der Tabelle), sonst None."""
         widget = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
         while widget is not None and widget is not self.view:
-            list_item = getattr(widget, "_inv_list_item", None)
-            if list_item is not None and list_item.get_item() is not None:
-                pos = list_item.get_position()
-                if not self.selection.is_selected(pos):
-                    self.selection.select_item(pos, True)
-                break
+            for cell in (widget, widget.get_first_child()):      # Rand der Zelle: deren Kind trägt es
+                list_item = getattr(cell, "_inv_list_item", None)
+                if list_item is not None and list_item.get_item() is not None:
+                    return list_item
             widget = widget.get_parent()
+        return None
+
+    def _on_right_click(self, gesture, _n, x, y):
+        list_item = self._row_at(x, y)
+        if list_item is not None and not self.selection.is_selected(list_item.get_position()):
+            self.selection.select_item(list_item.get_position(), True)
         if not self.selected_units():
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
@@ -371,7 +395,7 @@ class InventoryView(Gtk.Box):
     def _on_filter_changed(self, *_a):
         self._fmt = inventory.FORMAT_FILTERS[self._fmt_drop.get_selected()][0]
         self._status = inventory.STATUS_FILTERS[self._status_drop.get_selected()][0]
-        self._filter.changed(Gtk.FilterChange.DIFFERENT)
+        self._refill()
         self._save_state()
 
     def _save_state(self):
@@ -390,20 +414,20 @@ class InventoryView(Gtk.Box):
         self._on_settings()
 
     # ---------- Zellen ----------
-    def _setup_cell(self, _factory, list_item, key):
-        label = Gtk.Label(xalign=1 if key in RIGHT_ALIGNED else 0, ellipsize=3, hexpand=True)
+    def _setup_cell(self, _factory, list_item, key, text):
+        # Gtk.Inscription statt Gtk.Label: vermisst den Text nicht (wie in der Track-Tabelle)
+        label = Gtk.Inscription(xalign=1 if key in RIGHT_ALIGNED else 0, hexpand=True,
+                                text_overflow=Gtk.InscriptionOverflow.ELLIPSIZE_END)
         label._inv_list_item = list_item
+        label.set_has_tooltip(True)
+        label.connect("query-tooltip", self._on_cell_tooltip, list_item, key, text)
         list_item.set_child(label)
-        drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
-        drag.set_button(Gdk.BUTTON_PRIMARY)
-        drag.connect("prepare", self._on_drag_prepare, list_item)
-        drag.connect("drag-begin", lambda _s, d: set_drag_card(d, self._drag_text, "media-optical-symbolic"))
-        label.add_controller(drag)
 
-    def _on_drag_prepare(self, _source, _x, _y, list_item):
-        item = list_item.get_item()
-        if item is None:
+    def _on_drag_prepare(self, _source, x, y):
+        list_item = self._row_at(x, y)
+        if list_item is None:
             return None
+        item = list_item.get_item()
         if self.selection.is_selected(list_item.get_position()):
             self.drag_units = self.selected_units()
         else:
@@ -416,40 +440,137 @@ class InventoryView(Gtk.Box):
 
     def reveal_tracks(self, tracks):
         """Die Album-Exemplare der Tracks markieren (alle, die zu den Filtern passen; passt
-        keins, werden Format und Status auf „Alle“ gestellt) und zum ersten scrollen."""
+        keins, werden Format und Status auf „Alle“ gestellt) und zum ersten scrollen. Wird die
+        Liste gerade geladen (load), danach."""
+        if self._load_id:
+            self._reveal = list(tracks)
+            return
         ids = {id(t) for t in tracks}
 
         def select():
-            found = [pos for pos in range(self._sorted.get_n_items())
-                     if any(id(t) in ids for t in self._sorted.get_item(pos).unit.tracks)]
+            found = [pos for pos, unit in enumerate(self.visible_units())
+                     if any(id(t) in ids for t in unit.tracks)]
             self.selection.unselect_all()
             for pos in found:
                 self.selection.select_item(pos, False)
             if found:
-                self.view.scroll_to(found[0], None, Gtk.ListScrollFlags.FOCUS, None)
+                self._scroll_later(self._store.get_item(found[0]))
             return found
 
-        self.search.set_text("")
-        self._filter.changed(Gtk.FilterChange.DIFFERENT)
+        if self.search.get_text():
+            self.search.set_text("")
+            self._refill()                                       # das Signal der Suche kommt verzögert
         if not select():
             self._fmt_drop.set_selected(len(inventory.FORMAT_FILTERS) - 1)
             self._status_drop.set_selected(len(inventory.STATUS_FILTERS) - 1)
             select()
 
+    def _scroll_later(self, item):
+        """Zur Zeile scrollen, sobald die Tabelle angeordnet und gezeichnet ist. Direkt nach dem
+        ersten Füllen verrechnet sich GTK dabei: Die Tabelle zeigte dann nur eine Zeile, bis man
+        scrollte oder die Ansicht wechselte."""
+        self._scroll_goal = item
+        frames = [0]
+
+        def tick(_view, _clock):
+            if self._scroll_goal is not item:                    # inzwischen ein anderes Ziel
+                return GLib.SOURCE_REMOVE
+            frames[0] += 1
+            if frames[0] < 3 or self.view.get_height() <= 0:
+                return GLib.SOURCE_CONTINUE
+            self._scroll_goal = None
+            found, pos = self._store.find(item)
+            if found:
+                self.view.scroll_to(pos, None, Gtk.ListScrollFlags.FOCUS, None)
+            return GLib.SOURCE_REMOVE
+
+        self.view.add_tick_callback(tick)
+
     def _bind_cell(self, _factory, list_item, key, text):
         unit = list_item.get_item().unit
-        label = list_item.get_child()
-        value = text(unit)
+        mixed = key in MIXED_FIELDS and unit.mixed(key)
+        list_item.get_child().set_text(text(unit) + (" *" if mixed else ""))
+
+    @staticmethod
+    def _on_cell_tooltip(label, _x, _y, _keyboard, tooltip, list_item, key, text):
+        """Tooltip erst, wenn er gebraucht wird: ihn beim Füllen je Zelle zu setzen, kostete den
+        größten Teil der Ladezeit."""
+        item = list_item.get_item()
+        if item is None or tips.mode() == "off":
+            return False
+        unit = item.unit
         if key in MIXED_FIELDS and unit.mixed(key):
-            value += " *"
-            label.set_tooltip_text("Die Exemplar-Einträge an den Tracks unterscheiden sich")
+            tip = "Die Exemplar-Einträge an den Tracks unterscheiden sich"
         elif key == "tracks":
-            label.set_tooltip_text("\n".join(f"{t.artist} – {t.title}" for t in unit.tracks))
+            tip = "\n".join(f"{t.artist} – {t.title}" for t in unit.tracks)
         else:
-            label.set_tooltip_text(value if len(value) > 20 else None)
-        label.set_label(value)
+            tip = text(unit)
+            if len(tip) <= 20:
+                return False
+        tooltip.set_text(tip)
+        return True
 
     # ---------- Inhalt ----------
+    def _refill(self):
+        """Tabelle aus _items neu füllen (Filter, Sortierstufen der Spaltenköpfe); was markiert war
+        und noch zu sehen ist, bleibt markiert."""
+        if self._load_id:                                        # load() füllt sie gleich
+            return
+        selected = {id(c) for u in self.selected_units() for c in u.copies}
+        items = [item for item in self._items if self._match(item)]
+        sorter = self.view.get_sorter()
+        names = {column: key for key, column in self._columns.items()}
+        for i in reversed(range(sorter.get_n_sort_columns())):   # stabil: primäre Stufe zuletzt
+            column, order = sorter.get_nth_sort_column(i)
+            sort_key = self._sort_keys.get(names.get(column))
+            if sort_key is not None:
+                items.sort(key=lambda item, f=sort_key: f(item.unit),
+                           reverse=order == Gtk.SortType.DESCENDING)
+        self._store.splice(0, self._store.get_n_items(), items)
+        if selected:
+            self.selection.unselect_all()
+            for pos, item in enumerate(items):
+                if any(id(c) in selected for c in item.unit.copies):
+                    self.selection.select_item(pos, False)
+        self._update_footer()
+
+    def load(self, get_tracks):
+        """Beim Wechsel ins Inventar: get_tracks() liefert die Tracks. Bei einer großen Mediathek
+        erscheint zuerst der Ladehinweis, aufgebaut wird direkt danach."""
+        self._cancel_load()
+        tracks = get_tracks()
+        if len(tracks) < LOADING_FROM:
+            self.show_tracks(tracks)
+            return
+        self._show_loading(True)
+
+        def build():
+            self._load_id = 0
+            goal, self._reveal = self._reveal, None
+            self._show_loading(False)
+            self.show_tracks(get_tracks())
+            if goal:
+                self.reveal_tracks(goal)
+            return GLib.SOURCE_REMOVE
+
+        # Zeit zum Zeichnen des Hinweises lassen. Kein idle_add: das kommt unter Windows beim
+        # Abspielen evtl. nicht dran (siehe audioengine.NOTIFY)
+        self._load_id = GLib.timeout_add(60, build)
+
+    def _cancel_load(self):
+        if self._load_id:
+            GLib.source_remove(self._load_id)
+            self._load_id = 0
+            self._show_loading(False)
+        self._reveal = None
+
+    def _show_loading(self, on):
+        self._loading.set_visible(on)
+        self._scroller.set_visible(not on)
+        if on:
+            self._empty.set_visible(False)
+            self._summary.set_label("")
+
     def _match(self, item):
         if self._location is not None and not inventory.at_location(item.unit, self._location):
             return False
@@ -457,22 +578,17 @@ class InventoryView(Gtk.Box):
 
     def show_tracks(self, tracks):
         """Neu aufbauen; die Auswahl bleibt erhalten, soweit die Exemplare noch da sind."""
-        selected = {id(c) for u in self.selected_units() for c in u.copies}
-        units = inventory.build_units(tracks)
-        self._store.splice(0, self._store.get_n_items(), [UnitItem(u) for u in units])
-        if selected:
-            self.selection.unselect_all()
-            for pos in range(self._sorted.get_n_items()):
-                if any(id(c) in selected for c in self._sorted.get_item(pos).unit.copies):
-                    self.selection.select_item(pos, False)
-        self._update_footer()
+        if self._load_id:
+            return                                               # gleich lädt load() ohnehin alles
+        self._items = [UnitItem(u) for u in inventory.build_units(tracks)]
+        self._refill()
 
     def selected_units(self):
         bitset = self.selection.get_selection()
-        return [self._sorted.get_item(bitset.get_nth(i)).unit for i in range(bitset.get_size())]
+        return [self._store.get_item(bitset.get_nth(i)).unit for i in range(bitset.get_size())]
 
     def visible_units(self):
-        return [self._sorted.get_item(i).unit for i in range(self._sorted.get_n_items())]
+        return [item.unit for item in self._store]
 
     def _update_footer(self):
         units = self.visible_units()

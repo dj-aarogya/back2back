@@ -131,7 +131,7 @@ class DeckStrip(Gtk.Box):
     Änderungen daran (zum Speichern)."""
 
     def __init__(self, index, deck, player, on_activate, tempo=None, on_tempo=None, on_zoom=None,
-                 on_pitch_user=None, on_drop=None):
+                 on_pitch_user=None, on_drop=None, on_remaining=None):
         super().__init__(spacing=6)
         tempo = dict(tempo or {})
         self._on_tempo = on_tempo or (lambda i, t: None)
@@ -149,7 +149,7 @@ class DeckStrip(Gtk.Box):
         self.local_bpm = None                    # Sync: zuletzt bestimmtes Tempo an der Stelle (BPM)
         self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
 
-        head = Gtk.Box(spacing=8)
+        self.head = head = Gtk.Box(spacing=8)
         self.select = Gtk.ToggleButton(label=NAMES[index], tooltip_text=f"Deck {NAMES[index]} anwählen; "
                                        "die Taste wechselt zwischen A und B")
         tips.bind(self.select, "switch_deck")
@@ -171,8 +171,14 @@ class DeckStrip(Gtk.Box):
         self._cue.add_controller(cue_click)
         self._cover = Gtk.Image(pixel_size=28, icon_name="audio-x-generic-symbolic")
         self._title = Gtk.Label(xalign=0, hexpand=True, width_chars=5, ellipsize=Pango.EllipsizeMode.END)
-        self._time = Gtk.Label(xalign=1, width_chars=15)
+        self._time = Gtk.Label(xalign=1, width_chars=16, tooltip_text="Klick: gespielte Zeit / Restzeit")
         self._time.add_css_class("numeric")
+        self._time.set_cursor(Gdk.Cursor.new_from_name("pointer", None))
+        self.remaining = False                   # Restzeit statt gespielter Zeit (setzt MixView)
+        time_click = Gtk.GestureClick()
+        time_click.connect("released", lambda *_a: on_remaining is not None
+                           and on_remaining(not self.remaining))
+        self._time.add_controller(time_click)
 
         # Pitch-Fader wie am CDJ: oben langsamer, unten schneller; Mitte = Originaltempo
         self.pitch = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -self._range, self._range, 0.01)
@@ -215,6 +221,7 @@ class DeckStrip(Gtk.Box):
 
         self.overview = WaveformView(detail=False, height=20)
         self.view = WaveformView(detail=True, window=WINDOW, height=60)
+        self.view.set_vexpand(True)              # füllt die Höhe, wenn die Tasten rechts mehr brauchen
         self._window_seconds, self._window_rate = WINDOW, 1.0
         for view in (self.overview, self.view):
             view.connect("seek-requested", lambda _v, t: self._seek(t))
@@ -662,7 +669,8 @@ class DeckStrip(Gtk.Box):
         half = self.view.window / 2
         self.overview.view_range = (t - half, t + half)
         duration = self.view.duration or self.player.duration
-        self._time.set_label(f"{fmt_time(t)} / {fmt_time(duration)}" if self.player.track else "")
+        shown = f"−{fmt_time(max(0.0, duration - t))}" if self.remaining else fmt_time(t)
+        self._time.set_label(f"{shown} / {fmt_time(duration)}" if self.player.track else "")
         self._play.set_icon_name("media-playback-pause-symbolic" if self.player.mode == "playing"
                                  else "media-playback-start-symbolic")
         self._play.set_sensitive(self.player.track is not None)
@@ -680,13 +688,15 @@ class MixView(Gtk.Box):
     „Details“-Taste davor, die das Deck aktiviert und den Bereich öffnet); volume, muted: Anfangswerte; on_volume(Wert, stumm) meldet
     Änderungen am Regler; tempo: Liste je Deck {"range", "keylock"}, on_tempo(index, tempo) meldet
     Änderungen daran; window: Länge des Ausschnitts (Sekunden), on_window(Sekunden) meldet
-    Änderungen (Zoom); on_drop(index, text) lädt auf eine Spur gezogene Tracks (Text des Drags,
+    Änderungen (Zoom); remaining: Restzeit statt gespielter Zeit zeigen, on_remaining(bool) meldet
+    Änderungen daran; on_drop(index, text) lädt auf eine Spur gezogene Tracks (Text des Drags,
     True wenn übernommen). Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
                     "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
     def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None,
-                 tempo=(), on_tempo=None, window=WINDOW, on_window=None, on_drop=None):
+                 tempo=(), on_tempo=None, window=WINDOW, on_window=None, on_drop=None,
+                 remaining=False, on_remaining=None):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
@@ -694,8 +704,10 @@ class MixView(Gtk.Box):
         self._on_volume = on_volume or (lambda v, m: None)
         tempo = list(tempo) + [None] * len(decks)
         self.strips = [DeckStrip(i, deck, player, self.set_active, tempo[i], on_tempo, self.zoom,
-                                 self._on_pitch_user, on_drop)
+                                 self._on_pitch_user, on_drop, self.set_remaining)
                        for i, (deck, player) in enumerate(decks)]
+        self._on_remaining = on_remaining or (lambda on: None)
+        self.set_remaining(remaining, save=False)
         self.sync = None                         # Index des Decks, das dem anderen folgt, oder None
         self._sync_k = 1.0                       # Beats des folgenden Decks je Beat des Masters
         self._sync_tracks = None                 # (Track, Track), für die _sync_k gilt
@@ -730,8 +742,7 @@ class MixView(Gtk.Box):
         self._fader_box.append(self.fader)
         self._fader_box.append(self.strips[1].select)
 
-        tracks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True,
-                         valign=Gtk.Align.CENTER)
+        tracks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
         tracks.append(self.strips[0])
         tracks.append(self.strips[1])
 
@@ -748,6 +759,10 @@ class MixView(Gtk.Box):
             tips.bind(button, "toggle_deck")
             self.detail_buttons.append(button)
             self.strips[i].set_details_button(button)
+            # Deck-Wahl, Kopfzeile und „Details“ in einer Linie, bei jeder Schriftgröße
+            row = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)
+            for widget in (self.strips[i].select, self.strips[i].head, button):
+                row.add_widget(widget)
         self._details.connect("toggled", lambda _b: self._sync_details())
         self.mode_button = Gtk.ToggleButton(label="2 Decks", active=self.two,
                                             tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
@@ -819,6 +834,13 @@ class MixView(Gtk.Box):
             self.editors.set_visible_child_name(NAMES[index])
         self._sync_details()
         self.emit("active-changed", index)
+
+    def set_remaining(self, on, save=True):
+        """Zeitanzeige beider Decks: Restzeit (True) oder gespielte Zeit."""
+        for strip in self.strips:
+            strip.remaining = bool(on)
+        if save:
+            self._on_remaining(bool(on))
 
     # ---------- Zoom ----------
     def set_window(self, seconds, save=True):
@@ -1057,9 +1079,16 @@ class MixView(Gtk.Box):
         master_position = master[1].position_at(at)
         if master_position is None:              # Master startet selbst gerade
             return None
+        strip = self.strips[index]
+        # Zu hören ist der Start erst um Vorlauf und Latenz später. Maßgeblich ist der Beat, der beim
+        # Drücken am nächsten lag: also die Stelle ausrichten, an der das Deck dann wäre, wenn es sofort
+        # losgelaufen wäre. Sonst fiele der Start fast immer auf den folgenden Beat. Beim Vorhören
+        # (Cue-Taste gehalten) zählt dagegen, dass der Ton am Cue beginnt
+        heard = follower[1].audible_time()
+        if heard is not None and not follower[0].previewing:
+            position += max(0, at - heard) / 1e9 * strip.fader_rate()
         self._sync_offset = 0.0
         self._sync_hold = time.monotonic() + SYNC_HOLD + follower[1].start_delay() / 1e9
-        strip = self.strips[index]
         strip.reset_bend()                       # das Tempo dazu geht mit dem Start an den Player
         return (beatsync.aligned_position(follower[0].grid, position, master[0].grid, master_position,
                                           self._sync_factor()), at, strip.target_rate())

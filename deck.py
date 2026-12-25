@@ -10,6 +10,7 @@ import math
 import time
 
 import beatgrid
+import beatsync
 from models import Cue, HOT_CUE_COLORS, HOT_CUE_COUNT, MEMORY_CUE_COLOR, MEMORY_CUE_COUNT
 
 LOOP_SIZES = (0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32)     # Länge einer Loop in Beats: 1/8 bis 32
@@ -86,6 +87,11 @@ class Deck:
     @property
     def loop(self):
         return self.player.loop
+
+    @property
+    def previewing(self):
+        """Wird gerade mit gehaltener Cue-Taste vorgehört?"""
+        return self._preview is not None
 
     @property
     def loop_in(self):
@@ -239,10 +245,20 @@ class Deck:
             self._done()
 
     def jump_beats(self, count):
-        """Zum nächsten bzw. vorigen Beat (±1) oder Takt (±4) springen."""
+        """Angehalten: zum nächsten bzw. vorigen Beat (±1) oder Takt (±4) springen. Beim Abspielen:
+        um genau so viele Beats vor oder zurück, ohne aus dem Takt zu kommen (auf den Beat selbst zu
+        springen, verschöbe ihn; zurück käme man nie weiter als bis zum gerade gespielten)."""
         grid = self.grid
         if not grid:
             return False
+        if self.player.mode == "playing":
+            end = self._track_length()
+
+            def move(t):
+                target = beatsync.shifted_by_beats(grid, t, count)
+                return target if target < end else t            # nicht über das Ende hinaus
+            self.player.jump(move)
+            return True
         t = self.time()
         step = 1 if count > 0 else -1
         for _ in range(abs(count)):
@@ -486,7 +502,7 @@ class Deck:
             self.add_loop_cue(hot=True, slot=slot)
         elif cue is None:
             cue = self.add_cue(hot=True, slot=slot)
-            if cue is not None:
+            if cue is not None and self.player.mode != "playing":    # laufend: nur setzen, nicht springen
                 self.player.seek(cue.start)              # genau auf den (eingerasteten) Cue
         elif cue.kind == "loop" and cue.end is not None:
             self.trigger_cue(cue)

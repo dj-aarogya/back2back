@@ -13,7 +13,7 @@ import shortcuts
 import tips
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
 from searchresults import SearchResults
-from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
+from dnd import DropIndicator, enable_header_drag, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMAT_LABELS, FORMATS, RATING_MAX, TRACK_COLORS,
                     GENRE_SEPARATOR, Copy, Track, color_label, format_bpm, format_rating, normalize_genres,
                     normalize_rating, parse_genres)
@@ -416,6 +416,7 @@ class TrackBrowser(Gtk.Paned):
             elif spec[0] == "cover":
                 self._cover_column = column
             self.view.append_column(column)
+        enable_header_drag(self.view)
         self._reset_sort()
         self.view.get_sorter().connect("changed", self._on_sort_changed)
         self.view.connect("activate", self._on_activate)
@@ -1061,7 +1062,7 @@ class TrackBrowser(Gtk.Paned):
 
     def _on_columns_changed(self, model, position, removed, added):
         self.emit("table-changed")
-        GLib.idle_add(self._keep_position_first)
+        GLib.idle_add(self._keep_position_first, priority=GLib.PRIORITY_HIGH_IDLE)
 
     def _keep_position_first(self):
         """Die Spalte "#" bleibt vorn, auch wenn jemand eine andere davor zieht."""

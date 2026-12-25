@@ -39,6 +39,15 @@ def time_at_phase(grid, phase):
     return beats[i] + (phase - i) * (beats[i + 1] - beats[i])
 
 
+def shifted_by_beats(grid, t, count):
+    """Die Stelle `count` Beats nach (negativ: vor) t, an derselben Stelle zwischen zwei Beats. Läge sie
+    vor dem Trackanfang, die erste danach."""
+    phase = beat_phase(grid, t) + count
+    while time_at_phase(grid, phase) < 0.0:
+        phase += 1.0
+    return time_at_phase(grid, phase)
+
+
 def beat_length(grid, t):
     """Länge eines Beats (Sekunden im Track) in der Nähe von t."""
     return time_at_phase(grid, beat_phase(grid, t) + 0.5) - time_at_phase(grid, beat_phase(grid, t) - 0.5)

@@ -120,7 +120,41 @@ def popup_at(popover, rect):
         popover.popup()
         return GLib.SOURCE_REMOVE
 
-    GLib.idle_add(show)
+    GLib.idle_add(show, priority=GLib.PRIORITY_HIGH_IDLE)        # vor dem Zeichnen (siehe audioengine.NOTIFY)
+
+
+def enable_header_drag(view):
+    """Spalten einer Gtk.ColumnView lassen sich am Kopf verschieben – auch dort, wo GTK es selbst
+    verhindert: Unter Windows (GTK 4.24) beansprucht der Spaltentitel den Klick schon beim Drücken,
+    und das bricht das eben begonnene Ziehen ab. Abgeschaltet wird nur dieses Beanspruchen; Sortieren
+    per Klick und das Ändern der Breite bleiben, wie sie sind."""
+    header = view.get_first_child()
+    while header is not None and isinstance(header, Gtk.ListView):
+        header = header.get_next_sibling()
+    if header is None:
+        return
+    pressed = GObject.signal_lookup("pressed", Gtk.GestureClick)
+
+    def controllers(widget, kind):
+        found = widget.observe_controllers()
+        return [c for c in (found.get_item(i) for i in range(found.get_n_items())) if isinstance(c, kind)]
+
+    def on_begin(_gesture, _x, _y):
+        # läuft vor der Geste des Titels; jedes Mal, weil GTK die Titel beim Verschieben neu anlegt
+        title = header.get_first_child()
+        while title is not None:
+            for click in controllers(title, Gtk.GestureClick):
+                if getattr(click, "_b2b_unclaimed", False):
+                    continue
+                click._b2b_unclaimed = True
+                handler = GObject.signal_handler_find(click, GObject.SignalMatchType.ID, pressed, 0,
+                                                      None, None, None)
+                if handler:
+                    GObject.signal_handler_block(click, handler)
+            title = title.get_next_sibling()
+
+    for gesture in controllers(header, Gtk.GestureDrag):
+        gesture.connect("drag-begin", on_begin)
 
 
 def row_of(widget):

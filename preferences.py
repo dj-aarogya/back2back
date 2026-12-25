@@ -846,7 +846,7 @@ class PreferencesWindow(Gtk.Window):
                 text = str(err)
             except Exception as err:             # unerwartet: Meldung statt Absturz
                 text = f"{type(err).__name__}: {err}"
-            GLib.idle_add(done, text)
+            GLib.idle_add(done, text, priority=GLib.PRIORITY_DEFAULT)
 
         def done(text):
             self._nd_test.set_sensitive(True)

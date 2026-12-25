@@ -1012,6 +1012,13 @@ class Channel:
         start, position, rate = current
         return max(0, position + (running - start) * rate) / Gst.SECOND
 
+    def planned_at(self, running):
+        """Wie position_at, aber None, solange nach einem Sprung noch kein neuer Plan steht (statt
+        der Stelle, an der es ohne den Sprung weiterginge)."""
+        with self._lock:
+            position = self._map_at(running)
+        return None if position is None else max(0, position) / Gst.SECOND
+
     def _prune(self, entries):
         """Einträge des Plans ohne die schon vergangenen (bis auf den, der gerade gilt). Nicht
         einfach die letzten n: bei schnell folgenden Tempowechseln (Sync mit dynamischem Beatgrid)

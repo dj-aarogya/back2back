@@ -211,7 +211,7 @@ def request_folder_thumbnail(folder, callback):
             for cb in _pending.pop(key, []):
                 cb(texture)
             return False
-        GLib.idle_add(deliver)
+        GLib.idle_add(deliver, priority=GLib.PRIORITY_HIGH_IDLE)
 
     _pool.submit(work).add_done_callback(finish)
 
@@ -256,6 +256,6 @@ def request_thumbnail(path, callback):
             for cb in _pending.pop(path, []):
                 cb(texture)
             return False
-        GLib.idle_add(deliver)
+        GLib.idle_add(deliver, priority=GLib.PRIORITY_HIGH_IDLE)
 
     _pool.submit(work).add_done_callback(finish)

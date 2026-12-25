@@ -478,7 +478,7 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                     box["rekordbox"] = ex.read_rekordbox(path)
             except Exception as err:                    # defekte Datei, falsches Format …
                 box["error"] = err
-            GLib.idle_add(finished)
+            GLib.idle_add(finished, priority=GLib.PRIORITY_DEFAULT)
 
         def finished():
             wait.close()

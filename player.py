@@ -128,6 +128,7 @@ class PlayerBar(Gtk.Box):
         # jedes Abspielen (Play, Cue, Sprung) an der gelieferten Stelle zur gelieferten Laufzeit der
         # Engine mit dem gelieferten Tempo
         self.sync_start = None
+        self._jumped = None                     # letzter jump(): (Zweig, Uhrzeit ns, Zielstelle)
 
         self.play_button = Gtk.Button(icon_name="media-playback-start-symbolic",
                                       tooltip_text="Abspielen")
@@ -405,6 +406,12 @@ class PlayerBar(Gtk.Box):
             return None
         return self._channel.position_at(running)
 
+    def audible_time(self):
+        """Laufzeit der Engine (ns), die gerade zu hören ist, oder None."""
+        if self._channel is None:
+            return None
+        return self._channel.engine.audible_time()
+
     def position(self):
         """Aktuelle Abspielposition in Sekunden (0, solange nichts geladen ist)."""
         if self._channel is None or self._mode == "stopped":
@@ -449,6 +456,35 @@ class PlayerBar(Gtk.Box):
             self._loop = None
             self.emit("loop-changed")
         self._seek_to(seconds)
+
+    def jump(self, move):
+        """Sprung im laufenden Takt: move(Stelle) -> Zielstelle. Beim Abspielen wird für den Moment
+        gerechnet, in dem der Ton umschaltet; bis dahin läuft die Anzeige weiter. Der Takt (auch zum
+        anderen Deck) bleibt so erhalten. Angehalten: Sprung von der aktuellen Stelle aus."""
+        channel = self._channel
+        if channel is None or self._mode == "stopped":
+            return
+        now = channel.engine.running_time() if self._mode == "playing" else None
+        if now is None or channel.blocked:
+            self.seek(move(self.position()))
+            return
+        at = now + channel.engine.margin * 1_000_000
+        clock = at + channel.engine.base_time()          # Uhrzeit: gilt auch, wenn die Laufzeit neu beginnt
+        here = channel.planned_at(at)
+        if here is None:                                 # der vorige Sprung ist noch unterwegs
+            if self._jumped is None or self._jumped[0] is not channel:
+                self.seek(move(self.position()))
+                return
+            _channel, then, target = self._jumped
+            here = target + (clock - then) / 1e9 * self._rate
+        target = max(0.0, move(here))
+        if self._loop is not None and not self._loop[0] <= target < self._loop[1]:
+            self._loop = None
+            self.emit("loop-changed")
+        self._jumped = (channel, clock, target)
+        channel.set_loop(*(self._loop or (None, None)))
+        channel.seek(target, self._rate, True, at if channel.engine.others_playing(channel) else None,
+                     bridge=True)
 
     # ---------- Schleifen ----------
     def set_loop(self, start, end, from_position=None):

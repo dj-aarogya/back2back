@@ -147,7 +147,7 @@ class NetWindow(Gtk.Window):
 
         def work():
             jobs = self._audio_jobs(plan)
-            GLib.idle_add(done, jobs)
+            GLib.idle_add(done, jobs, priority=GLib.PRIORITY_DEFAULT)
 
         def done(jobs):
             if check != self._audio_check:
@@ -196,11 +196,12 @@ class NetWindow(Gtk.Window):
 
         def progress(i, n):
             GLib.idle_add(lambda: (self._progress.set_fraction(i / n),
-                                   self._progress.set_text(f"{i} von {n}")) and False)
+                                   self._progress.set_text(f"{i} von {n}")) and False,
+                          priority=GLib.PRIORITY_DEFAULT)
 
         def work():
             problems = netsync.copy_audio(jobs, progress, self._cancel.is_set)
-            GLib.idle_add(self._finish, text, problems, len(jobs))
+            GLib.idle_add(self._finish, text, problems, len(jobs), priority=GLib.PRIORITY_DEFAULT)
 
         threading.Thread(target=work, daemon=True).start()
 
