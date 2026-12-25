@@ -281,7 +281,15 @@ class Engine:
         self._bus.remove_signal_watch()
         self.pipeline = None
 
+    def _release_channels(self):
+        """Alle Zweige abbauen, solange der Mixer noch läuft. Mit der Pipeline zusammen ginge es nicht
+        sicher: Dort hält zuerst der Ausgang an, der Mixer steht, und ein Zweig, der gerade sein
+        Tempo ändert (Sync, Seek ohne Flush), wartet auf ihn – das Programm hinge."""
+        for channel in list(self._channels):
+            channel.release()
+
     def shutdown(self):
+        self._release_channels()
         self._teardown()
 
     # ---------- Ausgabegerät ----------
@@ -308,6 +316,7 @@ class Engine:
     def _rebuild(self):
         """Pipeline neu aufbauen; die Decks spielen an derselben Stelle weiter."""
         states = [(player, player._engine_snapshot()) for player in self._players]
+        self._release_channels()
         for player, _state in states:
             player._engine_drop()
         self._teardown()
@@ -442,6 +451,7 @@ class Channel:
         self._active = False                     # der letzte Sprung soll spielen (nicht angehalten)
         self._pending = None                     # (Position, Tempo, abspielen)
         self._released = False
+        self._wrap_thread = None                 # Seek ohne Flush unterwegs (_wrap)
         self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
         self._out_segment = None                 # Segment am Mixer (das nach dem Sprung)
         self._out_end = None                     # Laufzeit (inkl. Versatz) bis zu der dekodiert ist
@@ -846,9 +856,12 @@ class Channel:
     def _wrap(self, target):
         """Seek ohne Flush nach `target` (ns) mit dem aktuellen Tempo, aus einem eigenen Thread
         (im Streaming-Thread selbst ginge es nicht). Aufruf mit gehaltenem Lock."""
+        if self._released:
+            return
         self._waiting = True
         rate = _stretch_rate(self._rate)
-        threading.Thread(target=self._send_wrap, args=(target, rate), daemon=True).start()
+        self._wrap_thread = threading.Thread(target=self._send_wrap, args=(target, rate), daemon=True)
+        self._wrap_thread.start()
 
     def _send_wrap(self, target, rate):
         ok = self._volume.send_event(Gst.Event.new_seek(
@@ -1061,10 +1074,17 @@ class Channel:
         """Zweig abbauen (anderer Track, Gerätewechsel, Ende)."""
         if self._released:
             return
-        self._released = True
+        with self._lock:
+            self._released = True                # ab hier kein _wrap mehr
+            wrap = self._wrap_thread
         self.engine.remove_channel(self)
         pipeline = self.engine.pipeline
         self._unblock()
+        if pipeline is not None:
+            # Wartet der Zweig gerade am Mixer (dessen Vorrat ist voll), kommt er so sofort frei
+            self._mixpad.send_event(Gst.Event.new_flush_start())
+        if wrap is not None:                     # einen laufenden Seek zu Ende kommen lassen
+            wrap.join(1.0)
         if pipeline is not None:
             self.bin.set_state(Gst.State.NULL)
             self._src.unlink(self._mixpad)
