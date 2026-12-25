@@ -1,6 +1,10 @@
 Beta-Version von Back2Back. Vor dem ersten Start einer neuen Version bitte die Mediathek
 sichern (`~/.local/share/back2back/` bzw. unter Windows `%LOCALAPPDATA%\back2back\`).
 
+**Neu in Beta 4**
+- Wichtige Korrektur: In Beta 3 blieb die Wiedergabe stehen, sobald in ein einzeln laufendes Deck
+  ein zweiter Track geladen wurde.
+
 **Neu in Beta 3**
 - Latenz oder Ausgabegerät bei laufender Wiedergabe wechseln: Decks bleiben nicht mehr stehen,
   das Programm hängt mit Sync nicht mehr. Eine kurze Pause beim Umschalten ist normal.
