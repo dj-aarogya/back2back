@@ -37,14 +37,33 @@ def _adwaita_icons():
             if not os.path.islink(path):
                 out.append((path, os.path.normpath(os.path.join("icons", "Adwaita", rel))))
     return out
+
+
+def _platform_typelibs():
+    """GioUnix und GLibUnix: Seit GLib 2.86 lädt GObject-Introspection sie von selbst zu Gio und GLib
+    dazu. PyInstaller kennt sie nicht; ohne sie gibt es beim Start eine Fehlermeldung."""
+    binaries, datas, imports = [], [], []
+    for name in ("GLibUnix", "GioUnix"):
+        info = _gi_hooks.GiModuleInfo(name, "2.0")
+        if info.available:                     # ältere GLib-Ausgaben haben sie nicht
+            found = info.collect_typelib_data()
+            binaries += found[0]
+            datas += found[1]
+            imports += found[2]
+    return binaries, datas, imports
+
+
 APP_ID = "com.wellenwandler.Back2Back"
 VERSION = os.environ.get("B2B_VERSION", "0.0")
+
+_unix_binaries, _unix_datas, _unix_imports = _platform_typelibs()
 
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[ROOT, CONDA_LIB],          # auch für die Suche über DYLD_LIBRARY_PATH (ctypes)
-    hiddenimports=["mutagen", "numpy"],
-    datas=[(os.path.join(ROOT, "icons"), "icons")] + _adwaita_icons(),
+    hiddenimports=["mutagen", "numpy"] + _unix_imports,
+    binaries=_unix_binaries,
+    datas=[(os.path.join(ROOT, "icons"), "icons")] + _adwaita_icons() + _unix_datas,
     hooksconfig={
         "gi": {
             "icons": [],                       # Adwaita kommt über _adwaita_icons() in icons/

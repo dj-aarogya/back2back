@@ -62,6 +62,8 @@ PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sp
                                  # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
                                  # Vorlauf, der am Ausgang verworfen wird – ein Cue auf der Kick
                                  # bleibt hörbar)
+SEEK_RETRIES, SEEK_RETRY_MS = 20, 50    # abgelehnter Sprung: so oft und in diesem Abstand noch einmal
+READY_WAIT = 0.4                 # s: so lange darf ein Dekoder beim Umbau für den ersten Ton brauchen
 REQUIRED = ("audiomixer", "uridecodebin", "audioconvert", "audioresample", "volume")
 
 
@@ -324,12 +326,20 @@ class Engine:
         self._channels.clear()
         self._latency = 0
         self._build()
-        # Erst wenn die Ausgabe läuft, kommen die Decks dazu (auf dem Mac blieb beim ersten Wechsel
-        # nach dem Programmstart ein Deck hängen; das Gerät braucht da länger). Höchstens so lange,
-        # dass die Oberfläche nicht spürbar steht
+        # Erst wenn die Ausgabe läuft, kommen die Decks dazu, und zwar nacheinander: Auf dem Mac lieferte
+        # beim ersten Wechsel nach dem Programmstart der zweite Dekoder nie Ton, wenn beide zugleich
+        # anliefen. Bleibt einer trotzdem stumm, gleich noch einmal neu. Die Sprünge zur Stelle
+        # folgen gemeinsam danach (Hauptschleife). Die Wartezeiten sind Obergrenzen
         self.pipeline.get_state(500 * Gst.MSECOND)
         for player, state in states:
             player._engine_restore(state)
+            channel = player._channel
+            if state is not None and channel is not None and not channel.wait_ready(READY_WAIT):
+                print(f"Deck lieferte nach dem Umbau keinen Ton, gleich noch einmal: {channel.describe()}",
+                      file=sys.stderr, flush=True)
+                player._engine_restore(state)
+                if player._channel is not None:
+                    player._channel.wait_ready(READY_WAIT)
 
     # ---------- Zeit ----------
     def running_time(self):
@@ -452,11 +462,14 @@ class Channel:
         self._flushed = True                     # nächstes Segment bekommt einen neuen Versatz
         self._hold = 0.0                         # Position, solange blockiert / bis es losgeht
         self._block_id = None
+        self._ready_event = threading.Event()    # wie _ready, zum Warten (wait_ready)
         self._ready = False                      # erster Puffer ist da: Sprünge möglich
         self._active = False                     # der letzte Sprung soll spielen (nicht angehalten)
         self._pending = None                     # (Position, Tempo, abspielen)
         self._released = False
         self._wrap_thread = None                 # Seek ohne Flush unterwegs (_wrap)
+        self._failed_seeks = 0                   # so oft nacheinander hat der Zweig den Sprung abgelehnt
+        self._retry_id = 0
         self.sought = 0.0                        # letzter Sprung (time.monotonic)
         self._settling = False                   # gleich folgt ein Sprung: keinen neuen beginnen
         self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
@@ -477,7 +490,7 @@ class Channel:
         self.bin = Gst.Bin.new(None)
         decode = Gst.ElementFactory.make("uridecodebin", None)
         decode.set_property("uri", GLib.filename_to_uri(os.path.abspath(path), None))
-        convert = Gst.ElementFactory.make("audioconvert", None)
+        convert = self._convert = Gst.ElementFactory.make("audioconvert", None)
         resample = Gst.ElementFactory.make("audioresample", None)
         incaps = Gst.ElementFactory.make("capsfilter", None)     # festes Format: Schneiden geht
         incaps.set_property("caps", _caps())                     # nach Samples
@@ -571,8 +584,13 @@ class Channel:
     def _on_blocked(self, _pad, _info):
         if not self._ready:
             self._ready = True
+            self._ready_event.set()
             GLib.idle_add(self._run_pending, priority=NOTIFY)
         return Gst.PadProbeReturn.OK             # bleibt blockiert, bis der Probe entfernt wird
+
+    def wait_ready(self, seconds):
+        """Höchstens so lange auf den ersten Puffer des Dekoders warten; False, wenn keiner kam."""
+        return self._ready_event.wait(seconds)
 
     def _run_pending(self):
         pending, self._pending = self._pending, None
@@ -863,7 +881,9 @@ class Channel:
     def _wrap(self, target):
         """Seek ohne Flush nach `target` (ns) mit dem aktuellen Tempo, aus einem eigenen Thread
         (im Streaming-Thread selbst ginge es nicht). Aufruf mit gehaltenem Lock."""
-        if self._released or self._settling:
+        # Vor dem ersten Puffer (nicht bereit) nie: Es folgt ohnehin ein Sprung mit dem richtigen Tempo,
+        # und ein Seek mitten im Anlaufen des Dekoders kann ihn aus dem Tritt bringen
+        if self._released or self._settling or not self._ready:
             return
         self._waiting = True
         rate = _stretch_rate(self._rate)
@@ -910,6 +930,7 @@ class Channel:
         position = max(0.0, position)
         self._hold = position
         self.sought = time.monotonic()
+        self._cancel_retry()
         with self._lock:
             # bridge: Die Stelle geht nahtlos weiter (Keylock umgeschaltet) – bis der neue Ton zu
             # hören ist, gilt für die Anzeige der bisherige Plan weiter, statt auf die Zielstelle
@@ -939,9 +960,31 @@ class Channel:
             Gst.SeekType.SET, int((position - self._preroll) * Gst.SECOND), Gst.SeekType.NONE, -1))
         with self._lock:
             self._settling = False
+        if not done and self._failed_seeks < SEEK_RETRIES:
+            # Abgelehnt (der Dekoder ist noch nicht so weit): gesperrt lassen und gleich noch einmal.
+            # Freigegeben hätte der Zweig keinen Plan, und das Deck stünde still, bis man es neu lädt
+            self._failed_seeks += 1
+            self._retry_id = GLib.timeout_add(SEEK_RETRY_MS, self._retry_seek, position, rate, play, at,
+                                              priority=NOTIFY)
+            return True
+        if self._failed_seeks:
+            print(f"Sprung {self._failed_seeks}-mal abgelehnt, {'dann gelungen' if done else 'aufgegeben'}: "
+                  f"{self.describe()}", file=sys.stderr, flush=True)
+        self._failed_seeks = 0
         if play:
             self._unblock()
         return done
+
+    def _retry_seek(self, position, rate, play, at):
+        self._retry_id = 0
+        if not self._released:
+            self.seek(position, rate, play, at)
+        return GLib.SOURCE_REMOVE
+
+    def _cancel_retry(self):
+        if self._retry_id:
+            GLib.source_remove(self._retry_id)
+            self._retry_id = 0
 
     def set_rate(self, rate):
         """Tempo ohne Unterbrechung ändern (greift, sobald das schon Dekodierte gespielt ist).
@@ -979,12 +1022,14 @@ class Channel:
     def pause(self):
         """Anhalten an der Stelle, die gerade zu hören ist."""
         self._hold = self.position()
+        self._cancel_retry()
         self._pending = None if self._pending is None else self._pending[:2] + (False, None)
         self._block()                            # erst blockieren, dann leeren (siehe seek)
         self._deactivate()
 
     def stop(self):
         self._hold = 0.0
+        self._cancel_retry()
         self._pending = None
         self._block()
         self._deactivate()
@@ -1031,7 +1076,7 @@ class Channel:
         if not self._ready:                      # eben geladen: spielt, sobald der Dekoder bereit ist
             return self._pending is not None
         if self.blocked:
-            return False
+            return bool(self._retry_id)          # abgelehnter Sprung, gleich noch einmal
         audible = self.engine.audible_time()
         return audible is None or self.position_at(audible) is None
 
@@ -1045,7 +1090,24 @@ class Channel:
         ahead = (self._map[0][0] - now) / Gst.SECOND if self._map and now is not None else 0.0
         return (f"bereit={self._ready} wartet={self._pending is not None} gesperrt={self.blocked} "
                 f"geplant={bool(self._map)} in={ahead:.2f}s Zweig={state(self.bin)} "
-                f"Ausgabe={state(pipeline) if pipeline is not None else '-'}")
+                f"Ausgabe={state(pipeline) if pipeline is not None else '-'} "
+                f"abgelehnt={self._failed_seeks} Ton da={self._in_end is not None} "
+                f"Dekoder={'verbunden' if self._linked() else 'nicht verbunden'} hinten={self._behind()}")
+
+    def _linked(self):
+        pad = self._convert.get_static_pad("sink")
+        return pad is not None and pad.is_linked()
+
+    def _behind(self):
+        """Bausteine des Zweigs, die noch nicht laufen (Fehlersuche)."""
+        found, elements = [], self.bin.iterate_recurse()
+        while True:
+            result, element = elements.next()
+            if result != Gst.IteratorResult.OK:
+                return ",".join(found) or "-"
+            now = element.get_state(0)[1]
+            if now != Gst.State.PLAYING:
+                found.append(f"{element.get_name()}:{now.value_nick}")
 
     def position_at(self, running):
         """Position (Sekunden), die zur Laufzeit `running` (ns, Pipeline) zu hören ist bzw. sein
@@ -1112,6 +1174,7 @@ class Channel:
         """Zweig abbauen (anderer Track, Gerätewechsel, Ende)."""
         if self._released:
             return
+        self._cancel_retry()
         with self._lock:
             self._released = True                # ab hier kein _wrap mehr
         self.engine.remove_channel(self)
