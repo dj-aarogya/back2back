@@ -1186,6 +1186,10 @@ class Channel:
         self._unblock()
         if pipeline is not None:
             self.bin.set_state(Gst.State.NULL)
+            # Den Mixer-Eingang wieder öffnen, bevor er wegfällt: War dieser Zweig der einzige aktive
+            # Eingang, hat der Mixer das Leeren bis zum Ausgang durchgereicht. Ohne das Ende dazu
+            # bliebe die ganze Ausgabe stehen, und kein weiterer Track spielte mehr
+            self._mixpad.send_event(Gst.Event.new_flush_stop(True))
             self._src.unlink(self._mixpad)
             self.engine.mixer.release_request_pad(self._mixpad)
             pipeline.remove(self.bin)
