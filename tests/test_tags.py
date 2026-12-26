@@ -1,0 +1,94 @@
+"""Datei-Tags neu einlesen (tagsync) mit echten Audiodateien; braucht ffmpeg und mutagen."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import externalsync as ex
+import fieldsources as fs
+import importer
+import tagsync
+from models import Copy
+
+try:
+    import mutagen
+except ImportError:
+    mutagen = None
+
+PRIMARY = ("rating", "title", "genre", "artists", "physical.label", "musical_key")
+
+
+@unittest.skipUnless(mutagen and shutil.which("ffmpeg"), "braucht ffmpeg und mutagen")
+class FileTags(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        importer._register_id3_keys()
+        self.files = [self.sound(n) for n in ("a.mp3", "b.flac", "c.wav", "d.m4a", "e.aiff")]
+        self.broken = os.path.join(self.folder, "x.mp3")
+        with open(self.broken, "w", encoding="utf-8") as file:
+            file.write("nix")
+        self.tag(self.files[0], title="T", artist="A", genre=["House", "Techno"], date="1999-05",
+                 grouping="Lab", initialkey="Am", composer="Vinyl")
+        self.tag(self.files[1], title="F", artist="B", artists=["B", "C"], rating="4")
+        self.settings = fs.dump({**{f: "ours" for f in fs.ALL_FIELDS},
+                                 **{f: fs.FILE_TAGS for f in PRIMARY}}, {})
+        self.tracks = importer.import_paths(self.files + [self.broken], {}).new
+
+    def sound(self, name):
+        path = os.path.join(self.folder, name)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", path], check=True)
+        return path
+
+    @staticmethod
+    def tag(path, **tags):
+        file = mutagen.File(path, easy=True)
+        if file.tags is None:
+            file.add_tags()
+        for name, value in tags.items():
+            file[name] = value
+        file.save()
+
+    def read(self, state=None):
+        by_id = {t.id: t for t in self.tracks}
+        records, stamps, unchanged, problems = tagsync.read(
+            [(t.id, t.uid, t.path) for t in self.tracks], state)
+        changes, notes = ex.plan_tags(
+            records, ex.MatchResult({i: (by_id[i], 99, "") for i in records}, [], []),
+            fs.Policy(self.settings, fs.FILE_TAGS), format_of=importer.format_from_tag,
+            new_copy=lambda fmt, label, catalog: Copy(format=fmt, label=label, catalog_number=catalog))
+        for agreed in notes["agreed"]:
+            agreed()
+        for change in changes:
+            change.apply()
+        return changes, notes, stamps, unchanged, problems
+
+    def test_fresh_import_agrees_with_the_tags(self):
+        changes, notes, _stamps, _unchanged, problems = self.read()
+        self.assertEqual((changes, notes["kept"], notes["other"], len(problems)), ([], [], {}, 1))
+
+    def test_only_changed_files_are_read(self):
+        stamps = self.read()[2]
+        path = os.path.join(self.folder, "stand.json")
+        tagsync.save_state(path, self.settings, stamps)
+        self.assertEqual(self.read(tagsync.load_state(path, self.settings))[3], 5)
+        self.assertEqual(tagsync.load_state(
+            path, {**self.settings, "field_ignore": {fs.FILE_TAGS: ["genre"]}}), {})  # andere Regeln: alles neu
+
+        self.tag(self.files[0], title="Ein neuer Titel", genre=["House"], artist="Neu")
+        self.tracks[1].rating = 2
+        self.assertEqual(self.read(stamps)[3], 4)
+        first = self.tracks[0]
+        self.assertEqual((first.title, first.genre, first.artist), ("Ein neuer Titel", "House", "A"))
+        self.assertEqual([k.change.kind for k in self.read()[1]["kept"]], ["rating"])
+
+    def test_missing_title_tag_changes_nothing(self):
+        self.tracks[2].title = "von Hand"
+        self.assertEqual(self.read()[0], [])
+        self.assertEqual(self.tracks[2].title, "von Hand")
+
+
+if __name__ == "__main__":
+    unittest.main()

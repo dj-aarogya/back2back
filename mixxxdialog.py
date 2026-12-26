@@ -6,6 +6,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
+import busy
 import expert
 import fieldsources
 import mixxxsync as ms
@@ -306,7 +307,9 @@ class MixxxWindow(Gtk.Window):
         self._running.append(again)
         box.append(self._running)
 
-        self._opts = MixxxOptions(settings, make_tree, self._refresh, side=side)
+        self._preview = busy.Preview(self._prepare, self._show, self._wait)
+        self._refresh = self._preview.refresh           # nach geänderten Optionen neu rechnen
+        self._opts = MixxxOptions(settings, make_tree, lambda: self._refresh(), side=side)
         box.append(self._opts)
 
         self._effects = _label(selectable=True)
@@ -330,7 +333,10 @@ class MixxxWindow(Gtk.Window):
         self.set_child(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                           propagate_natural_height=True,
                                           max_content_height=_available_height(parent, 120)))
-        self._refresh()
+
+    def prepare(self, then):
+        """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
+        self._preview.open(self, "Vorschau berechnen", then)
 
     def _shrink(self):
         """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
@@ -343,10 +349,22 @@ class MixxxWindow(Gtk.Window):
     def options(self):
         return self._opts.options()
 
-    def _refresh(self):
-        opts = self.options()
-        plan = self._plan = ms.plan(self.library, self.our_playlists(), self.mdata, self.base, opts,
-                                    self._existing_import, backend=self.side.backend)
+    def _prepare(self):
+        """Optionen und Playlists lesen; Rückgabe: die Rechnung für den Hintergrund."""
+        opts, playlists, library = self.options(), self.our_playlists(), dict(self.library)
+        return lambda: (opts, ms.plan(library, playlists, self.mdata, self.base, opts,
+                                      self._existing_import, backend=self.side.backend))
+
+    def _wait(self):
+        self._apply_button.set_sensitive(False)
+        self._effects.set_label("Vorschau wird berechnet …")
+
+    def _show(self, result, error):
+        if error is not None:
+            self._effects.set_label(f"Die Vorschau ließ sich nicht berechnen: {error}")
+            return
+        opts, plan = result
+        self._plan = plan
         n, labels, folder = self.side.name, self.side.field_labels, self.side.import_folder
         known = sum(1 for t in self.mdata.tracks.values() if not t.deleted)
         self._summary.set_label(

@@ -57,6 +57,8 @@ class SyncWindow(Gtk.Window):
         self._changes, self._nodes = [], []
         self._existing = existing_playlists
         self._problems, self._unchanged = list(problems), unchanged
+        self._static_lines, self._change_lines, self._lines = None, [], []
+        self._summary_text, self.agreed = "", []
         self._playlist_diff = None
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
@@ -111,8 +113,12 @@ class SyncWindow(Gtk.Window):
         box.append(buttons)
         self.set_child(box)
         self.set_default_widget(self._apply_button)
-        self._fill_details()
-        self._refresh()
+        self._preview = busy.Preview(self._prepare, self._show, self._wait)
+        self._refresh = self._preview.refresh           # nach geänderten Optionen neu rechnen
+
+    def prepare(self, then):
+        """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
+        self._preview.open(self, "Vorschau berechnen", then)
 
     def _rb_default(self, name, default):
         saved = self._settings.get(f"sync_{self.kind}")
@@ -154,11 +160,11 @@ class SyncWindow(Gtk.Window):
             lines.append("")
         matched_ids = {t.id for t, _s, _h in self.result.matched.values()}
         ambiguous_ids = {t.id for _r, tracks in self.result.ambiguous for t in tracks}
-        missing = [t for t in self.library.values()
+        missing = [t for t in list(self.library.values())
                    if t.id not in matched_ids and t.id not in ambiguous_ids and not t.is_wanted()]
         self._missing = len(missing)
         self._lists = {"missing": [t.id for t in missing],                # für „Abgleich → …“
-                       "ambiguous": [t.id for t in self.library.values() if t.id in ambiguous_ids]}
+                       "ambiguous": [t.id for t in list(self.library.values()) if t.id in ambiguous_ids]}
         if missing:
             lines.append(f"Tracks der Mediathek ohne Treffer in {TITLES[self.kind]} ({len(missing)}):")
             for t in missing[:DETAIL_LIMIT]:
@@ -179,35 +185,55 @@ class SyncWindow(Gtk.Window):
         lines = self._change_lines + ([""] if self._change_lines else []) + self._static_lines
         self._details.get_buffer().set_text("\n".join(lines) or "Nichts Auffälliges.")
 
-    def _refresh(self):
-        opts = self.options()
-        policy = fieldsources.Policy(self._settings, self.kind)
-        names = policy.labels()
+    def _prepare(self):
+        """Optionen lesen; Rückgabe: die Rechnung für den Hintergrund (rührt keine Widgets an)."""
+        opts, policy = self.options(), fieldsources.Policy(dict(self._settings), self.kind)
+
+        def work():
+            if self._static_lines is None:
+                self._fill_details()
+            return policy.labels(), self._plan(policy, opts)
+        return work
+
+    def _wait(self):
+        self._apply_button.set_sensitive(False)
+        self._effects.set_text("Vorschau wird berechnet …")
+
+    def _show(self, result, error):
+        if error is not None:
+            self._effects.set_text(f"Die Vorschau ließ sich nicht berechnen: {error}")
+            return
+        names, (lines, counts, notes) = result
+        self._summary.set_text(self._summary_text)
         self._primary.set_label(f"Hauptquelle {TITLES[self.kind]}, überschreibt: " + ", ".join(names)
                                 + ". Sonst werden nur leere Felder gefüllt." if names else
                                 f"{TITLES[self.kind]}: für nichts Hauptquelle, es werden nur leere Felder gefüllt.")
-        lines, counts, notes = self._plan(policy, opts)
         if notes["other"]:
             lines.insert(0, f"Andere Werte in {TITLES[self.kind]}, hier nicht Hauptquelle (bleiben): "
                          + _field_counts(notes["other"]))
         lines.insert(0, "Geänderte Felder: " + (_field_counts(counts) or "keine"))
+        self._lines = lines
         self.agreed = notes["agreed"]
         self._show_kept(notes["kept"])
+        self._show_details()
+        self._show_effects()
+
+    def _show_effects(self):
+        """Übersicht und „Anwenden“; hängt auch von den einzeln übernommenen Werten ab."""
+        if self._preview.running:                       # kommt gleich mit dem neuen Ergebnis
+            return
         diff = self._playlist_diff
         can_apply = bool(self._changes or self._taken_changes()) or bool(
             diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
-        if not can_apply:
-            lines.append(self._nothing())
-        self._effects.set_text("\n".join(lines))
-        self._show_details()
+        self._effects.set_text("\n".join(self._lines + ([] if can_apply else [self._nothing()])))
         self._apply_button.set_sensitive(can_apply)
 
     def _plan(self, policy, opts):
-        """Übersicht und Änderungen neu berechnen: (Zeilen, {Feld: Anzahl}, Hinweise)."""
+        """Übersicht und Änderungen neu berechnen: (Zeilen, {Feld: Anzahl}, Hinweise). Läuft im Hintergrund."""
         total = len(self.records)
         r = self.result
         by_track = ex.by_track(self.records, r)
-        self._summary.set_text(
+        self._summary_text = (
             f"{total} Einträge in {TITLES[self.kind]} gelesen.\n"
             f"Zugeordnet: {len(by_track)} Tracks der Mediathek (von {len(self.library)}) · "
             f"unklar: {len(r.ambiguous)} · nicht in der Mediathek: {len(r.unmatched)} · "
@@ -215,7 +241,7 @@ class SyncWindow(Gtk.Window):
 
         new_copy = lambda fmt, label, catalog: Copy(format=fmt, label=label, catalog_number=catalog)
         if self.kind == fieldsources.FILE_TAGS:
-            self._summary.set_text(
+            self._summary_text = (
                 f"Tags von {total} Datei(en) gelesen."
                 + (f" {self._unchanged} seit dem letzten Mal unverändert, übersprungen." if self._unchanged else "")
                 + (f" {len(self._problems)} nicht gelesen (siehe Details)." if self._problems else ""))
@@ -305,7 +331,7 @@ class SyncWindow(Gtk.Window):
 
             def toggled(button, key=item.key):
                 (self._taken.add if button.get_active() else self._taken.discard)(key)
-                self._refresh()
+                self._show_effects()
             check.handler = check.connect("toggled", toggled)
             checks.append(check)
             self._kept_list.append(check)
@@ -318,7 +344,7 @@ class SyncWindow(Gtk.Window):
             for check in checks:
                 with check.handler_block(check.handler):
                     check.set_active(on)
-            self._refresh()
+            self._show_effects()
         every.connect("toggled", all_toggled)
 
     def has_kept(self):
@@ -534,19 +560,26 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                                 rekordbox=rekordbox,
                                 existing_playlists=existing_playlists(kind) if existing_playlists else None,
                                 open_sources=open_sources)
-            if window.agreed and on_agreed:
-                on_agreed()
-            window.remember_agreed()
-            settings[path_key] = path                   # beim nächsten Mal vorgeschlagen
-            unchanged = not window.can_apply()
-            if unchanged:
-                remember()                              # nichts zu tun: dieser Stand ist abgeglichen
-            if auto:
-                window.apply_silently()
-            else:
-                window.present()
-            if unchanged and on_unchanged:
-                on_unchanged(auto)
+
+            def ready(error):
+                if error is not None:
+                    window.destroy()
+                    show_info(f"Abgleich mit {TITLES[kind]} fehlgeschlagen", f"{error}")
+                    return
+                if window.agreed and on_agreed:
+                    on_agreed()
+                window.remember_agreed()
+                settings[path_key] = path               # beim nächsten Mal vorgeschlagen
+                unchanged = not window.can_apply()
+                if unchanged:
+                    remember()                          # nichts zu tun: dieser Stand ist abgeglichen
+                if auto:
+                    window.apply_silently()
+                else:
+                    window.present()
+                if unchanged and on_unchanged:
+                    on_unchanged(auto)
+            window.prepare(ready)
 
         busy.run(f"{TITLES[kind]}-Datei lesen", work, finished, cancellable=False)
 
@@ -556,7 +589,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
         dialog.open(win, None, chosen)
 
 
-def show_tags(win, tracks, records, unchanged, problems, on_apply, settings, on_agreed, open_sources, on_done):
+def show_tags(win, tracks, records, unchanged, problems, show_info, on_apply, settings, on_agreed,
+              open_sources, on_done):
     """Vorschau für neu eingelesene Datei-Tags (tagsync.read). tracks: {Track-id: Track};
     on_done(): die Dateien gelten als gelesen (angewendet, oder es gab nichts zu übernehmen)."""
     result = ex.MatchResult({tid: (tracks[tid], 99, "Datei") for tid in records}, [], [])
@@ -566,10 +600,16 @@ def show_tags(win, tracks, records, unchanged, problems, on_apply, settings, on_
             on_done()
     window = SyncWindow(win, fieldsources.FILE_TAGS, records, result, {t: tracks[t] for t in records}, applied,
                         settings=settings, open_sources=open_sources, problems=problems, unchanged=unchanged)
-    if window.agreed:
-        on_agreed()
-    window.remember_agreed()
-    if not window.can_apply() and not window.has_kept():
-        on_done()
-    window.present()
-    return window
+
+    def ready(error):
+        if error is not None:
+            window.destroy()
+            show_info("Tags neu einlesen fehlgeschlagen", f"{error}")
+            return
+        if window.agreed:
+            on_agreed()
+        window.remember_agreed()
+        if not window.can_apply() and not window.has_kept():
+            on_done()
+        window.present()
+    window.prepare(ready)

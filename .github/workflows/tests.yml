@@ -1,0 +1,33 @@
+name: Tests
+
+# Prüft bei jedem Push die Regeln (Abgleich, Tags, Discogs …) und bedient das Programm in
+# einer unsichtbaren Anzeige. Baut keine Pakete.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Pakete installieren
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb dbus dbus-x11 ffmpeg \
+            python3-gi python3-gi-cairo python3-cairo python3-numpy python3-mutagen gir1.2-gtk-4.0 \
+            gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+
+      - name: Tests
+        run: xvfb-run -a dbus-run-session /usr/bin/python3 -m unittest -v

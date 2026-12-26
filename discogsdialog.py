@@ -5,6 +5,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk
 
+import busy
 import discogs
 import externalsync as ex
 from syncdialog import SyncWindow, change_lines
@@ -41,7 +42,7 @@ class DiscogsWindow(SyncWindow):
 
     def _plan(self, policy, opts):
         r = self.result
-        self._summary.set_text(
+        self._summary_text = (
             f"{len(self.records)} Einträge in der Discogs-Sammlung gelesen.\n"
             f"Zugeordnet: {len(r.matched)} · unklar: {len(r.unclear)} · "
             f"nicht in der Mediathek: {len(r.unknown)} · hier fehlt das Exemplar: {len(r.creatable)} · "
@@ -65,26 +66,43 @@ def start(win, library, show_info, on_apply, settings, on_agreed, open_sources, 
     """Fragt nach der CSV (oder nimmt path) und zeigt die Vorschau. on_apply, on_agreed und
     open_sources wie bei syncdialog.start."""
     def read(path):
-        try:
+        tracks = list(library.values())
+
+        def work(progress, _cancelled):
+            progress(f"Lese {os.path.basename(path)} …")
             releases = discogs.read_csv(path)
-        except (OSError, ValueError) as err:
-            show_info("Datei nicht lesbar", str(err))
-            return
-        if not releases:
-            show_info("Keine Einträge", "Die Datei enthält keine Platten.")
-            return
+            progress("Ordne die Platten zu …")
+            return releases, discogs.match(releases, tracks)
+
+        def done(found, error):
+            if error is not None:
+                show_info("Datei nicht lesbar", str(error))
+            elif not found[0]:
+                show_info("Keine Einträge", "Die Datei enthält keine Platten.")
+            else:
+                preview(path, *found)
+        busy.run("Discogs-Sammlung lesen", work, done, cancellable=False)
+
+    def preview(path, releases, result):
         settings[discogs.PATH_SETTING] = path
 
         def applied(changes, nodes, options):
             if "create" in options:
                 settings[discogs.CREATE_SETTING] = options["create"]
             on_apply(discogs.SOURCE, changes, nodes, options)
-        window = DiscogsWindow(win, discogs.SOURCE, releases, discogs.match(releases, library.values()),
-                               library, applied, settings=settings, open_sources=open_sources)
-        if window.agreed:
-            on_agreed()
-        window.remember_agreed()
-        window.present()
+        window = DiscogsWindow(win, discogs.SOURCE, releases, result, library, applied, settings=settings,
+                               open_sources=open_sources)
+
+        def ready(error):
+            if error is not None:
+                window.destroy()
+                show_info("Abgleich mit Discogs fehlgeschlagen", f"{error}")
+                return
+            if window.agreed:
+                on_agreed()
+            window.remember_agreed()
+            window.present()
+        window.prepare(ready)
 
     if path:
         read(path)

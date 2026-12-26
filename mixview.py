@@ -809,8 +809,9 @@ class MixView(Gtk.Box):
                                             tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
         tips.bind(self.mode_button, "two_decks")
         self.mode_button.connect("toggled", lambda b: self.set_two(b.get_active()))
-        self._mute = Gtk.ToggleButton(icon_name="audio-volume-high-symbolic", tooltip_text="Stumm",
-                                      active=bool(muted))
+        # Stumm per Rechtsklick auf den Regler; die Taste ist nur da, solange stumm ist
+        self._mute = Gtk.ToggleButton(icon_name="audio-volume-muted-symbolic", tooltip_text="Stumm; Klick: wieder hörbar",
+                                      active=bool(muted), visible=bool(muted))
         self._mute.connect("toggled", lambda _b: self._volume_changed())
         self._volume = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0, 100, 1)
         self._volume.set_inverted(True)                                   # oben laut
@@ -818,7 +819,8 @@ class MixView(Gtk.Box):
         self._volume.set_focus_on_click(False)
         self._volume.set_vexpand(True)
         self._volume.set_size_request(-1, 60)
-        self._volume.set_tooltip_text("Lautstärke")
+        self._volume.set_tooltip_text("Lautstärke; Rechtsklick: stumm")
+        minidecks.mute_on_right_click(self._volume, self._mute)
         self._volume.set_value(volume)
         self._volume.connect("value-changed", lambda _s: self._mute.set_active(False)     # wieder hörbar
                              or self._volume_changed())
@@ -830,7 +832,7 @@ class MixView(Gtk.Box):
         buttons.append(self.strips[0].controls)
         buttons.append(middle)
         buttons.append(self.strips[1].controls)
-        volume_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Regler, darunter Stumm
+        volume_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Regler, darunter ggf. „stumm“
         minimize = Gtk.Button(icon_name="pan-down-symbolic", tooltip_text="Decks minimieren: schmale "
                               "Leiste, mehr Platz für die Tabelle")
         tips.bind(minimize, "minimize_decks")
@@ -1014,7 +1016,7 @@ class MixView(Gtk.Box):
             icon = "audio-volume-medium-symbolic"
         else:
             icon = "audio-volume-high-symbolic"
-        self._mute.set_icon_name(icon)
+        self._mute.set_visible(self._mute.get_active())
         self.mini.show_volume_icon(icon)
 
     # ---------- Sync ----------

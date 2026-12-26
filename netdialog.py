@@ -8,6 +8,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib
 
+import busy
 import netsync
 
 PREFER = [("ours", "dieses Gerät"), ("theirs", "das Netzwerk")]
@@ -26,7 +27,7 @@ def _size(n):
 
 
 class NetWindow(Gtk.Window):
-    """make_plan(prefer) -> netsync.Plan; on_apply(plan, with_audio) -> (Text, Kopieraufträge) oder
+    """make_plan(prefer) -> Rechnung für den Hintergrund, die einen netsync.Plan liefert; on_apply(plan, with_audio) -> (Text, Kopieraufträge) oder
     None bei Abbruch (Text steht dann schon in einer Meldung); audio_jobs(plan) -> Aufträge."""
 
     def __init__(self, parent, folder, device, settings, make_plan, on_apply, audio_jobs, first,
@@ -53,6 +54,8 @@ class NetWindow(Gtk.Window):
         row.append(_label("Hat sich dasselbe auf beiden Seiten geändert, gewinnt"))
         self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in PREFER])
         self._prefer.set_selected(1 if settings.get("net_prefer") == "theirs" else 0)
+        self._preview = busy.Preview(lambda: self._make_plan(self._prefer_key()), self._show, self._wait)
+        self._refresh = self._preview.refresh
         self._prefer.connect("notify::selected", lambda *_a: self._refresh())
         row.append(self._prefer)
         box.append(row)
@@ -82,13 +85,25 @@ class NetWindow(Gtk.Window):
         box.append(buttons)
         self.set_child(box)
         self.connect("close-request", lambda *_a: self._running)
-        self._refresh()
+
+    def prepare(self, then):
+        """Vergleich zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
+        self._preview.open(self, "Mit dem Netzwerk vergleichen", then)
 
     def _prefer_key(self):
         return PREFER[self._prefer.get_selected()][0]
 
-    def _refresh(self):
-        plan = self._plan = self._make_plan(self._prefer_key())
+    def _wait(self):
+        self._audio_check += 1                  # läuft der Dateivergleich noch, gilt er nicht mehr
+        self._apply_button.set_sensitive(False)
+        self._effects.set_label("Vergleich wird berechnet …")
+        self._audio_label.set_label("")
+
+    def _show(self, plan, error):
+        if error is not None:
+            self._effects.set_label(f"Der Vergleich ließ sich nicht berechnen: {error}")
+            return
+        self._plan = plan
         info = plan.remote_info
         self._remote.set_label(
             f"Zuletzt abgeglichen: {info.get('device')} am {str(info.get('updated') or '')[:16].replace('T', ' ')}"
@@ -129,6 +144,8 @@ class NetWindow(Gtk.Window):
 
     def _check_audio(self):
         """Zählt im Hintergrund, welche Audiodateien zu kopieren wären (kann im Netz dauern)."""
+        if self._preview.running:               # danach ohnehin
+            return
         self._audio_check += 1
         check = self._audio_check
         if self._no_base:

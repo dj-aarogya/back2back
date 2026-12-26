@@ -59,6 +59,17 @@ class MiniDeck(Gtk.Box):
         self._strip.show_state(self.play, self.cue)
 
 
+def mute_on_right_click(widget, mute):
+    """Rechtsklick auf widget schaltet mute (Umschalttaste) um."""
+    click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+
+    def pressed(gesture, *_a):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)       # sonst springt der Regler zum Mauszeiger
+        mute.set_active(not mute.get_active())
+    click.connect("pressed", pressed)
+    widget.add_controller(click)
+
+
 class MiniDecks(Gtk.Box):
     """Die ganze Leiste. fader, volume: Adjustments der großen Regler; mute, two: deren Umschalttasten;
     on_expand(): Decks wieder groß zeigen; toggle_sync(Index): Sync des Decks an/aus."""
@@ -91,9 +102,8 @@ class MiniDecks(Gtk.Box):
         scale.set_size_request(-1, 130)
         self.volume = Gtk.MenuButton(popover=Gtk.Popover(child=scale), direction=Gtk.ArrowType.UP,
                                      tooltip_text="Lautstärke; Mausrad: direkt ändern, Rechtsklick: stumm")
-        silence = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-        silence.connect("pressed", lambda *_a: mute.set_active(not mute.get_active()))
-        self.volume.add_controller(silence)
+        mute_on_right_click(self.volume, mute)
+        mute_on_right_click(scale, mute)
         wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL
                                           | Gtk.EventControllerScrollFlags.DISCRETE)
         wheel.connect("scroll", lambda _c, _dx, dy: volume.set_value(

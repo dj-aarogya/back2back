@@ -1,0 +1,122 @@
+"""Bedient das echte Programm (Szenarien in scenarios.py), je Test ein eigener Prozess mit eigenem Datenordner.
+
+Braucht eine Anzeige, ohne Bildschirm: xvfb-run -a python3 -m unittest"""
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import wave
+from xml.sax.saxutils import quoteattr
+
+import fieldsources
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RATE = 44100
+
+
+def tone(path, hertz, seconds=20):
+    period = [int(9000 * math.sin(2 * math.pi * hertz * i / RATE)) for i in range(RATE // 10)]
+    with wave.open(path, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(RATE)
+        file.writeframes(struct.pack(f"<{len(period)}h", *period) * (seconds * 10))
+
+
+def rekordbox(paths):
+    tracks = "".join(
+        f'<TRACK TrackID="{i}" Name="Track {i}" Artist="Artist {i}" Genre="Techno" TotalTime="20" Rating="153" '
+        f'AverageBpm="120.00" Location={quoteattr("file://localhost" + path)}/>' for i, path in enumerate(paths, 1))
+    return ('<?xml version="1.0"?><DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="3">' + tracks +
+            '</COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT" Count="1"><NODE Name="Abend" Type="1" KeyType="0" '
+            'Entries="1"><TRACK Key="1"/></NODE></NODE></PLAYLISTS></DJ_PLAYLISTS>')
+
+
+def traktor(paths, ratings):
+    entries = "".join(
+        f'<ENTRY TITLE="Track {i}" ARTIST="Artist {i}"><LOCATION DIR={quoteattr(os.path.dirname(path).replace("/", "/:") + "/:")} '
+        f'FILE={quoteattr(os.path.basename(path))} VOLUME="" VOLUMEID=""/><INFO PLAYTIME="20" RANKING="{rating}"/></ENTRY>'
+        for i, (path, rating) in enumerate(zip(paths, ratings), 1))
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="no" ?><NML VERSION="19"><HEAD COMPANY="x" PROGRAM="Traktor"/>'
+            f'<COLLECTION ENTRIES="{len(paths)}">{entries}</COLLECTION></NML>')
+
+
+@unittest.skipUnless(sys.platform == "linux" and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")),
+                     "braucht eine Anzeige (xvfb-run -a …)")
+class Scenarios(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.paths = [self.path(f"ton{i}.wav") for i in (1, 2, 3)]
+        for i, path in enumerate(self.paths[:2]):                   # die dritte Datei fehlt
+            tone(path, 440 + 220 * i)
+
+    def path(self, name):
+        return os.path.join(self.folder, name)
+
+    def write(self, name, text):
+        os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)
+        with open(self.path(name), "w", encoding="utf-8") as file:
+            file.write(text)
+
+    def play(self, scenario, primary=None, **settings):
+        """Szenario im eigenen Prozess. primary: {Attribut: Hauptquelle}, sonst überall die Mediathek."""
+        sources = fieldsources.dump({**{f: "ours" for f in fieldsources.ALL_FIELDS}, **(primary or {})}, {})
+        tracks = [{"id": i, "uid": f"u{i}", "path": path, "artist": f"Artist {i}", "title": f"Track {i}",
+                   "album": f"Album {i}", "duration": 20, "bpm": 120, "rating": 5 if i == 2 else 0,
+                   "date_added": "2020-01-01", "grid": {"bpm": 120.0, "offset": 0.1},
+                   "copies": [{"format": "file"}, {"format": "vinyl", "catalog_number": "" if i == 1 else f"C{i}"}]}
+                  for i, path in enumerate(self.paths, 1)]
+        self.write("data/back2back/library.json", json.dumps({"tracks": tracks, "playlists": [], "settings": {
+            "setup_done": True, "rekordbox_auto": "off", "deck_autoplay": "always", **sources, **settings}}))
+        os.makedirs(self.path("run"), mode=0o700)
+        env = dict(os.environ, HOME=self.folder, XDG_DATA_HOME=self.path("data"), XDG_CONFIG_HOME=self.path("config"),
+                   XDG_CACHE_HOME=self.path("cache"), GSK_RENDERER="cairo", GTK_A11Y="none",
+                   GSETTINGS_BACKEND="memory")
+        done = subprocess.run([sys.executable, "-m", "tests.appdriver", scenario, self.folder], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        self.assertIn("Szenario fertig", done.stdout)
+
+    def test_sync_rekordbox(self):
+        self.write("rekordbox.xml", rekordbox(self.paths))
+        self.play("sync_rekordbox")
+
+    def test_sync_kept_values(self):
+        self.write("rekordbox.xml", rekordbox(self.paths))
+        self.play("sync_kept_values", {"rating": "rekordbox"})
+
+    def test_close_while_calculating(self):
+        self.write("rekordbox.xml", rekordbox(self.paths))
+        self.play("close_while_calculating")
+
+    def test_broken_file(self):
+        self.write("kaputt.xml", "<nix")
+        self.play("broken_file")
+
+    def test_sync_discogs(self):
+        self.write("discogs.csv", "Catalog#,Artist,Title,Label,Format,Rating,Released,release_id,CollectionFolder,"
+                   'Date Added\nNT001,Artist 1,Album 1,Nachttakt,"12"" EP",,2003,101,Kiste,2020-01-01 10:00:00\n')
+        self.play("sync_discogs")
+
+    def test_sync_traktor_both_ways(self):
+        self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
+        self.play("sync_traktor_both_ways")
+
+    def test_sync_network(self):
+        self.play("sync_network", net_folder=self.path("netz"), net_audio_sync=False)
+
+    def test_read_tags(self):
+        self.play("read_tags", {"title": fieldsources.FILE_TAGS})
+
+    def test_decks(self):
+        self.play("decks")
+
+
+if __name__ == "__main__":
+    unittest.main()

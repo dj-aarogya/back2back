@@ -665,8 +665,8 @@ def on_activate(app):
                     tagsync.save_state(tags_state_file, settings, {u: s for u, s in files.items() if u in known})
                 except OSError as err:
                     print("Stand der Datei-Tags nicht gespeichert:", err)
-            syncdialog.show_tags(win, by_id, records, unchanged, problems, apply_sync, settings,
-                                 sources_agreed, open_sources, remember)
+            syncdialog.show_tags(win, by_id, records, unchanged, problems, show_info, apply_sync,
+                                 settings, sources_agreed, open_sources, remember)
         busy.run("Tags neu einlesen", lambda progress, cancelled: tagsync.read(
             entries, state, progress, cancelled), done)
 
@@ -840,14 +840,25 @@ def on_activate(app):
             progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
             cancellable=False)
 
+    def show_preview(window, title):
+        """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler)."""
+        def ready(error):
+            if error is None:
+                window.present()
+            else:
+                window.destroy()
+                show_info(title, str(error))
+        window.prepare(ready)
+
     def open_mixxx(path):
         def show(mdata):
             base = mixxxsync.load_base(mixxx_base_file, path)
             folder = sl.import_folder("mixxx")
-            mixxxdialog.MixxxWindow(win, library, mixxx_tree, our_playlists, mdata, base, settings,
-                                    lambda plan, opts: apply_mixxx(plan, opts, base),
-                                    mixxxdb.is_running,
-                                    storage._export_nodes(folder) if folder is not None else None).present()
+            show_preview(mixxxdialog.MixxxWindow(
+                win, library, mixxx_tree, our_playlists, mdata, base, settings,
+                lambda plan, opts: apply_mixxx(plan, opts, base), mixxxdb.is_running,
+                storage._export_nodes(folder) if folder is not None else None),
+                "Abgleich mit Mixxx fehlgeschlagen")
         read_mixxx(path, show)
 
     def auto_mixxx(announce=False):
@@ -866,12 +877,19 @@ def on_activate(app):
             base = mixxxsync.load_base(mixxx_base_file, path)
             opts = mixxxdialog.saved_options(settings)
             folder = sl.import_folder("mixxx")
-            plan = mixxxsync.plan(library, our_playlists(), mdata, base, opts,
-                                  storage._export_nodes(folder) if folder is not None else None)
-            if plan.has_changes():
-                apply_mixxx(plan, opts, base, auto=True)
-            elif announce:
-                show_info("Automatisch mit Mixxx abgeglichen", "Nichts zu übernehmen: beide Seiten stimmen überein.")
+            args = (dict(library), our_playlists(), mdata, base, opts,
+                    storage._export_nodes(folder) if folder is not None else None)
+
+            def planned(plan, error):
+                if error is not None:
+                    show_info("Automatischer Abgleich mit Mixxx fehlgeschlagen", str(error))
+                elif plan.has_changes():
+                    apply_mixxx(plan, opts, base, auto=True)
+                elif announce:
+                    show_info("Automatisch mit Mixxx abgeglichen",
+                              "Nichts zu übernehmen: beide Seiten stimmen überein.")
+            busy.run("Mit Mixxx abgleichen", lambda progress, _c: (
+                progress("Vergleiche mit der Mediathek …"), mixxxsync.plan(*args))[1], planned, cancellable=False)
         read_mixxx(path, go, title)
         return GLib.SOURCE_REMOVE
 
@@ -1011,12 +1029,11 @@ def on_activate(app):
             backend = traktorsync.make_backend(data)
             side = mixxxdialog.traktor_side(backend)
             folder = sl.import_folder("traktor")
-            mixxxdialog.MixxxWindow(win, library, traktor_tree, our_playlists, data, base, settings,
-                                    lambda plan, opts: apply_mixxx(plan, opts, base,
-                                                                   side=two_way("traktor", backend)),
-                                    traktorsync.is_running,
-                                    storage._export_nodes(folder) if folder is not None else None,
-                                    side=side).present()
+            show_preview(mixxxdialog.MixxxWindow(
+                win, library, traktor_tree, our_playlists, data, base, settings,
+                lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
+                traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
+                side=side), "Abgleich mit Traktor fehlgeschlagen")
         busy.run("collection.nml lesen", lambda progress, _c: (
             progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
             cancellable=False)
@@ -1635,19 +1652,22 @@ def on_activate(app):
         base = netsync.read_json(net_base_file) or {}
 
         def make_plan(prefer):
-            remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
-            local = netsync.local_state(library, storage._export_nodes(sl.sources[PLAYLISTS]),
-                                        settings, base_path, audio)
-            return netsync.plan(local, remote, base, prefer)
+            tracks, nodes, shared = dict(library), storage._export_nodes(sl.sources[PLAYLISTS]), dict(settings)
+
+            def work():
+                remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
+                local = netsync.local_state(tracks, nodes, shared, base_path, audio)
+                return netsync.plan(local, remote, base, prefer)
+            return work
 
         def audio_jobs(plan):
             return netsync.audio_plan(plan.merged["tracks"], base_path, audio)
 
-        netdialog.NetWindow(win, folder, device, settings, make_plan,
-                            lambda plan, with_audio: apply_net(plan, with_audio, folder, audio,
-                                                               base_path, device),
-                            audio_jobs, not base,
-                            on_copied=lambda: (library_changed(), browser.refresh_covers())).present()
+        show_preview(netdialog.NetWindow(
+            win, folder, device, settings, make_plan,
+            lambda plan, with_audio: apply_net(plan, with_audio, folder, audio, base_path, device),
+            audio_jobs, not base, on_copied=lambda: (library_changed(), browser.refresh_covers())),
+            "Im Netzwerk abgleichen")
 
     def remove_from_playlists(item, ids):
         for i in range(item.children.get_n_items()):

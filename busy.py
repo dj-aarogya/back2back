@@ -165,3 +165,64 @@ def run(title, work, done, cancellable=True):
     GLib.timeout_add(int(SHOW_AFTER * 1000), show)
     threading.Thread(target=worker, daemon=True).start()
     return panel
+
+
+class Preview:
+    """Rechnet die Vorschau eines Fensters im Hintergrund, damit es beim Ändern der Optionen nicht stockt.
+
+    prepare() (Hauptthread) liest Optionen und Widgets und gibt die Rechnung zurück; die läuft im
+    Thread (gleiche Regeln wie work oben), show(Ergebnis, Fehler) danach wieder im Hauptthread. Es läuft immer nur
+    eine Rechnung; kommt währenddessen refresh(), wird danach mit den neuen Optionen noch einmal gerechnet und
+    erst das gezeigt. waiting(): es wird gerechnet, „Anwenden“ sperren."""
+
+    def __init__(self, prepare, show, waiting):
+        self._prepare, self._show, self._waiting = prepare, show, waiting
+        self.running = False
+        self._again = self._closed = False
+
+    def open(self, window, title, then):
+        """Zum ersten Mal rechnen, mit Anzeige im Hauptfenster; danach then(Fehler oder None)."""
+        self.running = True
+        work = self._prepare()
+
+        def done(result, error):
+            self.running = False
+            if error is None:
+                self._show(result, None)
+                window.connect("destroy", lambda _w: self.close())
+                window.connect("close-request", lambda _w: self.close())
+            then(error)
+        run(title, lambda progress, _c: (progress("Vergleiche mit der Mediathek …"), work())[1], done,
+            cancellable=False)
+
+    def close(self):
+        """Fenster zu: Ergebnisse nicht mehr zeigen."""
+        self._closed = True
+
+    def refresh(self):
+        if self._closed:
+            return
+        if self.running:
+            self._again = True
+            return
+        self.running, self._again = True, False
+        self._waiting()
+        work = self._prepare()
+
+        def worker():
+            try:
+                result, error = work(), None
+            except Exception as err:
+                result, error = None, err
+            GLib.idle_add(finish, result, error, priority=GLib.PRIORITY_DEFAULT)
+
+        def finish(result, error):
+            self.running = False
+            if self._closed:
+                return GLib.SOURCE_REMOVE
+            if self._again:
+                self.refresh()
+            else:
+                self._show(result, error)
+            return GLib.SOURCE_REMOVE
+        threading.Thread(target=worker, daemon=True).start()
