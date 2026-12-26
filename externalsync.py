@@ -1094,7 +1094,7 @@ DISCOGS_FIELDS = (
 BOOL_FIELDS = ("compilation", "favorite")
 INT_FIELDS = ("rating",)
 FIELD_LABELS = {name: label for name, label, _t in DISCOGS_FIELDS + FILE_TAG_FIELDS + TAG_FIELDS + REKORDBOX_FIELDS}
-FIELD_LABELS.update({"tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
+FIELD_LABELS.update({"copy_removed": "Exemplare entfernt", "tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
                      "added": "Hinzufügedatum", "catalog_number": "Katalognummer", "copies": "Neue Exemplare"})
 # Frühere Einstellungen je Quelle ("off" ignorieren, "fill" nur leere füllen, "replace" ersetzen);
 # daraus leitet fieldsources.derive() die Hauptquellen ab
@@ -1161,6 +1161,28 @@ def itunes_formats(recs, format_of):
     return formats
 
 
+# Angaben am Exemplar, die nicht aus iTunes stammen können
+OWN_COPY_FIELDS = ("price", "media_condition", "sleeve_condition", "sale_value", "location", "note", "discogs_id")
+
+
+@dataclass
+class Leftover:
+    """Ein Exemplar im Besitz, dessen Format die Quelle nicht nennt; change entfernt es."""
+    copy: object
+    wanted: list                       # Formate laut Quelle
+    own: bool                          # hat Angaben, die nur hier stehen
+    change: Change
+
+
+def _leftover(track, copy, wanted):
+    def run():
+        rest = [c for c in track.copies if c is not copy]
+        if rest:                                              # nie das letzte Exemplar
+            track.copies = rest
+    own = any(getattr(copy, name) not in ("", None) for name in OWN_COPY_FIELDS)
+    return Leftover(copy, wanted, own, Change("copy_removed", track, run, copy.format, "entfernt"))
+
+
 def _plan_stale(result, id_attr, changes):
     """Gemerkte Kennungen löschen, die zu einem anderen Track gehören (frühere falsche Zuordnung)."""
     for track in result.stale:
@@ -1170,8 +1192,9 @@ def _plan_stale(result, id_attr, changes):
 def _new_notes():
     """Hinweise eines Plans: agreed: [Funktion], die gleiche Werte als gemeinsamen Stand merkt;
     kept: [Kept], abweichende Werte, die trotz Hauptquelle bleiben; other: {Feld: Anzahl}
-    abweichender Werte, bei denen eine andere Quelle (oder Back2Back) Vorrang hat."""
-    return {"no_purchase": 0, "no_copy": 0, "duplicates": 0, "skipped_marks": 0, "extras": [],
+    abweichender Werte, bei denen eine andere Quelle (oder Back2Back) Vorrang hat; leftover: [Leftover],
+    Exemplare, deren Format die Quelle nicht nennt (extras: dasselbe als Text)."""
+    return {"no_purchase": 0, "no_copy": 0, "duplicates": 0, "skipped_marks": 0, "extras": [], "leftover": [],
             "agreed": [], "kept": [], "other": {}}
 
 
@@ -1191,7 +1214,7 @@ def plan_itunes(records, result, policy, *, added=True, format_of=None, new_copy
     Exemplare: format_of(text) -> Format-Schlüssel (importer.format_from_tag), new_copy(format,
     label, catalog_number) -> neues Exemplar. Fehlt dem Track ein Exemplar mit einem
     Format aus Composer/Sort Composer, wird es angelegt. Exemplare, die iTunes
-    nicht mehr nennt, werden nie gelöscht, sondern nur in Hinweise["extras"] aufgeführt.
+    nicht mehr nennt, bleiben und stehen in Hinweise["leftover"]; entfernt werden sie nur auf Wunsch.
 
     Kaufdatum und Händler (das früheste aus den datePurchased-Playlists) gehen an die Exemplare aus
     purchase_copies (je Format aus Composer/Sort Composer); neu angelegte bekommen sie gleich mit.
@@ -1241,6 +1264,8 @@ def _plan_copies(track, recs, policy, format_of, new_copy, changes, notes, sourc
         changes.append(Change("copies", track, _append_copy(track, copy), ", ".join(have), fmt))
     extra = [c.format for c in owned if wanted and c.format not in wanted]
     if extra:
+        if not policy.ignored("copies") or any(c.format in wanted for c in owned):
+            notes["leftover"].extend(_leftover(track, c, wanted) for c in owned if c.format not in wanted)
         notes["extras"].append(f"{track.artist} - {track.title}: {', '.join(extra)} "
                                f"({source}: {', '.join(wanted)})")
 

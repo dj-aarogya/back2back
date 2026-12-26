@@ -14,7 +14,7 @@ import busy
 import externalsync as ex
 import fieldsources
 import importer
-from models import MP3_OFFSET_MS, Copy, Cue, color_label, format_rating
+from models import MP3_OFFSET_MS, Copy, Cue, FORMAT_LABELS, color_label, format_rating
 
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
                 "itunes": "Die iTunes-Mediathek"}
@@ -108,6 +108,14 @@ class SyncWindow(Gtk.Window):
             propagate_natural_height=True))
         self._kept_box.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(self._kept_box)
+
+        self._removed, self._leftover, self._leftover_shown = set(), [], None     # Exemplare zum Entfernen
+        self._leftover_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self._leftover_box = Gtk.Expander(visible=False, child=Gtk.ScrolledWindow(
+            child=self._leftover_list, min_content_height=100, max_content_height=240,
+            propagate_natural_height=True))
+        self._leftover_box.connect("notify::expanded", lambda *_a: self._shrink())
+        box.append(self._leftover_box)
 
         self._chosen, self._drops = {}, {}              # unklare Einträge: rid -> gewählter Track, Auswahl
         if getattr(result, "ambiguous", None):         # das Discogs-Fenster hat ein eigenes Ergebnis
@@ -293,6 +301,7 @@ class SyncWindow(Gtk.Window):
         self._lines = lines
         self.agreed = notes["agreed"]
         self._show_kept(notes["kept"])
+        self._show_leftover(notes["leftover"] if self.kind == "itunes" else [])   # die anderen nennen nur ein Format
         self._show_details()
         self._show_effects()
 
@@ -301,9 +310,11 @@ class SyncWindow(Gtk.Window):
         if self._preview.running:                       # kommt gleich mit dem neuen Ergebnis
             return
         diff = self._playlist_diff
-        can_apply = bool(self._changes or self._taken_changes()) or bool(
+        can_apply = bool(self._changes or self._taken_changes() or self._removed_changes()) or bool(
             diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
-        self._effects.set_text("\n".join(self._lines + ([] if can_apply else [self._nothing()])))
+        removed = len(self._removed_changes())
+        more = [f"Exemplare entfernen: {removed}"] if removed else []
+        self._effects.set_text("\n".join(self._lines + more + ([] if can_apply else [self._nothing()])))
         self._apply_button.set_sensitive(can_apply)
 
     def _plan(self, policy, opts):
@@ -344,9 +355,6 @@ class SyncWindow(Gtk.Window):
                      f"ohne passendes Exemplar (Kaufdatum nicht setzbar): {notes['no_copy']}"]
             self._change_lines = change_lines(self._changes)
             self._add_playlist_diff(opts, lines)
-            if notes["extras"]:
-                self._change_lines += ["", "Exemplare, die iTunes nicht (mehr) nennt (bleiben bestehen):"]
-                self._change_lines += ["  " + line for line in notes["extras"][:DETAIL_LIMIT]]
         else:
             name = TITLES[self.kind]
             plan = ex.plan_traktor if self.kind == "traktor" else ex.plan_rekordbox
@@ -425,6 +433,54 @@ class SyncWindow(Gtk.Window):
             self._show_effects()
         every.connect("toggled", all_toggled)
 
+    def _show_leftover(self, leftover):
+        """Exemplare, deren Format iTunes nicht nennt: angehakte werden beim Anwenden entfernt."""
+        self._leftover = leftover
+        keys = [id(item.copy) for item in leftover]
+        self._removed &= set(keys)
+        self._leftover_box.set_visible(bool(leftover))
+        self._leftover_box.set_label(f"Exemplare, die iTunes nicht nennt ({len(leftover)}): zum Entfernen ankreuzen")
+        if keys == self._leftover_shown:
+            return
+        self._leftover_shown = keys
+        while self._leftover_list.get_first_child() is not None:
+            self._leftover_list.remove(self._leftover_list.get_first_child())
+        plain = {id(item.copy) for item in leftover if not item.own}
+        checks = {}
+
+        def all_toggled(button):
+            for key in plain:
+                (self._removed.add if button.get_active() else self._removed.discard)(key)
+                if key in checks:
+                    with checks[key].handler_block(checks[key].handler):
+                        checks[key].set_active(button.get_active())
+            self._show_effects()
+        if plain:
+            every = Gtk.CheckButton(label=f"Alle {len(plain)} ohne eigene Angaben (Zustand, Standort, Notiz …)")
+            every.connect("toggled", all_toggled)
+            self._leftover_list.append(every)
+        # die mit eigenen Angaben zuletzt; sie lassen sich nur einzeln ankreuzen
+        for item in sorted(leftover, key=lambda i: i.own)[:KEPT_LIMIT]:
+            copy, key = item.copy, id(item.copy)
+            facts = [text for text in (copy.catalog_number, copy.date_purchased, copy.merchant, copy.location) if text]
+            check = Gtk.CheckButton(active=key in self._removed, child=_label(
+                f"{FORMAT_LABELS.get(copy.format, copy.format)}"
+                + (f" ({', '.join(facts)})" if facts else "") + f": {_song(item.change.track)}"
+                + f" – laut iTunes: {', '.join(FORMAT_LABELS.get(f, f) for f in item.wanted)}"
+                + (" · mit eigenen Angaben" if item.own else "")))
+
+            def toggled(button, key=key):
+                (self._removed.add if button.get_active() else self._removed.discard)(key)
+                self._show_effects()
+            check.handler = check.connect("toggled", toggled)
+            checks[key] = check
+            self._leftover_list.append(check)
+        if len(leftover) > KEPT_LIMIT:
+            self._leftover_list.append(_label(f"… und {len(leftover) - KEPT_LIMIT} weitere"))
+
+    def _removed_changes(self):
+        return [item.change for item in self._leftover if id(item.copy) in self._removed]
+
     def has_kept(self):
         return bool(self._kept)
 
@@ -498,7 +554,7 @@ class SyncWindow(Gtk.Window):
         if getattr(self, "_no_source_playlists", False):
             opts["playlists"] = False                   # Import-Ordner nicht leeren
         opts["lists"] = self._lists if self.kind != fieldsources.FILE_TAGS else None
-        self._on_apply(self._changes + self._taken_changes(), self._nodes, opts)
+        self._on_apply(self._changes + self._taken_changes() + self._removed_changes(), self._nodes, opts)
         self.close()
 
 

@@ -123,6 +123,8 @@ verfügbar.
 - Zuordnung bei Rekordbox, Traktor und iTunes: nach Pfad, gemerkter Kennung, Album, Titel, Artist und Dauer. Je Track gilt
   ein Eintrag; liegt etwa neben der `.aiff` noch eine `.mp3`, ändert der übrige Eintrag nichts. Bei unklaren Fällen
   (anderes Album, andere Dauer, mehrere passende Tracks) wählst du in der Vorschau den Track.
+- Exemplare, deren Format iTunes nicht nennt (etwa das File-Exemplar vom Import bei einer Platte), lassen sich in der
+  Vorschau ankreuzen und entfernen; ohne Auswahl bleiben sie.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
   Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,

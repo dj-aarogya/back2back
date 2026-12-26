@@ -123,6 +123,14 @@ class Scenarios(unittest.TestCase):
                 {"Name": "Abend", "Playlist Persistent ID": "L1", "Playlist Items": [{"Track ID": 12}]}]}, file)
         self.play("sync_itunes_unclear")
 
+    def test_remove_leftover_copies(self):
+        entries = {str(i): {"Track ID": i, "Persistent ID": f"P{i}", "Name": f"Track {i}", "Artist": f"Artist {i}",
+                            "Album": f"Album {i}", "Total Time": 20000, "Composer": "Vinyl", "Location": "file://" + path}
+                   for i, path in enumerate(self.paths, 1)}
+        with open(self.path("itunes.xml"), "wb") as file:
+            plistlib.dump({"Tracks": entries, "Playlists": []}, file)
+        self.play("remove_leftover_copies")
+
     def test_read_tags(self):
         self.play("read_tags", {"title": fieldsources.FILE_TAGS})
 
