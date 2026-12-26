@@ -26,11 +26,9 @@ def sync_rekordbox(app):
     assert "Genre 3" in window._effects.get_text(), window._effects.get_text()
 
     # Mehrere Optionen rasch hintereinander: Es zählt die letzte, bis dahin ist „Anwenden“ gesperrt.
-    playlists = window._options["playlists"]
-    playlists.set_active(True)
-    assert not window._apply_button.get_sensitive()
-    playlists.set_active(False)
-    playlists.set_active(True)
+    window._options["added"].set_active(False)                     # hiermit beginnt die Rechnung …
+    assert window._preview.running and not window._apply_button.get_sensitive()
+    window._options["playlists"].set_active(True)                  # … das hier kommt mittendrin
     yield _until_apply(window)
     assert "Playlists: neu 1" in window._effects.get_text(), window._effects.get_text()
 
