@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 import inventory
 import shortcuts
 import tips
+from coverstrip import CoverStrip, STRIP_WIDTH
 from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
 from sourcelist import INVENTORY_DND_PREFIX
@@ -34,6 +35,7 @@ def _text(unit, name):
 
 # Spalten: (Schlüssel, Titel, Text, Sortierwert, anfangs sichtbar)
 COLUMNS = [
+    ("cover", "Cover", lambda u: "", lambda u: "", True),
     ("artist", "Interpret", lambda u: u.artist, lambda u: u.artist.casefold(), True),
     ("album", "Album", lambda u: u.title, lambda u: u.title.casefold(), True),
     ("format", "Format", lambda u: FORMAT_LABELS.get(u.format, u.format),
@@ -61,7 +63,7 @@ COLUMNS = [
 ]
 RIGHT_ALIGNED = {"tracks", "price", "sale_value"}
 # Anfangsbreiten in Pixeln (wie in der Track-Tabelle feste Breiten; nur „Album“ füllt den Rest)
-WIDTHS = {"artist": 180, "album": None, "format": 70, "status": 90, "label": 120,
+WIDTHS = {"cover": STRIP_WIDTH, "artist": 180, "album": None, "format": 70, "status": 90, "label": 120,
           "catalog_number": 100, "date_released": 90, "tracks": 60, "date_purchased": 95,
           "merchant": 110, "price": 70, "media_condition": 70, "sleeve_condition": 70,
           "location": 130, "sale_value": 95, "date_gone": 95, "note": 160}
@@ -102,6 +104,9 @@ class InventoryView(Gtk.Box):
         shown = state.get("columns")
         self._shown = set(shown) if isinstance(shown, list) else {k for k, *_r, vis in COLUMNS if vis}
         self._shown.update(("artist", "album"))
+        if isinstance(state.get("order"), list) and "cover" not in state["order"]:
+            state["order"].insert(0, "cover")            # Spalte kam erst später dazu: einmal zeigen
+            self._shown.add("cover")
 
         # ---- Leiste: Filter, Suche, Spalten ----
         bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
@@ -152,8 +157,9 @@ class InventoryView(Gtk.Box):
             if key == "album":                       # füllt den Rest (siehe dnd.enable_header_drag)
                 column.set_expand(state.get("expand") is not False or not width)
             # nur für Klick und Pfeil im Spaltenkopf, sortiert wird in _refill
-            column.set_sorter(Gtk.CustomSorter.new(
-                lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
+            if key != "cover":
+                column.set_sorter(Gtk.CustomSorter.new(
+                    lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
             self._columns[key] = column
             self.view.append_column(column)
         order = state.get("order")
@@ -417,6 +423,11 @@ class InventoryView(Gtk.Box):
 
     # ---------- Zellen ----------
     def _setup_cell(self, _factory, list_item, key, text):
+        if key == "cover":
+            strip = CoverStrip()
+            strip._inv_list_item = list_item
+            list_item.set_child(strip)
+            return
         # Gtk.Inscription statt Gtk.Label: vermisst den Text nicht (wie in der Track-Tabelle)
         label = Gtk.Inscription(xalign=1 if key in RIGHT_ALIGNED else 0, hexpand=True,
                                 text_overflow=Gtk.InscriptionOverflow.ELLIPSIZE_END)
@@ -490,6 +501,9 @@ class InventoryView(Gtk.Box):
 
     def _bind_cell(self, _factory, list_item, key, text):
         unit = list_item.get_item().unit
+        if key == "cover":                       # liegt neben der Audiodatei, falls ein Track eine hat
+            list_item.get_child().show_track(next((t for t in unit.tracks if t.path), None))
+            return
         mixed = key in MIXED_FIELDS and unit.mixed(key)
         list_item.get_child().set_text(text(unit) + (" *" if mixed else ""))
 

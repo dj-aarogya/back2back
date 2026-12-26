@@ -701,7 +701,8 @@ def on_activate(app):
 
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
-                         on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources)
+                         on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources,
+                         direction=traktor_direction(False) if kind == "traktor" else None)
 
     def start_discogs():
         discogsdialog.start(win, library, show_info, apply_sync, settings, sources_agreed, open_sources)
@@ -917,8 +918,11 @@ def on_activate(app):
         if not paths:
             execute_mixxx(plan, opts, base, [], auto, side)
             return
+        # Die Dateien bleiben, wo Mixxx bzw. Traktor sie kennt; verwaltet Back2Back einen Basis-Pfad, legt es
+        # außerhalb davon keine cover.png an
         options = dict(default_format=settings.get("default_format", "file"),
                        artist_exceptions=artistnames.exceptions_from(settings),
+                       cover_base=settings.get("library_folder", "") if settings.get("copy_on_import") else "",
                        save_covers=bool(settings.get("save_covers", True)))
 
         def done(result, error):
@@ -996,10 +1000,28 @@ def on_activate(app):
     # ---- Abgleich mit Traktor in beide Richtungen (collection.nml) ----
     traktor_base_file = os.path.join(os.path.dirname(DATA_FILE), "traktor-abgleich.json")
 
-    def start_traktor_both():
+    def traktor_both_ways():
+        """Zuletzt gewählte Richtung; ohne Wahl beide, wenn schon einmal so abgeglichen wurde."""
+        return settings.get(syncdialog.TRAKTOR_BOTH_SETTING, os.path.exists(traktor_base_file))
+
+    def traktor_direction(both):
+        """Auswahl der Richtung für den Kopf beider Traktor-Fenster; wechselt zum anderen Fenster."""
+        def switch(window, both):
+            settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
+            schedule_save()
+            window.close()
+            GLib.idle_add(start_traktor, priority=GLib.PRIORITY_DEFAULT)
+        return syncdialog.direction_row("Traktor", both, switch)
+
+    def start_traktor():
+        def go(path):
+            if traktor_both_ways():
+                open_traktor_both(path)
+            else:
+                start_sync("traktor", path=path)
         path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
         if path:
-            open_traktor_both(path)
+            go(path)
             return
         dialog = Gtk.FileDialog(title="Traktor-Sammlung (collection.nml) wählen")
         filters = Gio.ListStore.new(Gtk.FileFilter)
@@ -1016,7 +1038,7 @@ def on_activate(app):
             if gfile.get_path():
                 settings[syncdialog.TRAKTOR_XML_SETTING] = gfile.get_path()
                 schedule_save()
-                open_traktor_both(gfile.get_path())
+                go(gfile.get_path())
 
         dialog.open(win, None, done)
 
@@ -1033,7 +1055,7 @@ def on_activate(app):
                 win, library, traktor_tree, our_playlists, data, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
-                side=side), "Abgleich mit Traktor fehlgeschlagen")
+                side=side, direction=traktor_direction(True)), "Abgleich mit Traktor fehlgeschlagen")
         busy.run("collection.nml lesen", lambda progress, _c: (
             progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
             cancellable=False)
@@ -1230,10 +1252,8 @@ def on_activate(app):
                     else:
                         if dest != source:
                             track.origin, track.path = source, dest
-                if save_covers and not os.path.exists(os.path.join(os.path.dirname(track.path), "cover.png")):
-                    cover = importer.read_cover(source)
-                    if cover:
-                        importer.save_embedded_cover(cover, os.path.dirname(track.path))
+                if save_covers:
+                    importer.store_cover(source, track.path, base)
                 if wanted is not None:
                     wanted_tracks.remove(wanted)                # nicht zweimal erfüllen
                     steps.append(("fulfil", wanted, track, shop, date))
@@ -1372,10 +1392,8 @@ def on_activate(app):
                     else:
                         if dest != source:
                             track.origin, track.path = source, dest
-                if save_covers and not os.path.exists(os.path.join(os.path.dirname(track.path), "cover.png")):
-                    cover = importer.read_cover(source)
-                    if cover:
-                        importer.save_embedded_cover(cover, os.path.dirname(track.path))
+                if save_covers:
+                    importer.store_cover(source, track.path, base)
                 if kind == "attach":
                     existing.remove(other)                      # nicht zweimal zuordnen
                     steps.append(("attach", other, track))
@@ -1946,7 +1964,7 @@ def on_activate(app):
             theme.apply(settings.get("theme"))
             waveform.set_colors(waveform.colors_from(settings))
             tips.set_mode(settings.get(tips.SETTING, "full"))
-            refresh_header_menus()
+            fill_menus()
             theme.set_text_scale(settings.get("text_scale", 100))
             importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
@@ -1990,7 +2008,7 @@ def on_activate(app):
                 notify_decks()
             sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
             browser.set_organize_enabled(bool(settings.get("library_folder")))
-            refresh_header_menus()
+            fill_menus()
             schedule_save()
 
         first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
@@ -2712,8 +2730,8 @@ def on_activate(app):
     menu_functions = {
         "import_files": import_files, "import_folders": import_folders,
         "take_purchases": take_purchases, "take_recordings": take_recordings, "new_track": new_track,
-        "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": lambda: start_sync("traktor"),
-        "sync_traktor_both": start_traktor_both, "sync_itunes": lambda: start_sync("itunes"),
+        "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": start_traktor,
+        "sync_itunes": lambda: start_sync("itunes"),
         "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
         "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags,
         "sync_discogs": start_discogs, "export_usb": open_export,
@@ -2745,7 +2763,7 @@ def on_activate(app):
         deck_at=lambda i: decks[i] if i == 0 or (mix_view is not None and mix_view.two) else None,
         match=lambda: browser.match_button.set_active(not browser.match_button.get_active()),
         menu={name: (lambda n=name: run_menu(n)) for name in shortcuts.MENU}),
-        settings, schedule_save)
+        settings, lambda: (schedule_save(), fill_menus()))
     tips.set_key_lookup(lambda name: "  oder  ".join(
         shortcuts.pretty(k) for k in shortcut_manager.keys_of(name)))
     browser.connect("delete-requested", on_delete_requested)
@@ -2794,80 +2812,64 @@ def on_activate(app):
 
     # ---- Layout ----
     header = Gtk.HeaderBar()
-    header_widgets = []                                         # Menüs und Knöpfe darin
+    header_widgets = []                                         # Bedienbares darin
 
-    header_menus = []                   # (Box, Popover, entries) zum Neuaufbau
+    # Menüleiste: (Titel, Abschnitte mit (Beschriftung, Aktion)); die Einträge füllt fill_menus
+    menus = [
+        ("_Datei", [[("Dateien importieren …", "import_files"), ("Ordner importieren …", "import_folders"),
+                     ("Neue Käufe übernehmen …", "take_purchases"),
+                     ("Vinyl-Aufnahmen übernehmen …", "take_recordings")],
+                    [("Neuer Track …", "new_track")],
+                    [("Einstellungen …", "preferences")], [("Beenden", "quit")]]),
+        ("_Abgleich", [[("Mit Rekordbox abgleichen …", "sync_rekordbox"),
+                        ("Mit Traktor abgleichen …", "sync_traktor"),
+                        ("Mit iTunes abgleichen …", "sync_itunes"),
+                        ("Mit Mixxx abgleichen …", "sync_mixxx"),
+                        ("Mit Tidal abgleichen …", "sync_tidal"),
+                        ("Mit Navidrome abgleichen …", "sync_navidrome"),
+                        ("Discogs-Sammlung übernehmen …", "sync_discogs")],
+                       [("Im Netzwerk abgleichen …", "sync_network")],
+                       [("Datei-Tags neu einlesen …", "read_tags"),
+                        ("Fehlende Dateien suchen …", "find_missing")]]),
+        ("_Export", [[("USB-Stick (Pioneer) …", "export_usb"), ("Playlists (M3U) …", "export_m3u")],
+                     [("Etiketten drucken …", "labels")]]),
+        ("_Hilfe", [[("Tastenkürzel …", "help"), ("Einrichtungs-Assistent …", "setup")]])]
+    menu_extra = {"preferences": lambda: open_preferences(), "quit": lambda: win.close(),
+                  "help": lambda: shortcut_manager.actions["help"](None), "setup": lambda: open_setup()}
+    menu_actions = Gio.SimpleActionGroup()
+    menu_models = []
+    menu_bar_model = Gio.Menu()
+    for title, sections in menus:
+        model = Gio.Menu()
+        menu_models.append((model, sections))
+        menu_bar_model.append_submenu(title, model)
+        for _text, name in (entry for section in sections for entry in section):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _a, _p, n=name: menu_extra[n]() if n in menu_extra else run_menu(n))
+            menu_actions.add_action(action)
+    win.insert_action_group("menu", menu_actions)
 
-    def fill_header_menu(box, popover, entries):
-        """Einträge ungenutzter Programmteile (firstrun) weglassen, doppelte Trennlinien auch;
-        rechts das aktuelle Tastenkürzel."""
-        while box.get_first_child() is not None:
-            box.remove(box.get_first_child())
-        shown = [e for e in entries if e is None or menu_parts.get(e[1]) is None
-                 or firstrun.used(settings, menu_parts[e[1]])]
-        shown = [e for i, e in enumerate(shown) if e is not None or (0 < i < len(shown) - 1
-                                                                      and shown[i + 1] is not None)]
-        for entry in shown:
-            if entry is None:
-                box.append(Gtk.Separator())
-                continue
-            text, name = entry
-            row = Gtk.Box(spacing=24)
-            row.append(Gtk.Label(label=text, xalign=0, hexpand=True))
-            keys = shortcut_manager.keys_of(name)
-            if keys:
-                key_label = Gtk.Label(label=shortcuts.pretty_keys(keys), xalign=1)
-                key_label.add_css_class("dim-label")
-                row.append(key_label)
-            button = Gtk.Button(child=row, has_frame=False)
-            button.connect("clicked", lambda _b, n=name: (popover.popdown(), run_menu(n)))
-            box.append(button)
+    def fill_menus():
+        """Einträge mit ihren aktuellen Tastenkürzeln, ohne ungenutzte Programmteile (firstrun)."""
+        for model, sections in menu_models:
+            model.remove_all()
+            for section in sections:
+                part = Gio.Menu()
+                for text, name in section:
+                    if menu_parts.get(name) is not None and not firstrun.used(settings, menu_parts[name]):
+                        continue
+                    item = Gio.MenuItem.new(text, f"menu.{name}")
+                    keys = shortcut_manager.keys_of(name) if name not in ("quit", "setup") else []
+                    if keys:
+                        item.set_attribute_value("accel", GLib.Variant.new_string(keys[0]))
+                    part.append_item(item)
+                if part.get_n_items():
+                    model.append_section(None, part)
 
-    def header_menu(label, tooltip, entries):
-        """Knopf mit aufklappender Liste; entries: (Beschriftung, Aktion aus menu_functions) oder
-        None (Trennlinie). Wird bei jedem Öffnen neu gefüllt (Kürzel, genutzte Programmteile)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        popover = Gtk.Popover(child=box)
-        header_menus.append((box, popover, entries))
-        fill_header_menu(box, popover, entries)
-        popover.connect("show", lambda _p: fill_header_menu(box, popover, entries))
-        button = Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip)
-        header.pack_start(button)
-        header_widgets.append(button)
-
-    def refresh_header_menus():
-        for box, popover, entries in header_menus:
-            fill_header_menu(box, popover, entries)
-
-    header_menu("Neu", "Audiodateien oder Ordner importieren (oder aufs Fenster ziehen) oder einen "
-                       "Track ohne Datei anlegen",
-                [("Dateien importieren …", "import_files"), ("Ordner importieren …", "import_folders"),
-                 ("Neue Käufe übernehmen …", "take_purchases"),
-                 ("Vinyl-Aufnahmen übernehmen …", "take_recordings"),
-                 None, ("Neuer Track …", "new_track")])
-    header_menu("Abgleich", "Daten mit Rekordbox, Traktor, iTunes, Mixxx, Tidal, Navidrome, Discogs oder anderen Geräten abgleichen, "
-                           "fehlende Audiodateien suchen",
-                [("Mit Rekordbox abgleichen …", "sync_rekordbox"),
-                 ("Von Traktor übernehmen …", "sync_traktor"),
-                 ("Mit Traktor abgleichen (beide Richtungen) …", "sync_traktor_both"),
-                 ("Mit iTunes abgleichen …", "sync_itunes"),
-                 ("Mit Mixxx abgleichen …", "sync_mixxx"),
-                 ("Mit Tidal abgleichen …", "sync_tidal"),
-                 ("Mit Navidrome abgleichen …", "sync_navidrome"),
-                 ("Discogs-Sammlung übernehmen …", "sync_discogs"), None,
-                 ("Im Netzwerk abgleichen …", "sync_network"), None,
-                 ("Datei-Tags neu einlesen …", "read_tags"),
-                 ("Fehlende Dateien suchen …", "find_missing")])
-    header_menu("Export", "Mediathek und Playlists exportieren",
-                [("USB-Stick (Pioneer) …", "export_usb"),
-                 ("Playlists (M3U) …", "export_m3u"),
-                 ("Etiketten drucken …", "labels")])
-    prefs_button = Gtk.Button(icon_name="preferences-system-symbolic",
-                              tooltip_text="Einstellungen")
-    prefs_button.connect("clicked", open_preferences)
-    tips.bind(prefs_button, "preferences")
-    header.pack_end(prefs_button)
-    header_widgets.append(prefs_button)
+    fill_menus()
+    menu_bar = Gtk.PopoverMenuBar.new_from_model(menu_bar_model)
+    header.pack_start(menu_bar)
+    header_widgets.append(menu_bar)
     win.set_titlebar(header)
 
     sidebar = Gtk.ScrolledWindow(child=sl)
@@ -2911,6 +2913,8 @@ def on_activate(app):
         for widget in [*header_widgets, *details]:
             widget.set_can_target(not on)
             widget.set_can_focus(not on)
+        for name in menu_actions.list_actions():
+            menu_actions.lookup_action(name).set_enabled(not on or name == "quit")
         shortcut_manager.set_only(shortcuts.PLAYING if on else None)
         drop_files.set_propagation_phase(Gtk.PropagationPhase.NONE if on else Gtk.PropagationPhase.BUBBLE)
 

@@ -99,13 +99,13 @@ verfügbar.
 
 **Käufe**
 - Aus dedizierten Download-Ordnern für Beatport, Bandcamp und Tidal können gekaufte Dateien importiert werden.
-- „Neu → Neue Käufe übernehmen …“ übernimmt neue Dateien und entpackt dabei
+- „Datei → Neue Käufe übernehmen …“ übernimmt neue Dateien und entpackt dabei
   ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
   an der ISRC oder an Interpret und Titel. (wahlweise automatisch beim Start)
 
 **Vinyl-Aufnahmen**
 - Wie die Käufe können Audio-Aufnahmen von Tonträgern aus einem festzulegenden Ordner importiert werden.
-- „Neu → Vinyl-Aufnahmen übernehmen …“ (oder automatisch beim Start): Eine neue
+- „Datei → Vinyl-Aufnahmen übernehmen …“ (oder automatisch beim Start): Eine neue
   Aufnahme wird die Quelldatei des passenden Vinyl-Tracks ohne Datei (gleicher Interpret
   und Titel, etwa aus „Vinyl → Nicht digitalisiert“). Passt keiner, wird sie ein
   neuer Track mit Vinyl-Exemplar, ohne Kaufdatum.
@@ -122,7 +122,7 @@ verfügbar.
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
-  Auf Wunsch auch in beide Richtungen: BPM/Beatgrid, Tonart,
+  Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
   Traktor muss dabei geschlossen sein.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
@@ -164,7 +164,7 @@ verfügbar.
 - Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
   eigenen Farben.
 - Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus.
-- Die Menüs der Kopfleiste zeigen ihre Tastenkürzel (z. B. Strg+O importieren, Strg+N neuer
+- Die Menüs zeigen ihre Tastenkürzel (z. B. Strg+O importieren, Strg+N neuer
   Track). Ändern lassen sie sich unter Einstellungen → Tastenkürzel (Experteneinstellung).
 
 ## Installation

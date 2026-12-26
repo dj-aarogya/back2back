@@ -167,6 +167,99 @@ def decks(app):
     yield lambda: mix.strips[0].get_mapped() and not mix.mini.get_mapped()
 
 
+def _entries(model):
+    """{Aktion: Beschriftung} eines Menüs mit seinen Abschnitten."""
+    found = {}
+    for i in range(model.get_n_items()):
+        for name in ("section", "submenu"):
+            link = model.get_item_link(i, name)
+            if link is not None:
+                found.update(_entries(link))
+        action = model.get_item_attribute_value(i, "action", None)
+        if action is not None:
+            found[action.get_string()] = model.get_item_attribute_value(i, "label", None).get_string()
+    return found
+
+
+def menus(app):
+    """Menüleiste: Jeder Eintrag hat eine Aktion; während einer Arbeit sind sie gesperrt."""
+    window = app.window("ApplicationWindow")
+    entries = _entries(app.objects("PopoverMenuBar")[0].get_menu_model())
+    actions = next(c.cell_contents for c in app.function("on_block").__closure__
+                   if type(c.cell_contents).__name__ == "SimpleActionGroup")
+    assert {a.split(".", 1)[1] for a in entries} <= set(actions.list_actions())
+    assert [t for t in entries.values() if "Traktor" in t] == ["Mit Traktor abgleichen …"], entries
+    done = []
+    busy.run("Test", lambda progress, cancelled: _wait_for(cancelled), lambda result, error: done.append(result))
+    panel = yield lambda: busy._host["stack"].get_first_child()
+    assert not actions.lookup_action("import_files").get_enabled()
+    panel._on_cancel()
+    yield lambda: done
+    window.activate_action("menu.preferences", None)
+    yield lambda: app.window("PreferencesWindow")
+
+
+def traktor_direction(app):
+    """Ein Menüeintrag; die Richtung wechselt im Fenster und wird gemerkt."""
+    window = app.window("ApplicationWindow")
+    window.activate_action("menu.sync_traktor", None)
+    sync = yield lambda: app.window("SyncWindow")
+    _direction(sync).set_selected(1)
+    both = yield lambda: app.window("MixxxWindow")
+    yield lambda: app.window("SyncWindow") is None
+    both.close()
+    window.activate_action("menu.sync_traktor", None)
+    both = yield lambda: app.window("MixxxWindow")
+    _direction(both).set_selected(0)
+    yield lambda: app.window("SyncWindow")
+
+
+def _direction(window):
+    from gi.repository import Gtk
+    pending = [window.get_child()]
+    while pending:
+        widget = pending.pop(0)
+        if hasattr(widget, "choice") and isinstance(widget.choice, Gtk.DropDown):
+            return widget.choice
+        child = widget.get_first_child()
+        while child is not None:
+            pending.append(child)
+            child = child.get_next_sibling()
+    raise AssertionError("keine Auswahl der Richtung")
+
+
+def cover_views(app):
+    """Cover in beiden Deck-Ansichten und im Inventar."""
+    mix = app.objects("MixView")[0]
+    mix.strips[0].player.play_track(app.library[1], 0.0)
+    yield lambda: all(c._texture is not None for c in mix.strips[0].covers)
+    assert len(mix.strips[0].covers) == 2 and all(c._texture is None for c in mix.strips[1].covers)
+    view = app.objects("InventoryView")[0]
+    view.get_parent().set_visible_child(view)
+    app.function("refresh_inventory")()
+    yield lambda: any(type(c).__name__ == "CoverStrip" and c._texture is not None and hasattr(c, "_inv_list_item")
+                      for c in app.objects("CoverStrip"))
+
+
+def sync_over_tempo_change(app):
+    """Sync folgt einem Track von 142 auf 150 BPM (Raster aus Rekordbox), ohne dazwischen auszuschlagen."""
+    import externalsync
+    mix = app.objects("MixView")[0]
+    seam = round(0.1 + 16 * 60 / 142.0, 3) + 0.003
+    app.library[1].grid = externalsync.grid_from_tempos([(0.1, 142.0, 1), (seam, 150.0, 1)], 20.0)
+    app.library[2].grid = {"bpm": 142.0, "offset": 0.1, "downbeat": 0}
+    master, follower = (strip.player for strip in mix.strips)
+    master.play_track(app.library[1], 3.0)
+    follower.play_track(app.library[2], 3.0)
+    yield lambda: master.position() > 3.3 and follower.position() > 3.3
+    mix.set_sync(1, True)
+    yield lambda: master.position() > 4.5
+    seen = []
+    yield lambda: seen.append(mix.strips[1].percent) or master.position() > seam + 3
+    assert mix.sync == 1 and min(seen) > -0.5 and max(seen) < 150 / 142 * 100 - 100 + 0.5, (min(seen), max(seen))
+    assert abs(seen[-1] - (150 / 142 * 100 - 100)) < 0.1, seen[-1]
+
+
 def _wait_for(cancelled):
     while not cancelled():
         time.sleep(0.02)

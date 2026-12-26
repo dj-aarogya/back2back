@@ -22,6 +22,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 
+import beatgrid
 import merge3
 import smooth
 from merge3 import MISSING, PULL, PUSH
@@ -350,7 +351,7 @@ def apply_record(track, changes, base, net_audio=""):
         elif name == "cues":
             track.cues = [Cue.from_dict(c) for c in value or []]
         elif name == "grid":
-            track.grid = value
+            track.grid = beatgrid.without_extra_beats(value)     # Stand aus einer älteren Version
         elif value is not None:
             setattr(track, name, value)
     track.update_summary()

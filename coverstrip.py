@@ -1,11 +1,12 @@
-"""Cover-Streifen für die Track-Tabelle: zeigt den mittleren Ausschnitt eines Covers in halber
-Höhe (Seitenverhältnis 2:1), wie es DJ-Programme in ihren Listen tun."""
+"""Cover-Streifen für die Tabellen: zeigt den mittleren Ausschnitt eines Covers in halber
+Höhe (Seitenverhältnis 2:1), wie es DJ-Programme in ihren Listen tun. DeckCover: das ganze Cover für die Decks."""
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Graphene
 
 import os
+import weakref
 
 import covers
 
@@ -60,3 +61,48 @@ class CoverStrip(Gtk.Widget):
         draw_w, draw_h = texture.get_width() * scale, texture.get_height() * scale
         rect = Graphene.Rect().init((width - draw_w) / 2, (height - draw_h) / 2, draw_w, draw_h)
         snapshot.append_texture(texture, rect)
+
+
+_deck_covers = weakref.WeakSet()
+
+
+class DeckCover(CoverStrip):
+    """Quadratisches Cover des geladenen Tracks; ohne Cover eine blasse Fläche mit Note."""
+    __gtype_name__ = "MediathekDeckCover"
+
+    def __init__(self, size):
+        super().__init__()
+        self._size, self._track = size, None
+        self.set_valign(Gtk.Align.CENTER)
+        self.add_css_class("deck-cover")
+        self._icon = Gtk.IconTheme.get_for_display(self.get_display()).lookup_icon(
+            "audio-x-generic-symbolic", None, size // 2, self.get_scale_factor(), Gtk.TextDirection.NONE, 0)
+        _deck_covers.add(self)
+
+    def do_measure(self, orientation, for_size):
+        return self._size, self._size, -1, -1
+
+    def show_track(self, track):
+        self._track = track
+        super().show_track(track)
+
+    def do_snapshot(self, snapshot):
+        if self._texture is not None:
+            CoverStrip.do_snapshot(self, snapshot)
+            return
+        color = self.get_color()
+        color.alpha = 0.08
+        width, height = self.get_width(), self.get_height()
+        snapshot.append_color(color, Graphene.Rect().init(0, 0, width, height))
+        color.alpha = 0.35
+        half = self._size / 2
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init((width - half) / 2, (height - half) / 2))
+        self._icon.snapshot_symbolic(snapshot, half, half, [color])
+        snapshot.restore()
+
+
+def refresh_decks():
+    """Cover der Decks neu laden (ein Cover wurde geändert oder kam nachträglich)."""
+    for cover in list(_deck_covers):
+        cover.show_track(cover._track)

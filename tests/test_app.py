@@ -12,6 +12,8 @@ import unittest
 import wave
 from xml.sax.saxutils import quoteattr
 
+import cairo
+
 import fieldsources
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -113,6 +115,21 @@ class Scenarios(unittest.TestCase):
 
     def test_read_tags(self):
         self.play("read_tags", {"title": fieldsources.FILE_TAGS})
+
+    def test_menus(self):
+        self.play("menus")
+
+    def test_traktor_direction(self):
+        self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
+        self.play("traktor_direction", traktor_nml=self.path("collection.nml"))
+
+    def test_cover_views(self):
+        cover = cairo.ImageSurface(cairo.FORMAT_RGB24, 300, 300)
+        cover.write_to_png(self.path("cover.png"))
+        self.play("cover_views")
+
+    def test_sync_over_tempo_change(self):
+        self.play("sync_over_tempo_change")
 
     def test_decks(self):
         self.play("decks")

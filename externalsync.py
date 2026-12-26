@@ -23,6 +23,7 @@ Zuordnung (nacheinander, der erste eindeutige Treffer zählt):
        ressource, Benutzerordner) spielt keine Rolle.
     c) Artist + Titel (gleiche Dauer vorausgesetzt), wenn der Dateiname nirgends passt
 """
+import math
 import datetime
 import plistlib
 import re
@@ -302,7 +303,12 @@ def playlist_nodes(data, track_for_rid):
 
 # ---------- Rekordbox ----------
 def grid_from_tempos(tempos, total):
-    """tempos: [(Inizio, Bpm, Battito)] -> Raster (konstant oder dynamisch) oder None."""
+    """tempos: [(Inizio, Bpm, Battito)] -> Raster (konstant oder dynamisch) oder None.
+
+    Jeder Eintrag beginnt auf einem Beat und gilt bis zum nächsten. Die Zeiten sind auf ms, die BPM auf zwei
+    Stellen gerundet, der letzte Beat eines Abschnitts passt also nie genau: Wie viele Beats
+    hineingehören, ergibt sich durch Runden (sonst bliebe kurz vor dem nächsten Abschnitt einer zu viel stehen,
+    und das Tempo spränge dort)."""
     tempos = sorted((t for t in tempos if t[1] > 0), key=lambda t: t[0])
     if not tempos:
         return None
@@ -311,12 +317,25 @@ def grid_from_tempos(tempos, total):
     if all(abs(bpm - first[1]) < 0.005 for _t, bpm, _b in tempos):
         return beatgrid.make_constant(first[1], first[0], downbeat)
     beats = []
-    for i, (start, bpm, _b) in enumerate(tempos):
-        end = tempos[i + 1][0] if i + 1 < len(tempos) else max(total, start + 60.0 / bpm)
-        n = 0
-        while start + n * 60.0 / bpm < end - 1e-6:
-            beats.append(start + n * 60.0 / bpm)
-            n += 1
+    for i, (start, bpm, battito) in enumerate(tempos):
+        period = 60.0 / bpm
+        if i + 1 == len(tempos):
+            count = max(1, math.ceil((max(total, start + period) - start) / period - 1e-6))
+        else:
+            end = tempos[i + 1][0]
+            exact = (end - start) / period
+            count = round(exact)
+            if 0.3 < exact % 1.0 < 0.7:                 # weder noch: Die Zählzeit des nächsten entscheidet
+                step = int(tempos[i + 1][2] or 1) - int(battito or 1)
+                count = next((n for n in (math.floor(exact), math.ceil(exact)) if (n - step) % 4 == 0), count)
+            if count < 1:                               # doppelter Eintrag an (fast) derselben Stelle
+                if exact < 0.3:
+                    continue
+                count = 1
+            rounding = 0.0015 + (end - start) * 0.006 / bpm
+            if abs(end - start - count * period) <= rounding:
+                period = (end - start) / count          # nur Rundung: gleichmäßig verteilen
+        beats += [start + n * period for n in range(count)]
     return beatgrid.make_dynamic(beats, downbeat) if len(beats) > 1 else None
 
 

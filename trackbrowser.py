@@ -11,7 +11,7 @@ import keys
 import matching
 import shortcuts
 import tips
-from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH
+from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH, refresh_decks
 from searchresults import SearchResults
 from dnd import DropIndicator, enable_header_drag, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMAT_LABELS, FORMATS, RATING_MAX, TRACK_COLORS,
@@ -1593,6 +1593,7 @@ class TrackBrowser(Gtk.Paned):
     def refresh_covers(self):
         """Cover der sichtbaren Zeilen neu laden (z. B. wenn cover.png erst nachträglich kam)."""
         covers.forget()
+        refresh_decks()
         for list_item in getattr(self, "_cover_items", []):
             track = list_item.get_item()
             if track is not None:

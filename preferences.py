@@ -1000,7 +1000,7 @@ class PreferencesWindow(Gtk.Window):
 
         def traktor_found():
             found = traktorsync.find_nml("")
-            return f"wird beim Abgleich in beide Richtungen gefunden: {found}" if found else None
+            return f"wird beim Abgleich gefunden: {found}" if found else None
 
         heading("Mediathek")
         line("Basis-Pfad", self._folder, "library", lambda _e: self._on_browse(None),

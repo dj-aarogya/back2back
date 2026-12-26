@@ -385,6 +385,18 @@ def save_embedded_cover(data, folder):
         return False
 
 
+def store_cover(source, path, base=""):
+    """Das Titelbild aus den Tags von `source` als cover.png neben die Datei `path` legen, falls dort noch
+    keines ist. base: Basis-Pfad, wenn Dateien dorthin kopiert und dort verwaltet werden; dann
+    entsteht außerhalb davon nichts (etwa im Download-Ordner, wenn das Kopieren scheiterte).
+    True, wenn ein Cover geschrieben wurde."""
+    folder = os.path.dirname(path)
+    if base and not _inside(path, base) or os.path.exists(os.path.join(folder, "cover.png")):
+        return False
+    cover = read_cover(source)
+    return bool(cover) and save_embedded_cover(cover, folder)
+
+
 # ---------- Kopieren in die Ordnerstruktur ----------
 def sanitize(name, fallback):
     """Dateisystemtauglicher Name: kein "/" und keine Steuerzeichen, keine Punkte/Leerzeichen am Rand."""
@@ -547,7 +559,7 @@ def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=N
 # ---------- Import ----------
 def import_paths(paths, library, default_format="file", library_folder="",
                  artist_exceptions=artistnames.DEFAULT_EXCEPTIONS, save_covers=True,
-                 progress=None, cancelled=None):
+                 cover_base="", progress=None, cancelled=None):
     """Legt Tracks für die Dateien an (noch nicht in `library` eingetragen).
 
     `default_format` ist das Format des Exemplars, wenn weder Composer noch Sort Composer eines
@@ -559,7 +571,8 @@ def import_paths(paths, library, default_format="file", library_folder="",
     Titel (siehe artistnames; mehrdeutige Trenner wie "&" nur bei bereits bekannten Künstlern).
 
     Fehlt im Ordner der Datei (nach dem Kopieren: im Zielordner) eine cover.png, wird das in den
-    Tags eingebettete Titelbild dort als cover.png abgelegt.
+    Tags eingebettete Titelbild dort als cover.png abgelegt; ist library_folder oder cover_base gesetzt, nur
+    darunter (siehe store_cover).
 
     Gibt ein ImportResult zurück: tracks (alle Tracks zu den Pfaden in Reihenfolge), new (davon neu
     angelegte), have_tags (mutagen vorhanden), problems (Fehlermeldungen), covers (Anzahl neu
@@ -617,11 +630,8 @@ def import_paths(paths, library, default_format="file", library_folder="",
                 if dest != path:
                     track.origin = path
                     track.path = dest
-        if ok and save_covers:                       # Cover aus den Tags, falls noch keines da ist
-            cover = read_cover(path) if not os.path.exists(
-                os.path.join(os.path.dirname(track.path), "cover.png")) else None
-            if cover and save_embedded_cover(cover, os.path.dirname(track.path)):
-                covers += 1
+        if ok and save_covers and store_cover(path, track.path, library_folder or cover_base):
+            covers += 1
         new.append(track)
         tracks.append(track)
         known[path] = track

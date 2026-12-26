@@ -17,6 +17,7 @@ import bisect
 import math
 
 FACTORS = (1.0, 2.0, 0.5)
+SAME_TEMPO = 0.03               # so weit (Anteil) dürfen Beat-Längen um ein gemeinsames Tempo schwanken
 LOCAL_SPAN = 4                  # Beats, über die local_bpm das Tempo an einer Stelle mittelt
 
 
@@ -55,11 +56,22 @@ def beat_length(grid, t):
 
 def local_bpm(grid, t, span=LOCAL_SPAN):
     """Tempo (BPM) an der Stelle t: bei einem dynamischen Raster aus den Beats um t herum (über
-    `span` Beats gemittelt, damit auf ms gerundete Beat-Zeiten nicht zittern), sonst das des Rasters."""
+    `span` Beats gemittelt, damit auf ms gerundete Beat-Zeiten nicht zittern), sonst das des Rasters.
+
+    Gemittelt wird nur, was zusammenpasst: An einem Tempowechsel zählen die Beats des Abschnitts, in dem t
+    liegt, und ein einzelner kürzerer oder längerer Beat an der Naht zählt nicht als Tempo."""
     beats = grid.get("beats")
     if not beats or len(beats) < 2:
         return grid["bpm"]
     phase = beat_phase(grid, t)
+    i = max(0, min(int(math.floor(phase)), len(beats) - 2))
+    around = [beats[j + 1] - beats[j] for j in range(max(0, i - 2), min(len(beats) - 1, i + 3))]
+    middle = sorted(around)[len(around) // 2]
+    if middle <= 0:
+        return grid["bpm"]
+    if max(around) - min(around) > 2 * SAME_TEMPO * middle:      # Naht: nur die passenden Beats
+        fitting = [d for d in around if abs(d - middle) <= SAME_TEMPO * middle]
+        return 60.0 * len(fitting) / sum(fitting)
     seconds = time_at_phase(grid, phase + span / 2.0) - time_at_phase(grid, phase - span / 2.0)
     return 60.0 * span / seconds if seconds > 0 else grid["bpm"]
 

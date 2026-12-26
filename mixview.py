@@ -20,7 +20,7 @@ from gi.repository import Gdk, Gtk, GLib, GObject, Pango
 
 import analysis
 import beatsync
-import covers
+import coverstrip
 import keys
 import minidecks
 from deckcontrols import DeckControls
@@ -56,6 +56,7 @@ def _install_css():
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         _css_done = True
+COVER_SIZE = 84                 # Cover neben den Wellenformen (Pixel), so hoch wie beide
 MINI_INTERVAL = 0.08            # s: so oft frischt die schmale Leiste Zeit und Übersicht auf
 RATE_DELAY = 60                 # ms: Fader-Bewegungen gesammelt an den Player geben
 
@@ -158,7 +159,7 @@ class DeckStrip(Gtk.Box):
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
         self._play, self._cue = self.make_play_button(), self.make_cue_button()
-        self._cover = Gtk.Image(pixel_size=28, icon_name="audio-x-generic-symbolic")
+        self.covers = [coverstrip.DeckCover(COVER_SIZE)]    # dazu das der schmalen Leiste
         self._title = Gtk.Label(xalign=0, hexpand=True, width_chars=5, ellipsize=Pango.EllipsizeMode.END)
         self.remaining = False                   # Restzeit statt gespielter Zeit (setzt MixView)
         self._on_remaining = on_remaining
@@ -200,7 +201,7 @@ class DeckStrip(Gtk.Box):
                 widget.set_tooltip_text("Tempo ändern nicht möglich: GStreamer-Element „scaletempo“ fehlt")
         self.keylock.connect("toggled", self._on_keylock)
 
-        for widget in (self._play, self._cue, self._cover, self._title, self._time,
+        for widget in (self._play, self._cue, self._title, self._time,
                        DeckControls(deck, player), self.keylock):        # select: am Crossfader
             head.append(widget)
 
@@ -221,8 +222,13 @@ class DeckStrip(Gtk.Box):
         zoom = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         zoom.connect("scroll", self._on_zoom_scroll, on_zoom)
         self.view.add_controller(zoom)
-        parts = (head, self.overview, self.view)
-        for widget in (reversed(parts) if index else parts):
+        waves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+        for widget in ((self.view, self.overview) if index else (self.overview, self.view)):
+            waves.append(widget)
+        body = Gtk.Box(spacing=6)                # links das Cover, daneben beide Wellenformen
+        body.append(self.covers[0])
+        body.append(waves)
+        for widget in ((body, head) if index else (head, body)):
             content.append(widget)
         self.append(content)
         self.append(self.pitch)
@@ -638,11 +644,8 @@ class DeckStrip(Gtk.Box):
         for label in self._titles:
             label.set_label(text)
             label.set_tooltip_text(text)
-        texture = covers.load_texture(track.cover_path()) if track is not None else None
-        if texture is not None:
-            self._cover.set_from_paintable(texture)
-        else:
-            self._cover.set_from_icon_name("audio-x-generic-symbolic")
+        for cover in self.covers:
+            cover.show_track(track)
         for view in self._views:
             view.set_data(None, 0.0)
             view.message = "" if track is None else "Wellenform wird berechnet …"

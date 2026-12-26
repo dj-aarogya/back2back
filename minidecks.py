@@ -10,6 +10,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk, GObject, Pango
 
 import tips
+from coverstrip import DeckCover
 from waveform import WaveformView
 
 SHARED = GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE
@@ -28,6 +29,8 @@ class MiniDeck(Gtk.Box):
         tips.bind(self.select, "switch_deck")
         self.play, self.cue = strip.make_play_button(), strip.make_cue_button()
         self.sync = tips.bind(Gtk.ToggleButton(label="S"), "sync")
+        self.cover = DeckCover(34)
+        strip.covers.append(self.cover)
         self.title = Gtk.Label(xalign=0, hexpand=True, width_chars=5, max_width_chars=5,
                                ellipsize=Pango.EllipsizeMode.END)
         self.time = strip.make_time_label()
@@ -42,7 +45,7 @@ class MiniDeck(Gtk.Box):
         middle.append(self.overview)
         for button in (self.play, self.cue, self.sync):
             button.set_valign(Gtk.Align.CENTER)
-        for widget in (self.select, self.play, self.cue, self.sync, middle):
+        for widget in (self.select, self.play, self.cue, self.sync, self.cover, middle):
             self.append(widget)
         strip.watch_touch(self, on_activate)
         if on_drop is not None:

@@ -13,9 +13,11 @@ from models import Copy
 
 try:
     import mutagen
+    import mutagen.flac
 except ImportError:
     mutagen = None
 
+PNG = importer.PNG_SIGNATURE + b"Test"
 PRIMARY = ("rating", "title", "genre", "artists", "physical.label", "musical_key")
 
 
@@ -68,6 +70,27 @@ class FileTags(unittest.TestCase):
     def test_fresh_import_agrees_with_the_tags(self):
         changes, notes, _stamps, _unchanged, problems = self.read()
         self.assertEqual((changes, notes["kept"], notes["other"], len(problems)), ([], [], {}, 1))
+
+    def test_no_cover_outside_the_managed_folder(self):
+        """Verwaltet Back2Back einen Basis-Pfad, bleibt der Quellordner unberührt, auch wenn das Kopieren scheitert."""
+        file = mutagen.File(self.files[1])
+        picture = mutagen.flac.Picture()
+        picture.data, picture.type, picture.mime = PNG, 3, "image/png"
+        file.add_picture(picture)
+        file.save()
+        beside = os.path.join(self.folder, "cover.png")
+        base = os.path.join(self.folder, "basis")
+        self.assertEqual(importer.import_paths([self.files[1]], {}, library_folder=base).covers, 1)
+        self.assertFalse(os.path.exists(beside))
+        blocked = os.path.join(self.folder, "datei")
+        with open(blocked, "w", encoding="utf-8"):
+            pass
+        result = importer.import_paths([self.files[1]], {}, library_folder=os.path.join(blocked, "x"))
+        self.assertEqual((result.covers, len(result.problems)), (0, 1))
+        self.assertEqual(importer.import_paths([self.files[1]], {}, cover_base=base).covers, 0)
+        self.assertFalse(os.path.exists(beside))
+        self.assertEqual(importer.import_paths([self.files[1]], {}).covers, 1)      # ohne Basis-Pfad: daneben
+        self.assertTrue(os.path.exists(beside))
 
     def test_only_changed_files_are_read(self):
         stamps = self.read()[2]

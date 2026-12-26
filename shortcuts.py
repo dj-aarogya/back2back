@@ -65,8 +65,7 @@ SHORTCUTS = [
     ("Vinyl-Aufnahmen übernehmen", [], "take_recordings"),
     ("Neuer Track", ["<Control>n"], "new_track"),
     ("Mit Rekordbox abgleichen", [], "sync_rekordbox"),
-    ("Von Traktor übernehmen", [], "sync_traktor"),
-    ("Mit Traktor abgleichen (beide Richtungen)", [], "sync_traktor_both"),
+    ("Mit Traktor abgleichen", [], "sync_traktor"),
     ("Mit iTunes abgleichen", [], "sync_itunes"),
     ("Mit Mixxx abgleichen", [], "sync_mixxx"),
     ("Mit Tidal abgleichen", [], "sync_tidal"),
@@ -93,7 +92,7 @@ def primary(key):
 # Aktionen der Menüs -> Programmteil (firstrun.PARTS) oder None; ungenutzte Teile: Kürzel ohne Wirkung
 MENU = {"import_files": None, "import_folders": None, "take_purchases": "purchases",
         "take_recordings": "recordings", "new_track": None, "sync_rekordbox": "rekordbox",
-        "sync_traktor": "traktor", "sync_traktor_both": "traktor", "sync_itunes": "itunes",
+        "sync_traktor": "traktor", "sync_itunes": "itunes",
         "sync_mixxx": "mixxx", "sync_tidal": "tidal", "sync_navidrome": "navidrome",
         "sync_network": "network", "find_missing": None, "read_tags": None, "sync_discogs": None,
         "export_usb": "usb", "export_m3u": None}

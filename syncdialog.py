@@ -39,14 +39,27 @@ def _label(text="", **props):
     return Gtk.Label(label=text, xalign=0, wrap=True, **props)
 
 
+def direction_row(name, both, on_switch):
+    """Zeile „Richtung“ für den Kopf eines Abgleichfensters; on_switch(Fenster, beide Richtungen?)."""
+    row = Gtk.Box(spacing=8)
+    row.append(Gtk.Label(label="Richtung"))
+    choice = Gtk.DropDown.new_from_strings([f"nur von {name} übernehmen", "beide Richtungen abgleichen"])
+    choice.set_selected(1 if both else 0)
+    choice.connect("notify::selected", lambda d, _p: on_switch(row.get_root(), d.get_selected() == 1))
+    row.append(choice)
+    row.choice = choice
+    return row
+
+
 class SyncWindow(Gtk.Window):
     """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
 
     def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None,
-                 rekordbox=None, existing_playlists=None, open_sources=None, problems=(), unchanged=0):
+                 rekordbox=None, existing_playlists=None, open_sources=None, problems=(), unchanged=0,
+                 direction=None):
         """existing_playlists: Baum des vorhandenen Import-Ordners (Format von storage) oder None;
         open_sources(Fenster, danach): die Einstellungen auf der Seite „Quellen“ öffnen.
-        problems, unchanged: bei Datei-Tags nicht lesbare Dateien und Zahl der übersprungenen."""
+        direction: Zeile für den Kopf (direction_row); problems, unchanged: bei Datei-Tags nicht lesbare Dateien und Zahl der übersprungenen."""
         super().__init__(title="Tags neu einlesen" if kind == fieldsources.FILE_TAGS else
                          f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
         self.set_default_size(640, -1)
@@ -63,6 +76,8 @@ class SyncWindow(Gtk.Window):
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
+        if direction is not None:
+            box.append(direction)
         self._summary = _label()
         box.append(self._summary)
 
@@ -461,6 +476,7 @@ TRAKTOR_XML_SETTING, TRAKTOR_MTIME_SETTING, TRAKTOR_AUTO_SETTING = "traktor_nml"
 XML_KEYS = {"rekordbox": (XML_SETTING, MTIME_SETTING, AUTO_SETTING),
             "traktor": (TRAKTOR_XML_SETTING, TRAKTOR_MTIME_SETTING, TRAKTOR_AUTO_SETTING),
             "itunes": (ITUNES_XML_SETTING, ITUNES_MTIME_SETTING, ITUNES_AUTO_SETTING)}
+TRAKTOR_BOTH_SETTING = "traktor_both"    # Abgleich mit Traktor: in beide Richtungen (sonst nur übernehmen)
 # iTunes schreibt die XML bei jeder Wiedergabe neu, Traktor die collection.nml bei jedem Beenden:
 # das Fenster käme fast bei jedem Start
 AUTO_DEFAULTS = {"rekordbox": "ask", "traktor": "off", "itunes": "off"}
@@ -492,7 +508,7 @@ def xml_is_newer(settings, kind="rekordbox"):
 
 
 def start(win, kind, library, show_info, on_apply, settings=None, existing_playlists=None,
-          path=None, auto=False, on_unchanged=None, on_agreed=None, open_sources=None):
+          path=None, auto=False, on_unchanged=None, on_agreed=None, open_sources=None, direction=None):
     """Fragt nach der XML-Datei (oder nimmt path), liest und ordnet zu und zeigt die Vorschau.
 
     on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen;
@@ -559,7 +575,7 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                                 settings=settings, itunes=data if kind == "itunes" else None,
                                 rekordbox=rekordbox,
                                 existing_playlists=existing_playlists(kind) if existing_playlists else None,
-                                open_sources=open_sources)
+                                open_sources=open_sources, direction=direction)
 
             def ready(error):
                 if error is not None:

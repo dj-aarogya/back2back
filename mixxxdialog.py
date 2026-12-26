@@ -278,9 +278,9 @@ class MixxxWindow(Gtk.Window):
     Playlists im Format von mixxxsync.plan."""
 
     def __init__(self, parent, library, make_tree, playlists_of, mdata, base, settings, on_apply, is_running,
-                 existing_import=None, side=MIXXX):
+                 existing_import=None, side=MIXXX, direction=None):
         n = side.name
-        super().__init__(title=f"Mit {n} abgleichen" + (" (beide Richtungen)" if side is not MIXXX else ""),
+        super().__init__(title=f"Mit {n} abgleichen",
                          transient_for=parent, modal=True)
         self.side = side
         self.set_default_size(720, -1)
@@ -291,6 +291,8 @@ class MixxxWindow(Gtk.Window):
         self._existing_import = existing_import
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
+        if direction is not None:                       # Zeile „Richtung“ (syncdialog.direction_row)
+            box.append(direction)
         first = not base.get("tracks")
         box.append(_label(f"{side.source_label}: {mdata.path}" + (
             "\nErster Abgleich: Wo eine Seite leer ist, füllt die andere sie; wo beide etwas haben, "

@@ -27,6 +27,24 @@ def make_dynamic(beats, downbeat=0):
             "beats": beats}
 
 
+def without_extra_beats(grid):
+    """Dynamisches Raster ohne überzählige Beats: solche, die dichter als ein halber Beat vor dem nächsten
+    stehen. Bis 0.2.0-beta.4 entstanden sie beim Übernehmen aus Rekordbox vor Tempowechseln."""
+    if not is_dynamic(grid):
+        return grid
+    beats, kept = grid["beats"], []
+    for i, t in enumerate(beats):
+        if 0 < i < len(beats) - 1:
+            gap = beats[i + 1] - t
+            after = beats[i + 2] - beats[i + 1] if i + 2 < len(beats) else gap
+            if gap < 0.5 * (t - beats[i - 1]) and gap < 0.5 * after:
+                continue
+        kept.append(t)
+    if len(kept) == len(beats):
+        return grid
+    return {**grid, "beats": kept}
+
+
 def is_dynamic(grid):
     return bool(grid and grid.get("beats"))
 

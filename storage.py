@@ -11,6 +11,7 @@ import threading
 
 from gi.repository import GLib
 
+import beatgrid
 import smooth
 from models import Copy, Cue, Track, normalize_genres, split_comment_tags
 from externalsync import IMPORT_FOLDERS
@@ -214,7 +215,8 @@ def load(path, sidebar):
                 props["tags"], props["comment"] = normalize_genres(";".join(tags)), rest
         copies = [Copy.from_dict(c) for c in entry.get("copies", [])]
         cues = [Cue.from_dict(c) for c in entry.get("cues", [])]
-        track = Track(int(entry["id"]), uid=entry.get("uid"), copies=copies, grid=entry.get("grid"),
+        track = Track(int(entry["id"]), uid=entry.get("uid"), copies=copies,
+                      grid=beatgrid.without_extra_beats(entry.get("grid")),
                       cues=cues, seen=entry.get("seen"), **props)
         library[track.id] = track
 
