@@ -265,8 +265,7 @@ def on_activate(app):
                 tagged.append((track.tag_list(), track.id))
             for copy in track.copies:
                 if copy.status == "owned":
-                    date = copy.date_purchased or track.date_added      # ohne Kaufdatum: Hinzugefügt
-                    owned.append((copy.format, date, track.id))
+                    owned.append((copy.format, track.copy_date(copy), track.id))
                     if not track.path and copy.format in UNDIGITIZED_SOURCES:
                         ids = undigitized.setdefault(copy.format, [])
                         if track.id not in ids:

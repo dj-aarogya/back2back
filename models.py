@@ -374,19 +374,21 @@ class Track(GObject.Object):
         import covers                                   # zwischengespeichert je Ordner
         return covers.cover_in(os.path.dirname(self.path))
 
+    def copy_date(self, copy):
+        """Datum eines Exemplars für die Listen je Format: das Kaufdatum. Bei Dateien ersatzweise das
+        Hinzufügedatum; bei Tonträgern sagt das nur, wann sie erfasst wurden."""
+        return copy.date_purchased or (self.date_added if copy.format == "file" else "")
+
     def acquisition_dates(self):
-        """Erwerbsdaten des Tracks: Kaufdatum jedes Exemplars im Besitz (ohne Kaufdatum das
-        Hinzufügedatum). Gibt es keines, gilt das Hinzufügedatum des Tracks; nur gesuchte Tracks
-        haben keines."""
+        """Erwerbsdaten des Tracks für „Mediathek“ und „Favoriten“: die Kaufdaten der Exemplare im
+        Besitz (ist keines mehr da, die der abgegebenen). Gibt es keines, gilt das Hinzufügedatum,
+        sofern der Track eine Datei hat. Nur gesuchte Tracks haben keines."""
         if self.is_wanted():
             return []
-        dates = []
-        for copy in self.copies:
-            if copy.status == "owned":
-                date = copy.date_purchased or self.date_added
-                if date and date not in dates:
-                    dates.append(date)
-        if not dates and self.date_added:
+        copies = [c for c in self.copies if c.status == "owned"] or \
+            [c for c in self.copies if c.status != "wanted"]
+        dates = list(dict.fromkeys(c.date_purchased for c in copies if c.date_purchased))
+        if not dates and self.date_added and (self.path or not copies or any(c.format == "file" for c in copies)):
             dates.append(self.date_added)
         return dates
 

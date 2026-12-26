@@ -57,7 +57,7 @@ class Item(GObject.Object):
           "folder"   Playlist-Ordner (hat Kinder, vom Nutzer angelegt)
           "playlist" Playlist (track_ids = Referenzen auf Tracks)
           "group"    abgeleiteter Datumsordner (Jahr, Monat; hat Kinder)
-          "entry"    abgeleitetes Blatt (Tag oder "Ohne Datum")
+          "entry"    abgeleitetes Blatt (Tag, "Ohne Datum" oder "Ohne Kaufdatum")
     """
     title = GObject.Property(type=str)
     icon = GObject.Property(type=str, default="")
@@ -1050,7 +1050,8 @@ class SourceList(Gtk.ListView):
         wanted:       Track-ids mit gesuchtem Exemplar: Liste „Wunschliste“ ganz oben in der Mediathek
         tag_specs:    Inhalt der Source „Tags“: Listen je Tag (autolists.tag_nodes)
         locations:    Standorte unter „Inventar“ (Namen); danach immer „Ohne Standort“
-        Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum". Die Auswahl in der
+        Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum", bei
+        Tonträgern in "Ohne Kaufdatum" (siehe Track.copy_date). Die Auswahl in der
         Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
         selected = self.selected_item()
@@ -1093,7 +1094,8 @@ class SourceList(Gtk.ListView):
                     if y["rest"]:
                         self._add_node(y_item, "Ohne Monat", "entry", track_ids=y["rest"])
                 if rest:
-                    self._add_node(src, "Ohne Datum", "entry", track_ids=rest)
+                    self._add_node(src, "Ohne Datum" if key == "file" else "Ohne Kaufdatum", "entry",
+                                   track_ids=rest)
 
             gone_src = self.sources.get(GONE)
             if gone_src is not None:

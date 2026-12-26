@@ -34,6 +34,8 @@ verfügbar.
   Exemplare abgibt, leert ihren Standort; ein Stapel zum Verkaufen ist danach leer. Die Liste
   der Standorte teilt der Netzwerk-Abgleich mit den anderen Geräten.
 - Sidebar mit automatischen Listen, unter anderem:
+  - je Format nach Kaufdatum; Tonträger ohne stehen unter „Ohne Kaufdatum“, bei Dateien zählt ersatzweise das
+    Hinzufügedatum,
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,
   - die „Wunschliste“ für gesuchte Tracks,
