@@ -2522,6 +2522,29 @@ def on_activate(app):
 
     browser.connect("deck-requested", on_deck_requested)
 
+    def on_track_activated(_w, track):
+        """Doppelklick: in Deck A laden, läuft es, in Deck B. Ein laufendes Deck wird nie ersetzt, außer
+        bei nur einem Deck. Ob es gleich losgeht, sagt die Einstellung „deck_autoplay“."""
+        if not track.path or not os.path.isfile(track.path):
+            show_info("Keine Audiodatei", "Der Track hat keine (auffindbare) Audiodatei.")
+            return
+        two = mix_view is not None and mix_view.two
+        running = [p.mode == "playing" for p in players[:2 if two else 1]]
+        if two and all(running):
+            show_info("Beide Decks laufen", "Halte ein Deck an, oder lade den Track per Rechtsklick → "
+                                            "„In Deck A/B öffnen“ in ein laufendes.")
+            return
+        index = running.index(False) if two else 0
+        autoplay = settings.get("deck_autoplay", "off")
+        play = autoplay == "always" or autoplay == "alone" and not (two and any(running))
+        target = players[index]
+        if target.track is not track:
+            target.play_track(track, start=decks[index].load_start(track), play=play)
+        elif play and target.mode != "playing":
+            target.toggle()
+        if mix_view is not None:
+            mix_view.set_active(index)
+
     def load_selected(index):
         tracks = browser._selected_tracks()
         if tracks:
@@ -2699,7 +2722,7 @@ def on_activate(app):
         shortcuts.pretty(k) for k in shortcut_manager.keys_of(name)))
     browser.connect("delete-requested", on_delete_requested)
     browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
-    browser.connect("track-activated", lambda w, t: players[active["index"]].play_track(t))
+    browser.connect("track-activated", on_track_activated)
 
     # „Passend“: Bezug ist das laufende Deck (Regel in matching.Follower); geprüft wird nur,
     # solange „Passend“ an ist. Das Tempo zählt auf 0,1 BPM, damit Pitch-Bewegungen nicht bei

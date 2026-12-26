@@ -42,7 +42,7 @@ FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "
                 "seen": "Stand mit den Hauptquellen"}
 # Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
 SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
-                   "deck_analyze_key", "deck_loop_beats", "deck_snap", "default_format",
+                   "deck_analyze_key", "deck_autoplay", "deck_loop_beats", "deck_snap", "default_format",
                    "delete_files", "expert_mode", "export_copy", "export_sync", "field_ignore",
                    "field_sources", "hidden_sources",
                    "inventory_locations", "key_format",

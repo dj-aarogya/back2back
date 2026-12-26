@@ -1,7 +1,7 @@
 """Kleine Ergebnisliste der Suche über mehrere Sources: Cover, Titel, Artist, Album.
 
 Die Liste sitzt zwischen Suchfeld und Track-Tabelle. Aus ihr lassen sich Tracks wie aus der
-Tabelle auf Playlists der Sidebar ziehen; Doppelklick spielt ab, der Rechtsklick bietet
+Tabelle auf Playlists der Sidebar ziehen; Doppelklick lädt sie ins Deck, der Rechtsklick bietet
 Eigenschaften und "Datei anzeigen".
 """
 import gi

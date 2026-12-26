@@ -48,6 +48,10 @@ def _loop_label(beats):
     return {0.125: "1/8", 0.25: "1/4", 0.5: "1/2"}.get(beats, f"{beats:g}")
 
 
+# Was nach einem Doppelklick auf einen Track geschieht (Einstellung „deck_autoplay“)
+AUTOPLAY = (("off", "nur laden"), ("alone", "abspielen, wenn kein anderes Deck läuft"), ("always", "immer abspielen"))
+
+
 def _note(text):
     label = Gtk.Label(label=text, xalign=0, wrap=True)
     label.add_css_class("dim-label")
@@ -1190,7 +1194,14 @@ class PreferencesWindow(Gtk.Window):
         self._analyze_key = Gtk.CheckButton(
             label="„Analysieren“ bestimmt die Tonart, wenn ein Track noch keine hat",
             active=bool(settings.get("deck_analyze_key", True)))
-        return _page(self._snap, row, self._analyze_key,
+        self._autoplay = Gtk.DropDown.new_from_strings([label for _k, label in AUTOPLAY])
+        chosen = settings.get("deck_autoplay", "off")
+        self._autoplay.set_selected(next((i for i, (k, _l) in enumerate(AUTOPLAY) if k == chosen), 0))
+        self._autoplay.set_tooltip_text("Ein Doppelklick lädt in Deck A, läuft es, in Deck B.")
+        play_row = Gtk.Box(spacing=8)
+        play_row.append(Gtk.Label(label="Nach Doppelklick auf einen Track"))
+        play_row.append(self._autoplay)
+        return _page(play_row, self._snap, row, self._analyze_key,
                      _note("„Tonart analysieren“ im Deck ersetzt eine vorhandene Tonart immer."))
 
     def _colors_page(self, settings):
@@ -1343,6 +1354,7 @@ class PreferencesWindow(Gtk.Window):
             **self._navidrome_values(),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
+            "deck_autoplay": AUTOPLAY[self._autoplay.get_selected()][0],
             "deck_snap": self._snap.get_active(),
             "deck_analyze_key": self._analyze_key.get_active(),
             "deck_loop_beats": LOOP_SIZES[self._loop_sizes.get_selected()],
