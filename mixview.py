@@ -56,6 +56,7 @@ def _install_css():
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         _css_done = True
+MINI_INTERVAL = 0.08            # s: so oft frischt die schmale Leiste Zeit und Übersicht auf
 RATE_DELAY = 60                 # ms: Fader-Bewegungen gesammelt an den Player geben
 
 
@@ -855,6 +856,7 @@ class MixView(Gtk.Box):
         self.append(self.mini)
         self._large = (tracks, side)             # dazu der Crossfader bei zwei Decks (_show_mode)
         self.minimized = bool(minimized)
+        self._mini_due = 0.0                     # nächstes Auffrischen der schmalen Leiste (monotonic)
         # Details aufgeklappt (auch per Taste): dazu gehören die großen Decks
         self._details.connect("toggled", lambda b: b.get_active() and self.set_minimized(False))
 
@@ -971,6 +973,7 @@ class MixView(Gtk.Box):
         self.minimized = on
         if on:
             self._details.set_active(False)
+        self._mini_due = 0.0
         self._show_mode()
         self.emit("minimized-changed", on)
 
@@ -1216,7 +1219,10 @@ class MixView(Gtk.Box):
                                      for i, strip in enumerate(self.strips)):
             self._show_sync()
         if self.get_mapped() and self.minimized:
-            self.mini.tick()
+            now = time.monotonic()
+            if now >= self._mini_due:            # ohne laufenden Ausschnitt genügt das; schont langsame Rechner
+                self._mini_due = now + MINI_INTERVAL
+                self.mini.tick()
         elif self.get_mapped():
             for strip in self.strips:
                 if strip.get_visible():
