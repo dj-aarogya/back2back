@@ -16,15 +16,21 @@ Ohne GTK, damit die Logik testbar ist. Ablauf:
     3. plan_itunes() / plan_rekordbox() / plan_traktor()   Änderungen berechnen (noch nichts verändert)
     4. Change.apply()                     Änderungen ausführen (nach Vorschau und Sicherung)
 
-Zuordnung (nacheinander, der erste eindeutige Treffer zählt):
-    a) gespeicherte Kennung der Quelle (itunes_id / rekordbox_id) - beim wiederholten Abgleich
-    b) Dateipfad: je mehr Pfadanteile von hinten übereinstimmen, desto besser. Verglichen wird mit
-       dem Pfad und dem Ursprungspfad (origin) des Tracks. Der Anfang des Pfades (Laufwerk, Netz-
-       ressource, Benutzerordner) spielt keine Rolle.
-    c) Artist + Titel (gleiche Dauer vorausgesetzt), wenn der Dateiname nirgends passt
+Zuordnung (match): Jeder Eintrag gehört zu höchstens einem Track, die sichersten Treffer werden zuerst
+vergeben. Absteigend:
+    a) Dateipfad: Datei und mindestens zwei Ordner gleich. Verglichen wird mit dem Pfad und dem
+       Ursprungspfad (origin) des Tracks. Der Anfang des Pfades (Laufwerk, Netzressource,
+       Benutzerordner) spielt keine Rolle.
+    b) gespeicherte Kennung der Quelle (itunes_id / rekordbox_id), wenn das Album nicht widerspricht
+    c) Datei und Ordner gleich
+    d) Album und Titel gleich, oder derselbe Pfad mit anderer Dateiendung
+    e) Dateiname oder Artist und Titel, dazu die Dauer, wenn das Album offen ist
+Bei anderem Album oder abweichender Dauer entscheidet der Nutzer (ambiguous). Ist der Track schon an einen
+besseren Eintrag vergeben, zählt der übrige nur für Playlists (extras).
 """
 import math
 import datetime
+import os
 import plistlib
 import re
 import unicodedata
@@ -764,70 +770,190 @@ class MatchResult:
     matched: dict                      # rid -> (Track, Güte, Art)
     ambiguous: list                    # [(Record, [Track, …])]
     unmatched: list                    # [Record]
+    extras: list = field(default_factory=list)   # [(Record, Track, Grund)]: Ein anderer Eintrag passt besser
+    stale: list = field(default_factory=list)    # Tracks, deren gemerkte Kennung zu einem anderen gehört
+
+    def track_ids(self):
+        """rid -> Track-ID, auch für überzählige Einträge: Playlists führen zum selben Track."""
+        return {**{rec.rid: t.id for rec, t, _why in self.extras},
+                **{rid: t.id for rid, (t, _s, _h) in self.matched.items()}}
 
 
 ID_FIELD = {"itunes": "itunes_id", "rekordbox": "rekordbox_id"}
+
+# Wie sicher ein Eintrag zu einem Track gehört. Unterhalb von SURE entscheidet der Nutzer
+PATH, KNOWN, FOLDER, SONG, LIKELY, UNSURE = 6, 5, 4, 3, 2, 1
+SURE = LIKELY
+HOW = {PATH: "Pfad", KNOWN: "Kennung", FOLDER: "Pfad", SONG: "Album/Titel", LIKELY: "Artist/Titel"}
 
 
 def _duration_ok(a, b):
     return a > 0 and b > 0 and abs(a - b) <= DURATION_TOLERANCE
 
 
+_WORDS = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def _words(text):
+    return _WORDS.sub(" ", _norm(text)).strip()
+
+
+def _same_album(a, b):
+    """1 gleiches Album, -1 ein anderes, 0 offen (fehlt oder nur ein Zusatz wie „EP“, „(Remastered)“)."""
+    a, b = _words(a), _words(b)
+    if not a or not b:
+        return 0
+    if a == b:
+        return 1
+    short, long = sorted((a, b), key=len)
+    rest = long[len(short) + 1:]
+    return 0 if long.startswith(short + " ") and not any(c.isdigit() for c in rest) else -1
+
+
+def _stem(name):
+    return name.rsplit(".", 1)[0]
+
+
+class _Entry:
+    """Vergleichswerte eines Tracks oder Records."""
+
+    def __init__(self, item, paths):
+        self.item = item
+        self.paths = [s for s in map(segments, paths) if s]
+        self.stems = [s[:-1] + [_stem(s[-1])] for s in self.paths]
+        self.title = _words(item.title) or _norm(item.title)
+        # Fehlt der Artist, gilt der Album-Interpret
+        self.artists = {_words(a) for a in (item.artist, item.album_artist) if a}
+        self.artist = _words(item.artist or item.album_artist)
+
+
+def _fit(rec, track):
+    """Wie gut passt der Eintrag zum Track? Tupel zum Vergleichen (zuerst die Stufe), None: gar nicht."""
+    r, t = rec.item, track.item
+    path = max((common_suffix(a, b) for a in rec.paths for b in track.paths), default=0)
+    stem = max((common_suffix(a, b) for a in rec.stems for b in track.stems), default=0)
+    id_attr = ID_FIELD.get(r.source)
+    known = bool(id_attr and r.ext_id and getattr(t, id_attr) == r.ext_id)
+    length = 1 if _duration_ok(r.duration, t.duration) else -1 if r.duration > 0 and t.duration > 0 else 0
+    album = _same_album(r.album, t.album)
+    title = bool(rec.title) and rec.title == track.title
+    artist = 2 if rec.artist and rec.artist == track.artist else int(bool(rec.artists & track.artists))
+    if path >= 3:
+        level = PATH
+    elif known and album >= 0:
+        level = KNOWN
+    elif path == 2 and length >= 0 and album >= 0:
+        level = FOLDER
+    elif album == 1 and title and t.path and length >= 0 or stem >= 3 and length >= 0:
+        level = SONG
+    elif known and (title or path or length == 1):
+        level = LIKELY
+    elif length == 1 and album == 0 and (path or title and artist == 2):
+        level = LIKELY
+    elif title and artist and (length == 1 or album == 1 and t.path):
+        level = UNSURE                               # anderes Album, oder die Dauer passt nicht
+    else:
+        return None
+    number = bool(r.number) and _norm(r.number) == _norm(t.number)
+    return level, path, path > 0 or _suffix(r.path) == _suffix(t.path), album, artist, number, known, length, stem
+
+
+def _suffix(path):
+    suffix = os.path.splitext(path or "")[1].lower()
+    return ".aiff" if suffix == ".aif" else suffix
+
+
+def _why_extra(rec, track):
+    if _same_album(rec.album, track.album) < 0:
+        return "anderes Album"
+    return "doppelt" if _suffix(rec.path) == _suffix(track.path) else "anderer Dateityp"
+
+
 def match(records, tracks):
-    """Ordnet Records den Tracks zu (siehe Modulkopf). records: Iterable[Record]."""
-    tracks = list(tracks)
-    by_name, by_tags, by_id = {}, {}, {}
-    segs_of = {}
+    """Ordnet Records den Tracks zu (siehe Modulkopf): jeden höchstens einem Track, und je Track gilt nur
+    ein Eintrag (mehrere nur, wenn sie dieselbe Datei meinen). records: Iterable[Record]."""
+    entries, by_name, by_title, by_id = {}, {}, {}, {}
     for t in tracks:
-        paths = [p for p in (t.path, t.origin) if p]
-        segs_of[t.id] = [segments(p) for p in paths]
-        for segs in segs_of[t.id]:
-            if segs:
-                by_name.setdefault(segs[-1], {})[t.id] = t
-        key = (_norm(t.artist), _norm(t.title))
-        if key[1]:
-            by_tags.setdefault(key, []).append(t)
+        entry = entries[t.id] = _Entry(t, [p for p in (t.path, t.origin) if p])
+        for segs in entry.stems:
+            by_name.setdefault(segs[-1], set()).add(t.id)
+        if entry.title:
+            by_title.setdefault(entry.title, set()).add(t.id)
         for source, attr in ID_FIELD.items():
             value = getattr(t, attr, "")
             if value:
-                by_id.setdefault((source, value), t)
+                by_id.setdefault((source, value), set()).add(t.id)
 
     result = MatchResult({}, [], [])
+    recs, fits, by_fit = {}, {}, {}                  # fits: rid -> {Track-ID: _fit}
     for rec in records:
-        track = by_id.get((rec.source, rec.ext_id)) if rec.ext_id else None
-        if track is not None:
-            result.matched[rec.rid] = (track, 99, "Kennung")
-            continue
+        recs[rec.rid] = rec
+        entry = _Entry(rec, [rec.path])
+        near = set(by_title.get(entry.title, ())) if entry.title else set()
+        for segs in entry.stems:
+            near |= by_name.get(segs[-1], set())
+        if rec.ext_id:
+            near |= by_id.get((rec.source, rec.ext_id), set())
+        fits[rec.rid] = {}
+        for tid in sorted(near):
+            fit = _fit(entry, entries[tid])
+            if fit is not None:
+                fits[rec.rid][tid] = fit
+                if fit[0] >= SURE:
+                    by_fit.setdefault(fit, []).append((rec.rid, tid))
 
-        rsegs = segments(rec.path)
-        scored = []
-        for t in (by_name.get(rsegs[-1], {}).values() if rsegs else []):
-            score = max((common_suffix(rsegs, s) for s in segs_of[t.id]), default=0)
-            same_length = _duration_ok(rec.duration, t.duration)
-            unknown = not (rec.duration > 0 and t.duration > 0)
-            if score >= 3 or (score >= 2 and (same_length or unknown)) or (score >= 1 and same_length):
-                scored.append((score, same_length, t))
-        if scored:
-            best = max(s[0] for s in scored)
-            top = [s for s in scored if s[0] == best]
-            if len(top) > 1:
-                near = [s for s in top if s[1]]
-                if len(near) == 1:
-                    top = near
-            if len(top) == 1:
-                result.matched[rec.rid] = (top[0][2], best, "Pfad")
-            else:
-                result.ambiguous.append((rec, [s[2] for s in top]))
-            continue
+    taken, unclear = {}, {}                          # Track-ID -> rid; rid -> [Track-IDs]
+    done, reserved = set(), set()
 
-        found = [t for t in by_tags.get((_norm(rec.artist), _norm(rec.title)), [])
-                 if _duration_ok(rec.duration, t.duration)]
-        if len(found) == 1:
-            result.matched[rec.rid] = (found[0], 0, "Artist/Titel")
+    def rank(rid):                                   # gleich gute Einträge: der mit den meisten Angaben, dann der neuere
+        rec = recs[rid]
+        return bool(rec.grid), len(rec.cues), len(rec.purchases), bool(rec.composer), rid
+
+    for fit in sorted(by_fit, reverse=True):         # die sichersten zuerst
+        open_ = by_fit[fit]
+        while True:
+            open_ = [(r, t) for r, t in open_ if r not in done and t not in taken and t not in reserved]
+            choices = {}
+            for rid, tid in open_:
+                choices.setdefault(rid, []).append(tid)
+            wanted = {}
+            for rid, tids in choices.items():
+                if len(tids) == 1:
+                    wanted.setdefault(tids[0], []).append(rid)
+            if not wanted:
+                break
+            for tid, rids in wanted.items():
+                rid = max(rids, key=rank)
+                taken[tid] = rid
+                done.add(rid)
+                result.matched[rid] = (entries[tid].item, fit[1], HOW[fit[0]])
+        for rid, tids in choices.items():            # mehrere Tracks passen gleich gut
+            unclear[rid] = tids
+            done.add(rid)
+            reserved.update(tids)
+
+    for rid, rec in recs.items():
+        if rid in result.matched:
+            continue
+        found = sorted(fits[rid], key=fits[rid].get, reverse=True)
+        free = unclear.get(rid) or [tid for tid in found if tid not in taken and tid not in reserved]
+        if free:
+            result.ambiguous.append((rec, [entries[tid].item for tid in free]))
         elif found:
-            result.ambiguous.append((rec, found))
+            tid = next((tid for tid in found if tid in taken), found[0])
+            track = entries[tid].item
+            if tid in taken and segments(rec.path) and segments(rec.path) == segments(recs[taken[tid]].path):
+                result.matched[rid] = (track, fits[rid][tid][1], "Pfad")          # dieselbe Datei, zwei Einträge
+            else:
+                result.extras.append((rec, track, _why_extra(rec, track)))
         else:
             result.unmatched.append(rec)
+
+    owner = {(recs[rid].source, recs[rid].ext_id): tid for tid, rid in taken.items() if recs[rid].ext_id}
+    for (source, value), tids in by_id.items():
+        for tid in sorted(tids):
+            if tid not in taken and owner.get((source, value), tid) != tid:
+                result.stale.append(entries[tid].item)
     return result
 
 
@@ -1035,6 +1161,12 @@ def itunes_formats(recs, format_of):
     return formats
 
 
+def _plan_stale(result, id_attr, changes):
+    """Gemerkte Kennungen löschen, die zu einem anderen Track gehören (frühere falsche Zuordnung)."""
+    for track in result.stale:
+        changes.append(Change("id", track, _setter(track, id_attr, "")))
+
+
 def _new_notes():
     """Hinweise eines Plans: agreed: [Funktion], die gleiche Werte als gemeinsamen Stand merkt;
     kept: [Kept], abweichende Werte, die trotz Hauptquelle bleiben; other: {Feld: Anzahl}
@@ -1066,6 +1198,7 @@ def plan_itunes(records, result, policy, *, added=True, format_of=None, new_copy
 
     Gibt (Änderungen, Hinweise) zurück, siehe _new_notes."""
     changes, notes = [], _new_notes()
+    _plan_stale(result, "itunes_id", changes)
     for track, hits in by_track(records, result).values():
         recs = [h[0] for h in sorted(hits, key=lambda h: h[0].rid)]
         if recs[0].ext_id and track.itunes_id != recs[0].ext_id:
@@ -1153,6 +1286,8 @@ def _plan_fields(track, recs, fields, policy, changes, notes, purchase_targets=(
         if target == "special" or policy.ignored(name):
             continue
         new = itunes_value(recs, name)
+        if name == "artist" and not new and not track.artist:
+            new = itunes_value(recs, "album_artist")          # die Quelle nennt nur den Album-Interpreten
         value = bool(new) if name in BOOL_FIELDS else new
         targets = {"track": [track], "owned": owned, "purchase": list(purchase_targets)}[target]
         for obj in targets:
@@ -1261,8 +1396,11 @@ def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=Tr
 
     Für Traktor (plan_traktor): andere Felder, keine Kennung (id_attr None)."""
     changes, notes = [], _new_notes()
+    if id_attr:
+        _plan_stale(result, id_attr, changes)
+    several = {track.id for _rec, track, _why in result.extras}
     for track, hits in by_track(records, result).values():
-        if len(hits) > 1:
+        if len(hits) > 1 or track.id in several:
             notes["duplicates"] += 1
         rec = best_record(hits)[0]
         if id_attr and getattr(track, id_attr) != rec.ext_id:

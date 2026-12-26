@@ -611,6 +611,8 @@ def import_paths(paths, library, default_format="file", library_folder="",
         for name, value in first_copy.items():
             setattr(copies[0], name, value)
 
+        if not props.get("artist") and props.get("album_artist"):
+            props["artist"] = props["album_artist"]           # in den Tags steht nur der Album-Interpret
         if not props.get("artists"):
             names = artistnames.derive_artists(
                 props.get("artist", ""), props.get("title", ""), props.get("album_artist", ""),

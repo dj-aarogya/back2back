@@ -5,6 +5,7 @@ import json
 import math
 import os
 import struct
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,15 @@ class Scenarios(unittest.TestCase):
 
     def test_sync_network(self):
         self.play("sync_network", net_folder=self.path("netz"), net_audio_sync=False)
+
+    def test_sync_itunes_unclear(self):
+        entries = [{"Track ID": 10 + i, "Persistent ID": f"P{i}", "Name": "Track 1", "Artist": "Artist 1",
+                    "Album": album, "Total Time": 20000, "Genre": "Dub", "Location": f"file:///Users/x/{album}/{i}.mp3"}
+                   for i, album in enumerate(("Best of", "Sampler"), 1)]
+        with open(self.path("itunes.xml"), "wb") as file:
+            plistlib.dump({"Tracks": {str(e["Track ID"]): e for e in entries}, "Playlists": [
+                {"Name": "Abend", "Playlist Persistent ID": "L1", "Playlist Items": [{"Track ID": 12}]}]}, file)
+        self.play("sync_itunes_unclear")
 
     def test_read_tags(self):
         self.play("read_tags", {"title": fieldsources.FILE_TAGS})

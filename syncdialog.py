@@ -8,7 +8,7 @@ import os
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gio, GLib
+from gi.repository import Gtk, Gio, GLib, Pango
 
 import busy
 import externalsync as ex
@@ -33,6 +33,7 @@ INFO = {"rekordbox": "Der Kommentar gilt wie beim Datei-Import als Katalognummer
                               "Status, Kaufdatum und Bewertung bleiben, wie sie sind."}
 DETAIL_LIMIT = 150
 KEPT_LIMIT = 200                       # so viele Abweichungen lassen sich einzeln übernehmen
+UNCLEAR_LIMIT, CHOICE_LIMIT = 100, 12    # unklare Einträge mit Auswahl, Tracks je Auswahl
 
 
 def _label(text="", **props):
@@ -108,6 +109,10 @@ class SyncWindow(Gtk.Window):
         self._kept_box.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(self._kept_box)
 
+        self._chosen, self._drops = {}, {}              # unklare Einträge: rid -> gewählter Track, Auswahl
+        if getattr(result, "ambiguous", None):         # das Discogs-Fenster hat ein eigenes Ergebnis
+            self._add_unclear(box)
+
         self._details = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
                                      wrap_mode=Gtk.WrapMode.NONE)
         scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
@@ -164,14 +169,71 @@ class SyncWindow(Gtk.Window):
         return {name: check.get_active() for name, check in self._options.items()}
 
     # ---------- Anzeige ----------
+    def _add_unclear(self, box):
+        """Liste der unklaren Einträge mit Auswahl des Tracks; ohne Auswahl ändert sich nichts."""
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        for rec, tracks in self.result.ambiguous[:UNCLEAR_LIMIT]:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=4, margin_bottom=4)
+            label = _label(f"{_song(rec)}\n{rec.path}")
+            label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            label.set_wrap(False)
+            label.set_tooltip_text(rec.path)
+            row.append(label)
+            shown = tracks[:CHOICE_LIMIT]
+            drop = Gtk.DropDown.new_from_strings(["nicht zuordnen"] + [
+                f"{_song(t)} · {os.path.basename(t.path) or 'ohne Datei'}" for t in shown])
+            drop.connect("notify::selected", self._on_chosen, rec.rid, shown)
+            self._drops[rec.rid] = drop
+            row.append(drop)
+            rows.append(row)
+        more = len(self.result.ambiguous) - UNCLEAR_LIMIT
+        if more > 0:
+            rows.append(_label(f"… und {more} weitere (nach dem Anwenden rücken sie nach)"))
+        self._unclear_box = Gtk.Expander(
+            label=f"Unklar zugeordnet ({len(self.result.ambiguous)}): Track wählen", child=Gtk.ScrolledWindow(
+                child=rows, min_content_height=120, max_content_height=260, propagate_natural_height=True,
+                hscrollbar_policy=Gtk.PolicyType.NEVER))
+        self._unclear_box.connect("notify::expanded", lambda *_a: self._shrink())
+        box.append(self._unclear_box)
+
+    def _on_chosen(self, drop, _param, rid, tracks):
+        index = drop.get_selected()
+        if index == 0:
+            self._chosen.pop(rid, None)
+        else:
+            track = tracks[index - 1]
+            for other in [r for r, t in self._chosen.items() if t is track and r != rid]:
+                self._drops[other].set_selected(0)      # je Track nur ein Eintrag
+            self._chosen[rid] = track
+        self._refresh()
+
+    def _with_chosen(self, chosen):
+        """Die Zuordnung samt den gewählten Tracks für unklare Einträge."""
+        r = self.result
+        if not chosen:
+            return r
+        return ex.MatchResult(
+            {**r.matched, **{rid: (track, 0, "Auswahl") for rid, track in chosen.items()}},
+            [a for a in r.ambiguous if a[0].rid not in chosen], r.unmatched, r.extras,
+            [t for t in r.stale if all(t is not c for c in chosen.values())])
+
     def _fill_details(self):
         lines = []
         if self.result.ambiguous:
-            lines.append(f"Unklar zugeordnet ({len(self.result.ambiguous)}), werden nicht verändert:")
+            lines.append(f"Unklar zugeordnet ({len(self.result.ambiguous)}), ohne Auswahl unverändert:")
             for rec, tracks in self.result.ambiguous[:DETAIL_LIMIT]:
                 lines.append(f"  {rec.artist} - {rec.title}  ({rec.path})")
                 for t in tracks[:4]:
                     lines.append(f"      ? {t.artist} - {t.title}  ({t.path})")
+            lines.append("")
+        if self.result.extras:
+            lines.append(f"Überzählige Einträge ({len(self.result.extras)}): Zum selben Track passt ein anderer besser. "
+                         "Sie ändern nichts, zählen aber für Playlists:")
+            for rec, track, why in self.result.extras[:DETAIL_LIMIT]:
+                lines.append(f"  {why}: {_song(rec)}  ({rec.path})")
+                lines.append(f"      bei {_song(track)}  ({track.path})")
+            if len(self.result.extras) > DETAIL_LIMIT:
+                lines.append(f"  … und {len(self.result.extras) - DETAIL_LIMIT} weitere")
             lines.append("")
         matched_ids = {t.id for t, _s, _h in self.result.matched.values()}
         ambiguous_ids = {t.id for _r, tracks in self.result.ambiguous for t in tracks}
@@ -203,6 +265,7 @@ class SyncWindow(Gtk.Window):
     def _prepare(self):
         """Optionen lesen; Rückgabe: die Rechnung für den Hintergrund (rührt keine Widgets an)."""
         opts, policy = self.options(), fieldsources.Policy(dict(self._settings), self.kind)
+        opts["chosen"] = dict(self._chosen)
 
         def work():
             if self._static_lines is None:
@@ -246,12 +309,12 @@ class SyncWindow(Gtk.Window):
     def _plan(self, policy, opts):
         """Übersicht und Änderungen neu berechnen: (Zeilen, {Feld: Anzahl}, Hinweise). Läuft im Hintergrund."""
         total = len(self.records)
-        r = self.result
+        r = self._with_chosen(opts["chosen"])
         by_track = ex.by_track(self.records, r)
         self._summary_text = (
             f"{total} Einträge in {TITLES[self.kind]} gelesen.\n"
             f"Zugeordnet: {len(by_track)} Tracks der Mediathek (von {len(self.library)}) · "
-            f"unklar: {len(r.ambiguous)} · nicht in der Mediathek: {len(r.unmatched)} · "
+            f"unklar: {len(r.ambiguous)} · überzählig: {len(r.extras)} · nicht in der Mediathek: {len(r.unmatched)} · "
             f"Mediathek-Tracks ohne Treffer: {self._missing}")
 
         new_copy = lambda fmt, label, catalog: Copy(format=fmt, label=label, catalog_number=catalog)
@@ -273,7 +336,7 @@ class SyncWindow(Gtk.Window):
                 new_copy=new_copy)
             self._nodes = []
             if opts["playlists"]:
-                mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
+                mapping = r.track_ids()
                 self._nodes = ex.playlist_nodes(self.itunes, mapping)
             counts = ex.count_kinds(self._changes)
             lines = [f"Hinzufügedatum: {counts.get('added', 0)} · Kennungen: {counts.get('id', 0)}",
@@ -283,7 +346,7 @@ class SyncWindow(Gtk.Window):
             self._add_playlist_diff(opts, lines)
             if notes["extras"]:
                 self._change_lines += ["", "Exemplare, die iTunes nicht (mehr) nennt (bleiben bestehen):"]
-                self._change_lines += ["  " + line for line in notes["extras"][:25]]
+                self._change_lines += ["  " + line for line in notes["extras"][:DETAIL_LIMIT]]
         else:
             name = TITLES[self.kind]
             plan = ex.plan_traktor if self.kind == "traktor" else ex.plan_rekordbox
@@ -293,7 +356,7 @@ class SyncWindow(Gtk.Window):
                 new_copy=new_copy)
             self._nodes = []
             if opts["playlists"] and self.rekordbox is not None:
-                mapping = {rid: t.id for rid, (t, _s, _h) in r.matched.items()}
+                mapping = r.track_ids()
                 self._nodes = ex.rekordbox_playlist_nodes(self.rekordbox, mapping)
             counts = ex.count_kinds(self._changes)
             lines = [f"Hinzufügedatum: {counts.get('added', 0)}"
@@ -302,7 +365,7 @@ class SyncWindow(Gtk.Window):
             self._add_playlist_diff(opts, lines)
             if notes["extras"]:
                 self._change_lines += ["", f"Exemplare, die {name} nicht nennt (bleiben bestehen):"]
-                self._change_lines += ["  " + line for line in notes["extras"][:25]]
+                self._change_lines += ["  " + line for line in notes["extras"][:DETAIL_LIMIT]]
             extra = []
             if notes["duplicates"]:
                 extra.append(f"{notes['duplicates']} Tracks mit mehreren {name}-Einträgen "
@@ -437,6 +500,11 @@ class SyncWindow(Gtk.Window):
         opts["lists"] = self._lists if self.kind != fieldsources.FILE_TAGS else None
         self._on_apply(self._changes + self._taken_changes(), self._nodes, opts)
         self.close()
+
+
+def _song(item):
+    """„Artist – Titel (Album)“ eines Tracks oder Eintrags."""
+    return f"{item.artist or item.album_artist} – {item.title}" + (f" ({item.album})" if item.album else "")
 
 
 def _field_counts(counts):

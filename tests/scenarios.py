@@ -43,6 +43,26 @@ def sync_rekordbox(app):
     assert "Nichts zu übernehmen" in window._effects.get_text()
 
 
+def sync_itunes_unclear(app):
+    """Einträge von einem anderen Album: Erst die Auswahl in der Vorschau ordnet sie zu, je Track nur einen."""
+    app.function("start_sync")("itunes", path=app.path("itunes.xml"))
+    window = yield lambda: app.window("SyncWindow")
+    assert "unklar: 2" in window._summary.get_text() and not window.can_apply(), window._summary.get_text()
+    window._drops[11].set_selected(1)
+    yield _until_apply(window)
+    window._drops[12].set_selected(1)
+    assert window._drops[11].get_selected() == 0 and list(window._chosen) == [12]
+    yield _until_apply(window)
+    assert "unklar: 1" in window._summary.get_text(), window._summary.get_text()
+    assert "Playlists: neu 1" in window._effects.get_text(), window._effects.get_text()
+    window._apply(None)
+    yield lambda: app.library[1].genre == "Dub" and app.library[1].itunes_id == "P2"
+
+    app.function("start_sync")("itunes", path=app.path("itunes.xml"))          # die Wahl ist gemerkt
+    window = yield lambda: app.window("SyncWindow")
+    assert not window.result.ambiguous and [e[0].rid for e in window.result.extras] == [11]
+
+
 def sync_kept_values(app):
     """Von Hand Geändertes bleibt und lässt sich einzeln übernehmen, ohne neu zu rechnen."""
     app.function("start_sync")("rekordbox", path=app.path("rekordbox.xml"))
