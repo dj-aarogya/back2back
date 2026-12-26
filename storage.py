@@ -11,6 +11,7 @@ import threading
 
 from gi.repository import GLib
 
+import smooth
 from models import Copy, Cue, Track, normalize_genres, split_comment_tags
 from externalsync import IMPORT_FOLDERS
 from sourcelist import PLAYLISTS, SYNC
@@ -90,7 +91,7 @@ def snapshot(library, sidebar, settings=None):
 def write(path, data):
     """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen). Kompakt, ohne Einrückung:
     etwa halb so groß und deutlich schneller als eingerückt."""
-    text = json.dumps(data, ensure_ascii=False)
+    text = smooth.dump_json(data)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(text)

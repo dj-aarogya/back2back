@@ -91,6 +91,8 @@ verfügbar.
 - Klick auf die Zeit im Deck wechselt zwischen gespielter Zeit und Restzeit.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
   unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät) auswählen.
+- Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
+  dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 
 **Käufe**
 - Aus dedizierten Download-Ordnern für Beatport, Bandcamp und Tidal können gekaufte Dateien importiert werden.

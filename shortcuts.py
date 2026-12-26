@@ -274,6 +274,7 @@ class ShortcutManager:
         keys.connect("key-pressed", self._on_key_pressed)
         keys.connect("key-released", self._on_key_released)
         window.add_controller(keys)
+        self._keys = keys
         window.connect("notify::is-active", self._on_active_changed)
         self._reload()
 
@@ -399,12 +400,23 @@ class ShortcutManager:
             if release:
                 release()
 
+    def set_enabled(self, enabled):
+        """Alle Kürzel aus- und wieder einschalten (während einer Arbeit im Hintergrund, siehe busy)."""
+        phase = Gtk.PropagationPhase.CAPTURE if enabled else Gtk.PropagationPhase.NONE
+        self._controller.set_propagation_phase(phase)
+        self._keys.set_propagation_phase(phase)
+        if not enabled:
+            self._release_held()
+
     def _on_active_changed(self, window, _param):
         if not window.is_active():                     # Fokus weg: gehaltene Tasten gelten als losgelassen
-            held, self._held = self._held, {}
-            for release in held.values():
-                if release:
-                    release()
+            self._release_held()
+
+    def _release_held(self):
+        held, self._held = self._held, {}
+        for release in held.values():
+            if release:
+                release()
 
     def _reload(self):
         for shortcut in self._added:

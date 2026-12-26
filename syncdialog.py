@@ -4,14 +4,13 @@ Die Rechenarbeit steckt in externalsync.py. Hier sind nur die Fenster:
     SyncWindow   Vorschau mit Optionen; die Zahlen aktualisieren sich bei jeder Änderung
     start()      Ablauf: Dateidialog -> Lesen (im Hintergrund) -> Zuordnen -> Vorschau
 """
-import datetime
 import os
-import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gio, GLib
 
+import busy
 import externalsync as ex
 import fieldsources
 import importer
@@ -500,16 +499,6 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
             read(path)
 
     def read(path):
-        wait = Gtk.Window(title="Bitte warten", transient_for=win, modal=True, deletable=False)
-        spinner = Gtk.Spinner(spinning=True, margin_top=20, margin_bottom=8)
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                          margin_start=30, margin_end=30, margin_bottom=20)
-        content.append(spinner)
-        content.append(Gtk.Label(label=f"Lese {TITLES[kind]}-Datei …"))
-        wait.set_child(content)
-        wait.present()
-        box = {}
-
         try:
             mtime = os.path.getmtime(path)
         except OSError:
@@ -519,38 +508,30 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
             settings[path_key] = path
             settings[mtime_key] = mtime
 
-        def work():
-            try:
-                if kind == "itunes":
-                    box["data"] = ex.read_itunes(path)
-                elif kind == "traktor":
-                    box["rekordbox"] = ex.read_traktor(path)
-                else:
-                    box["rekordbox"] = ex.read_rekordbox(path)
-            except Exception as err:                    # defekte Datei, falsches Format …
-                box["error"] = err
-            GLib.idle_add(finished, priority=GLib.PRIORITY_DEFAULT)
+        tracks = list(library.values())
 
-        def finished():
-            wait.close()
-            if "error" in box:
-                show_info("Datei nicht lesbar", f"{box['error']}")
-                return GLib.SOURCE_REMOVE
-            data = rekordbox = None
-            if kind == "itunes":
-                data = box["data"]
-                records = data.records
-            else:
-                rekordbox = box["rekordbox"]
-                records = rekordbox.records
-            result = ex.match(records.values(), library.values())
+        def work(progress, _cancelled):
+            progress(f"Lese {os.path.basename(path)} …")
+            reader = {"itunes": ex.read_itunes, "traktor": ex.read_traktor}.get(kind, ex.read_rekordbox)
+            data = reader(path)
+            progress("Ordne die Tracks zu …")
+            return data, ex.match(data.records.values(), tracks)
+
+        def finished(found, error):
+            if error is not None:                       # defekte Datei, falsches Format …
+                show_info("Datei nicht lesbar", f"{error}")
+                return
+            data, result = found
+            rekordbox = None if kind == "itunes" else data
+            records = data.records
 
             def applied(changes, nodes, options):
                 remember()
                 on_apply(kind, changes, nodes, options)
 
             window = SyncWindow(win, kind, records, result, library, applied,
-                                itunes=data, settings=settings, rekordbox=rekordbox,
+                                settings=settings, itunes=data if kind == "itunes" else None,
+                                rekordbox=rekordbox,
                                 existing_playlists=existing_playlists(kind) if existing_playlists else None,
                                 open_sources=open_sources)
             if window.agreed and on_agreed:
@@ -566,9 +547,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                 window.present()
             if unchanged and on_unchanged:
                 on_unchanged(auto)
-            return GLib.SOURCE_REMOVE
 
-        threading.Thread(target=work, daemon=True).start()
+        busy.run(f"{TITLES[kind]}-Datei lesen", work, finished, cancellable=False)
 
     if path:
         read(path)

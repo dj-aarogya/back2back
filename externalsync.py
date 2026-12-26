@@ -34,6 +34,7 @@ from urllib.parse import unquote
 
 import beatgrid
 import keys
+import smooth
 from mixxxsync import EQUAL, tempo_value
 from models import normalize_genres, parse_genres, split_comment_tags
 
@@ -394,7 +395,7 @@ def _first_line(text):
 
 def read_rekordbox(path):
     """Liest die Collection und die Playlists einer rekordbox.xml -> RekordboxData."""
-    root = ET.parse(path).getroot()
+    root = smooth.parse_xml(path).getroot()
     collection = root.find("COLLECTION")
     records = {}
     for el in (collection if collection is not None else []):
@@ -576,7 +577,7 @@ def traktor_cues(cue_elements, bpm, memory_count=8):
 def read_traktor(path):
     """Liest die Collection und die Playlists einer collection.nml -> RekordboxData
     (Schlüssel der Records: laufende Nummer; die Playlists verweisen auf sie)."""
-    root = ET.parse(path).getroot()
+    root = smooth.parse_xml(path).getroot()
     collection = root.find("COLLECTION")
     records, by_key = {}, {}
     root_volume = traktor_root_volume(collection.iter("LOCATION") if collection is not None else [])

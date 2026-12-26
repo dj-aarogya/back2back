@@ -30,6 +30,7 @@ import externalsync as ex
 import keys
 import mixxxdb
 import mixxxsync as ms
+import smooth
 from mixxxdb import MixxxData, MixxxPlaylist, MixxxTrack
 from models import Cue, HOT_CUE_COUNT
 
@@ -117,7 +118,7 @@ def _root_node(root, create=False):
 
 def read(path):
     """collection.nml -> MixxxData (version = NML-Version, mtime = Änderungszeit beim Lesen)."""
-    root = ET.parse(path).getroot()
+    root = smooth.parse_xml(path).getroot()
     _collection, entries = _entries(root)
     root_volume = ex.traktor_root_volume(e.find("LOCATION") for e in entries)
     tracks, by_key = {}, {}
@@ -309,7 +310,7 @@ class NmlWriter:
             raise OSError("Die collection.nml wurde seit dem Lesen geändert (lief Traktor?). "
                           "Bitte den Abgleich neu starten.")
         self.path = path
-        self.tree = ET.parse(path)
+        self.tree = smooth.parse_xml(path)
         self.root = self.tree.getroot()
         self.collection, self.entries = _entries(self.root)
         self.now = datetime.datetime.now()

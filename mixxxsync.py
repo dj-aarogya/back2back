@@ -21,6 +21,7 @@ import beatgrid
 import keys
 import merge3
 import mixxxdb
+import smooth
 from merge3 import MISSING, PULL, PUSH
 from models import Cue, HOT_CUE_COUNT
 
@@ -121,7 +122,7 @@ def load_base(path, db_path):
     """Gespeicherter Stand; leer, wenn er fehlt oder zu einer anderen Mixxx-Datenbank gehört."""
     try:
         with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = smooth.load_json(fh)
     except (OSError, ValueError):
         return {"db": db_path, "tracks": {}, "playlists": {}}
     if not isinstance(data, dict) or mixxxdb.norm_path(data.get("db", "")) != mixxxdb.norm_path(db_path):

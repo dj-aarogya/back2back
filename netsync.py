@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass, field
 
 import merge3
+import smooth
 from merge3 import MISSING, PULL, PUSH
 
 STATE_FILE = "back2back-netz.json"
@@ -142,7 +143,7 @@ def local_state(library, playlist_nodes, settings, base, net_audio=""):
 def read_json(path):
     try:
         with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = smooth.load_json(fh)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None

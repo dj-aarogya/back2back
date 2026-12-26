@@ -51,6 +51,7 @@ import keys
 import labelprint
 import labelrender
 import smoketest
+import smooth
 import theme
 from deck import Deck
 import deckcontrols
@@ -447,14 +448,14 @@ def on_activate(app):
                                  if announce else
                                  f"{outside} Datei(en) liegen außerhalb des Basis-Pfads oder fehlen "
                                  "und wurden nicht angefasst.")
-                if window.cancelled:
+                if panel.cancelled:
                     notes.append("Abgebrochen; die übrigen Dateien bleiben, wo sie sind.")
                 notes.extend(f"Fehlgeschlagen: {problem}" for problem in problems[:5])
                 title = (f"{moved + copied} Datei(en) im Basis-Pfad geordnet" if announce
                          else f"{moved} Datei(en) neu einsortiert")
                 show_info(title, "\n".join(notes))
 
-        window = busy.run(win, "Dateien einsortieren", work, done)
+        panel = busy.run("Dateien einsortieren", work, done)
 
     def edit_tracks(tracks):
         def apply(changes):
@@ -513,7 +514,7 @@ def on_activate(app):
             else:
                 finish_import(result, ctx, source, wants_copy, folder)
 
-        busy.run(win, "Dateien importieren", work, done)
+        busy.run("Dateien importieren", work, done)
 
     def finish_import(result, ctx, source, wants_copy, folder):
         """Importierte Tracks in die Mediathek (und die offene Playlist) übernehmen."""
@@ -661,7 +662,7 @@ def on_activate(app):
                     print("Stand der Datei-Tags nicht gespeichert:", err)
             syncdialog.show_tags(win, by_id, records, unchanged, problems, apply_sync, settings,
                                  sources_agreed, open_sources, remember)
-        busy.run(win, "Tags neu einlesen", lambda progress, cancelled: tagsync.read(
+        busy.run("Tags neu einlesen", lambda progress, cancelled: tagsync.read(
             entries, state, progress, cancelled), done)
 
     def offer_all(unchanged, problems):
@@ -830,7 +831,7 @@ def on_activate(app):
                 show_info(title, f"{path}\n{error}")
             else:
                 then(mdata)
-        busy.run(win, "Mixxx-Datenbank lesen", lambda progress, _c: (
+        busy.run("Mixxx-Datenbank lesen", lambda progress, _c: (
             progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
             cancellable=False)
 
@@ -902,7 +903,7 @@ def on_activate(app):
                 show_info(f"Abgleich mit {name} fehlgeschlagen", f"Neue Tracks nicht lesbar: {error}")
             else:
                 execute_mixxx(plan, opts, base, result.new, auto, side)
-        busy.run(win, f"Neue Tracks aus {name}", lambda progress, _c: importer.import_paths(
+        busy.run(f"Neue Tracks aus {name}", lambda progress, _c: importer.import_paths(
             paths, library, progress=progress, **options), done, cancellable=False)
 
     def execute_mixxx(plan, opts, base, new_tracks, auto=False, side=None):
@@ -1011,7 +1012,7 @@ def on_activate(app):
                                     traktorsync.is_running,
                                     storage._export_nodes(folder) if folder is not None else None,
                                     side=side).present()
-        busy.run(win, "collection.nml lesen", lambda progress, _c: (
+        busy.run("collection.nml lesen", lambda progress, _c: (
             progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
             cancellable=False)
 
@@ -1226,7 +1227,7 @@ def on_activate(app):
                 return
             finish_purchases(files, seen, announce, *outcome)
 
-        busy.run(win, "Neue Käufe übernehmen", work, done)
+        busy.run("Neue Käufe übernehmen", work, done)
 
     def finish_purchases(files, seen, announce, result, steps, problems):
         added, fulfilled = [], []
@@ -1367,7 +1368,7 @@ def on_activate(app):
                 return
             finish_recordings(files, seen, announce, *outcome)
 
-        busy.run(win, "Vinyl-Aufnahmen übernehmen", work, done)
+        busy.run("Vinyl-Aufnahmen übernehmen", work, done)
 
     def finish_recordings(files, seen, announce, result, steps, problems):
         attached, added, skipped, unclear = [], [], [], []
@@ -1434,7 +1435,7 @@ def on_activate(app):
             return
         client = tidal.Client(client_id, tokens,
                               on_tokens=lambda t: tidal.save_tokens(tidal_token_file, t))
-        progress = tidaldialog.ProgressWindow(win, "Verbindung zu Tidal …")
+        progress = tidaldialog.ProgressPanel("Verbindung zu Tidal …")
         progress.present()
 
         def work():
@@ -1449,7 +1450,7 @@ def on_activate(app):
             GLib.idle_add(loaded, data, priority=GLib.PRIORITY_DEFAULT)
 
         def failed(err, login):
-            progress.destroy()
+            progress.close()
             if progress.cancelled:
                 return GLib.SOURCE_REMOVE
             if login and retry:                                 # Anmeldung abgelaufen: neu anmelden
@@ -1460,7 +1461,7 @@ def on_activate(app):
             return GLib.SOURCE_REMOVE
 
         def loaded(data):
-            progress.destroy()
+            progress.close()
             if not progress.cancelled:
                 tree = tidal_tree()
                 tidaldialog.TidalWindow(win, data, list(library.values()), settings,
@@ -1481,8 +1482,8 @@ def on_activate(app):
         verifier, challenge = tidal.new_pkce()
         state = tidal.secrets.token_urlsafe(16)
         url = tidal.authorize_url(client_id, redirect, challenge, state)
-        progress = tidaldialog.ProgressWindow(
-            win, "Bitte im Browser bei Tidal anmelden und den Zugriff erlauben …")
+        progress = tidaldialog.ProgressPanel(
+            "Bitte im Browser bei Tidal anmelden und den Zugriff erlauben …")
         progress.present()
 
         def open_browser():
@@ -1506,7 +1507,7 @@ def on_activate(app):
 
         def done(err):
             cancelled = progress.cancelled
-            progress.destroy()
+            progress.close()
             if err is not None:
                 if not cancelled:
                     show_info("Anmeldung bei Tidal fehlgeschlagen", str(err))
@@ -1576,7 +1577,7 @@ def on_activate(app):
     def push_tidal(client_id, outgoing, known, pushed, existing, summary):
         client = tidal.Client(client_id, tidal.load_tokens(tidal_token_file),
                               on_tokens=lambda t: tidal.save_tokens(tidal_token_file, t))
-        progress = tidaldialog.ProgressWindow(win, "Playlists nach Tidal schreiben …")
+        progress = tidaldialog.ProgressPanel("Playlists nach Tidal schreiben …")
         progress.present()
 
         def work():
@@ -1590,7 +1591,7 @@ def on_activate(app):
             GLib.idle_add(done, new_pushed, report, None, priority=GLib.PRIORITY_DEFAULT)
 
         def done(new_pushed, report, err):
-            progress.destroy()
+            progress.close()
             if err is not None:
                 show_info("Playlists nach Tidal schreiben fehlgeschlagen",
                           summary + f"\n\nNach Tidal: {err}")
@@ -2246,7 +2247,7 @@ def on_activate(app):
                              "bitte beim Auflegen prüfen (im Deck: ½, 2× und „Takt 1 hier“).")
             show_info(f"{len(results)} Track(s) analysiert", "\n".join(notes))
 
-        busy.run(win, "Raster und Tonart ermitteln", work, done)
+        busy.run("Raster und Tonart ermitteln", work, done)
 
     browser.connect("analysis-requested", on_analysis_requested)
     browser.connect("tags-requested", lambda _w, tracks: read_tags(tracks))
@@ -2766,6 +2767,7 @@ def on_activate(app):
 
     # ---- Layout ----
     header = Gtk.HeaderBar()
+    header_widgets = []                                         # Menüs und Knöpfe darin
 
     header_menus = []                   # (Box, Popover, entries) zum Neuaufbau
 
@@ -2802,7 +2804,9 @@ def on_activate(app):
         header_menus.append((box, popover, entries))
         fill_header_menu(box, popover, entries)
         popover.connect("show", lambda _p: fill_header_menu(box, popover, entries))
-        header.pack_start(Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip))
+        button = Gtk.MenuButton(label=label, popover=popover, tooltip_text=tooltip)
+        header.pack_start(button)
+        header_widgets.append(button)
 
     def refresh_header_menus():
         for box, popover, entries in header_menus:
@@ -2836,6 +2840,7 @@ def on_activate(app):
     prefs_button.connect("clicked", open_preferences)
     tips.bind(prefs_button, "preferences")
     header.pack_end(prefs_button)
+    header_widgets.append(prefs_button)
     win.set_titlebar(header)
 
     sidebar = Gtk.ScrolledWindow(child=sl)
@@ -2871,7 +2876,14 @@ def on_activate(app):
     root.append(paned)
     root.append(Gtk.Separator(css_classes=["b2b-line"]))
     root.append(bottom_bar)
-    win.set_child(root)
+
+    def on_block(on):
+        for widget in header_widgets:                           # die Fensterknöpfe bleiben bedienbar
+            widget.set_can_target(not on)
+            widget.set_can_focus(not on)
+        shortcut_manager.set_enabled(not on)
+
+    win.set_child(busy.install(win, root, on_block))
 
     # Audiodateien und Ordner aus dem Dateimanager auf das Fenster ziehen = importieren
     drop_files = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
@@ -2909,6 +2921,9 @@ def on_activate(app):
         sl.selection.set_selected(0)                            # Markierung in der Sidebar
         return GLib.SOURCE_REMOVE
 
+    # Speicherbereinigung so, dass sie den Ton nicht unterbricht (siehe smooth)
+    GLib.idle_add(lambda: smooth.setup() and False)
+    GLib.timeout_add_seconds(20, lambda: smooth.tidy(any(p.mode == "playing" for p in players)) or True)
     GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
     if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
         GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung

@@ -17,6 +17,8 @@ CSS = f"""
 .drop-after  {{ box-shadow: inset 0 -2px 0 0 {ACCENT}; }}
 .drop-into   {{ background-color: alpha({ACCENT}, 0.25);
                box-shadow: inset 0 0 0 2px {ACCENT}; border-radius: 6px; }}
+/* Fortschritt einer Arbeit im Hintergrund, oben links über dem Inhalt (busy) */
+.b2b-busy    {{ border-radius: 8px; box-shadow: 0 2px 8px alpha(black, 0.35); }}
 .file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
 
 /* Laufender Loop: Loop-Tasten grün (Deck und Deck-Details) */

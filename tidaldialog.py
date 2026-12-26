@@ -2,8 +2,9 @@
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GLib, Pango
 
+import busy
 import tidal
 from trackeditor import _wrap_dialog
 
@@ -14,32 +15,17 @@ def _label(text="", **kwargs):
     return Gtk.Label(label=text, **kwargs)
 
 
-class ProgressWindow(Gtk.Window):
-    """Kleines Fenster „Tidal …“ mit Spinner und Abbrechen, solange im Hintergrund geladen wird."""
+class ProgressPanel(busy.ProgressPanel):
+    """Anzeige „Tidal“ mit Abbrechen, solange im Hintergrund geladen wird."""
 
-    def __init__(self, parent, text):
-        super().__init__(title="Tidal", transient_for=parent, modal=True, resizable=False)
-        self.cancelled = False
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16,
-                      margin_bottom=16, margin_start=20, margin_end=20)
-        row = Gtk.Box(spacing=12)
-        spinner = Gtk.Spinner(spinning=True)
-        row.append(spinner)
-        self._text = _label(text, width_chars=40)
-        row.append(self._text)
-        box.append(row)
-        cancel = Gtk.Button(label="Abbrechen", halign=Gtk.Align.END)
-        cancel.connect("clicked", lambda _b: self.close())
-        box.append(cancel)
-        self.set_child(box)
-        self.connect("close-request", self._on_close)
-
-    def _on_close(self, _window):
-        self.cancelled = True
-        return False
+    def __init__(self, text):
+        super().__init__("Tidal")
+        self._text.set_ellipsize(Pango.EllipsizeMode.NONE)
+        self._text.set_wrap(True)
+        self.update(text, None)
 
     def set_text(self, text):
-        self._text.set_label(text)
+        self.update(text, None)
         return GLib.SOURCE_REMOVE
 
 
