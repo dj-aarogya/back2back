@@ -69,6 +69,8 @@ verfügbar.
   (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
 - Doppelklick auf einen Track lädt ihn in Deck A, läuft es, in Deck B. Ob er gleich spielt, steht unter
   Einstellungen → Deck.
+- Der Pfeil rechts in der Deck-Leiste (Umschalt+D) minimiert die Decks zu einer schmalen Zeile, damit die
+  Tabelle mehr Platz hat; Tempo, Sync und Loops gelten weiter. Umschalt+X wechselt zwischen einem und zwei Decks.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
   „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
   bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt

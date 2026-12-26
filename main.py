@@ -229,6 +229,10 @@ def on_activate(app):
         settings["two_decks"] = two                             # nur auf diesem Gerät
         schedule_save()
 
+    def on_mix_minimized(_m, on):
+        settings["decks_minimized"] = on                        # nur auf diesem Gerät
+        schedule_save()
+
     try:
         from deckpanel import DeckPanel                         # braucht numpy und Cairo
         from mixview import MixView
@@ -238,9 +242,10 @@ def on_activate(app):
                            tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
                            window=settings.get("deck_zoom", 8.0), on_window=on_mix_window,
                            on_drop=on_mix_drop, remaining=settings.get("deck_remaining", False),
-                           on_remaining=on_mix_remaining)
+                           on_remaining=on_mix_remaining, minimized=settings.get("decks_minimized", False))
         mix_view.connect("active-changed", lambda _m, i: active.update(index=i))
         mix_view.connect("mode-changed", on_mix_mode)
+        mix_view.connect("minimized-changed", on_mix_minimized)
         deck_scroll = Gtk.ScrolledWindow(
             child=mix_view.editors, min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
             propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -2710,6 +2715,8 @@ def on_activate(app):
         open_preferences=lambda: open_preferences(), open_labels=lambda: run_menu("labels"),
         load_deck=load_selected,
         switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
+        minimize=lambda: mix_view and mix_view.set_minimized(not mix_view.minimized),
+        two_decks=lambda: mix_view and mix_view.set_two(not mix_view.two),
         zoom=lambda factor: mix_view and mix_view.zoom(factor),
         sync=lambda: mix_view and mix_view.toggle_sync(active["index"]),
         snap=lambda: set_snap(not decks[0].snap),

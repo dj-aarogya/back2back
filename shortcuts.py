@@ -46,6 +46,8 @@ SHORTCUTS = [
     ("Passend zum laufenden Deck an/aus", ["<Shift>p"], "match"),
     ("Sync des aktiven Decks an/aus", ["s"], "sync"),
     ("Details des aktiven Decks ein-/ausblenden (Bearbeiten-Modus)", ["d"], "toggle_deck"),
+    ("Decks minimieren / groß zeigen", ["<Shift>d"], "minimize_decks"),
+    ("Ein Deck / zwei Decks", ["<Shift>x"], "two_decks"),
     ("Markierten Track in Deck A laden", ["<Shift>a"], "load_a"),
     ("Markierten Track in Deck B laden", ["<Shift>b"], "load_b"),
     ("Aktives Deck wechseln (A/B)", ["x"], "switch_deck"),
@@ -109,7 +111,8 @@ RAW = ("cue_button", "cue_a", "cue_b", "hot_cue", "hot_cue_delete")
 PLAYING = ("play_pause", "stop", "cue_button", "cue_a", "cue_b", "play_a", "play_b", "memory_add",
            "memory_prev", "memory_next", "hot_cue", "hot_cue_delete", "loop_toggle", "loop_in", "loop_out",
            "loop_halve", "loop_double", "loop_left", "loop_right", "reloop", "beat_back", "beat_forward",
-           "bar_back", "bar_forward", "snap", "keylock", "sync", "switch_deck", "zoom_in", "zoom_out")
+           "bar_back", "bar_forward", "snap", "keylock", "sync", "switch_deck", "zoom_in", "zoom_out",
+           "minimize_decks", "two_decks")
 
 # Diese Aktionen gelten auch, wenn ein Textfeld den Fokus hat (dort haben ihre Tasten keine Bedeutung)
 EVERYWHERE = ("preferences",)
@@ -129,7 +132,7 @@ class Active:
 
 def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None,
                  load_deck=None, switch_deck=None, zoom=None, sync=None, menu=None, snap=None,
-                 deck_at=None, keylock=None, match=None):
+                 deck_at=None, keylock=None, match=None, minimize=None, two_decks=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste.
     deck und player dürfen Active-Stellvertreter sein. menu: {Aktion aus MENU: Funktion ohne Argument}.
     deck_at(index): Deck A (0) bzw. B (1) unabhängig von der Deck-Wahl, None wenn nicht sichtbar."""
@@ -181,6 +184,8 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
         "toggle_deck": lambda key: toggle_deck(),
         "load_a": lambda key: load_deck and load_deck(0),
         "load_b": lambda key: load_deck and load_deck(1),
+        "minimize_decks": lambda key: minimize and minimize(),
+        "two_decks": lambda key: two_decks and two_decks(),
         "switch_deck": lambda key: switch_deck and switch_deck(),
         "zoom_in": lambda key: zoom and zoom(0.8),
         "zoom_out": lambda key: zoom and zoom(1.25),

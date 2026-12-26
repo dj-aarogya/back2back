@@ -22,6 +22,7 @@ import analysis
 import beatsync
 import covers
 import keys
+import minidecks
 from deckcontrols import DeckControls
 from dnd import text_drop_target
 import tips
@@ -155,30 +156,13 @@ class DeckStrip(Gtk.Box):
         tips.bind(self.select, "switch_deck")
         self.select.add_css_class("deck-select")
         self.select.connect("toggled", self._on_select, on_activate)
-        self._play = Gtk.Button(icon_name="media-playback-start-symbolic",
-                                tooltip_text=f"Deck {NAMES[index]} Play / Pause; "
-                                             "{key:play_pause} steuert das angewählte Deck")
-        self._play.connect("clicked", lambda _b: self._toggle())
-        tips.bind(self._play, ("play_a", "play_b")[index])
-        self._cue = Gtk.Button(label="Cue", tooltip_text="Cue-Taste wie am CDJ: halten spielt ab dem Cue, "
-                                                        "loslassen springt zurück; {key:cue_button} "
-                                                        "steuert das angewählte Deck")
-        tips.bind(self._cue, ("cue_a", "cue_b")[index])
-        cue_click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        cue_click.connect("pressed", lambda *_a: self.deck.cue_press())
-        cue_click.connect("released", lambda *_a: self.deck.cue_release())
-        cue_click.connect("cancel", lambda *_a: self.deck.cue_release())
-        self._cue.add_controller(cue_click)
+        self._play, self._cue = self.make_play_button(), self.make_cue_button()
         self._cover = Gtk.Image(pixel_size=28, icon_name="audio-x-generic-symbolic")
         self._title = Gtk.Label(xalign=0, hexpand=True, width_chars=5, ellipsize=Pango.EllipsizeMode.END)
-        self._time = Gtk.Label(xalign=1, width_chars=16, tooltip_text="Klick: gespielte Zeit / Restzeit")
-        self._time.add_css_class("numeric")
-        self._time.set_cursor(Gdk.Cursor.new_from_name("pointer", None))
         self.remaining = False                   # Restzeit statt gespielter Zeit (setzt MixView)
-        time_click = Gtk.GestureClick()
-        time_click.connect("released", lambda *_a: on_remaining is not None
-                           and on_remaining(not self.remaining))
-        self._time.add_controller(time_click)
+        self._on_remaining = on_remaining
+        self._time = self.make_time_label()
+        self._time.set_width_chars(16)
 
         # Pitch-Fader wie am CDJ: oben langsamer, unten schneller; Mitte = Originaltempo
         self.pitch = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, -self._range, self._range, 0.01)
@@ -221,10 +205,12 @@ class DeckStrip(Gtk.Box):
 
         self.overview = WaveformView(detail=False, height=20)
         self.view = WaveformView(detail=True, window=WINDOW, height=60)
+        self._more_overviews, self._titles = [], [self._title]      # dazu die der schmalen Leiste
+        self._views = [self.overview, self.view]
         self.view.set_vexpand(True)              # füllt die Höhe, wenn die Tasten rechts mehr brauchen
         self._window_seconds, self._window_rate = WINDOW, 1.0
         for view in (self.overview, self.view):
-            view.connect("seek-requested", lambda _v, t: self._seek(t))
+            view.connect("seek-requested", lambda _v, t: self.seek(t))
             view.connect("scrub-changed", self._on_scrub)
         self.view.connect("step-requested", self._on_step)
         # Strg+Mausrad auf der Wellenform zoomt den Ausschnitt (beide Decks gemeinsam)
@@ -243,11 +229,7 @@ class DeckStrip(Gtk.Box):
         # Tracks aus der Tabelle oder den Suchtreffern auf die Spur ziehen = in dieses Deck laden.
         # text_drop_target lässt Dateien aus dem Dateimanager durch (die importiert das Fenster).
         if on_drop is not None:
-            drop = text_drop_target(Gdk.DragAction.COPY)
-            drop.connect("enter", lambda *_a: self.add_css_class("drop-into") or Gdk.DragAction.COPY)
-            drop.connect("leave", lambda *_a: self.remove_css_class("drop-into"))
-            drop.connect("drop", self._on_drop, on_drop)
-            self.add_controller(drop)
+            self.accept_tracks(self, on_drop)
 
         # Für die rechte Spalte (setzt MixView): Details-Taste, Tempo, Abbremsen/Sync/Anschieben;
         # bei B in umgekehrter Reihenfolge
@@ -277,9 +259,7 @@ class DeckStrip(Gtk.Box):
         # Wer etwas an diesem Deck bedient (Tasten, Wellenform, Pitch-Fader, Details), macht es zum
         # aktiven Deck: Tastenkürzel und Details folgen. Nur beobachten, nicht übernehmen
         for area in (self, self.controls):       # controls steht in der rechten Spalte von MixView
-            touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-            touch.connect("pressed", lambda *_a: on_activate(self.index))
-            area.add_controller(touch)
+            self.watch_touch(area, on_activate)
         wheel = Gtk.EventControllerScroll(propagation_phase=Gtk.PropagationPhase.CAPTURE,
                                           flags=Gtk.EventControllerScrollFlags.VERTICAL)
         wheel.connect("scroll", lambda *_a: on_activate(self.index) or False)   # Rad nicht schlucken
@@ -289,6 +269,54 @@ class DeckStrip(Gtk.Box):
         player.connect("loop-changed", lambda _p: self._refresh_marks())
         deck.connect(on_change=self._refresh_marks)
         self._on_track_changed()
+
+    # ---------- Bausteine, auch für die schmale Leiste (minidecks) ----------
+    def make_play_button(self):
+        button = Gtk.Button(icon_name="media-playback-start-symbolic",
+                            tooltip_text=f"Deck {NAMES[self.index]} Play / Pause; "
+                                         "{key:play_pause} steuert das angewählte Deck")
+        button.connect("clicked", lambda _b: self._toggle())
+        return tips.bind(button, ("play_a", "play_b")[self.index])
+
+    def make_cue_button(self):
+        button = Gtk.Button(label="Cue", tooltip_text="Cue-Taste wie am CDJ: halten spielt ab dem Cue, "
+                                                      "loslassen springt zurück; {key:cue_button} "
+                                                      "steuert das angewählte Deck")
+        click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", lambda *_a: self.deck.cue_press())
+        click.connect("released", lambda *_a: self.deck.cue_release())
+        click.connect("cancel", lambda *_a: self.deck.cue_release())
+        button.add_controller(click)
+        return tips.bind(button, ("cue_a", "cue_b")[self.index])
+
+    def make_time_label(self):
+        label = Gtk.Label(xalign=1, tooltip_text="Klick: gespielte Zeit / Restzeit", css_classes=["numeric"])
+        label.set_cursor(Gdk.Cursor.new_from_name("pointer", None))
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_a: self._on_remaining is not None
+                      and self._on_remaining(not self.remaining))
+        label.add_controller(click)
+        return label
+
+    def watch_touch(self, area, on_activate):
+        touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        touch.connect("pressed", lambda *_a: on_activate(self.index))
+        area.add_controller(touch)
+
+    def accept_tracks(self, area, on_drop):
+        """Auf area gezogene Tracks in dieses Deck laden."""
+        drop = text_drop_target(Gdk.DragAction.COPY)
+        drop.connect("enter", lambda *_a: area.add_css_class("drop-into") or Gdk.DragAction.COPY)
+        drop.connect("leave", lambda *_a: area.remove_css_class("drop-into"))
+        drop.connect("drop", lambda _t, value, _x, _y: area.remove_css_class("drop-into")
+                     or bool(on_drop(self.index, value)))
+        area.add_controller(drop)
+
+    def add_overview(self, view, title):
+        """Weitere Übersicht samt Titel mitführen (Position und Zeit holt sie sich selbst)."""
+        self._more_overviews.append(view)
+        self._views.append(view)
+        self._titles.append(title)
 
     def _on_select(self, button, on_activate):
         if button.get_active():                  # aktives Deck hervorheben
@@ -388,10 +416,6 @@ class DeckStrip(Gtk.Box):
         if rate != self._window_rate:
             self._window_rate = rate
             self.view.set_window(self._window_seconds * rate)
-
-    def _on_drop(self, _target, value, _x, _y, on_drop):
-        self.remove_css_class("drop-into")
-        return bool(on_drop(self.index, value))
 
     def set_details_button(self, button):
         """Details-Taste über (bei B unter) Tempo und Anschieben setzen."""
@@ -574,7 +598,7 @@ class DeckStrip(Gtk.Box):
             return
         self.deck.play_pause()                   # wie die Leertaste (übernimmt auch ein Cue-Vorhören)
 
-    def _seek(self, seconds):
+    def seek(self, seconds):
         track = self.player.track
         if track is None:
             return
@@ -591,7 +615,7 @@ class DeckStrip(Gtk.Box):
         beats = 4 if bar else 1
         if self.player.mode != "stopped" and self.deck.grid and self.deck.jump_beats(direction * beats):
             return
-        self._seek(self.player.position() + direction * (4.0 if bar else 1.0))
+        self.seek(self.player.position() + direction * (4.0 if bar else 1.0))
 
     def _on_scrub(self, _view, active):
         if active:
@@ -608,15 +632,17 @@ class DeckStrip(Gtk.Box):
         if track is self._loaded:
             return
         self._loaded = track
-        self._title.set_label("– leer –" if track is None
-                              else (f"{track.artist} – {track.title}" if track.artist else track.title))
-        self._title.set_tooltip_text(self._title.get_label())
+        text = "– leer –" if track is None else (f"{track.artist} – {track.title}" if track.artist
+                                                 else track.title)
+        for label in self._titles:
+            label.set_label(text)
+            label.set_tooltip_text(text)
         texture = covers.load_texture(track.cover_path()) if track is not None else None
         if texture is not None:
             self._cover.set_from_paintable(texture)
         else:
             self._cover.set_from_icon_name("audio-x-generic-symbolic")
-        for view in (self.overview, self.view):
+        for view in self._views:
             view.set_data(None, 0.0)
             view.message = "" if track is None else "Wellenform wird berechnet …"
         self._refresh_marks()
@@ -643,7 +669,7 @@ class DeckStrip(Gtk.Box):
                 if data is not None:
                     self._set_waveform(data)
                 else:
-                    for view in (self.overview, self.view):
+                    for view in self._views:
                         view.message = "Wellenform nicht verfügbar"
                         view.queue_draw()
             return GLib.SOURCE_REMOVE
@@ -651,30 +677,43 @@ class DeckStrip(Gtk.Box):
         _waveform_jobs.request(path, lambda: self._loaded is track, done)
 
     def _set_waveform(self, data):
-        for view in (self.overview, self.view):
+        for view in self._views:
             view.set_data(*data)
 
     def _refresh_marks(self):
         track = self.deck.track
-        for view in (self.overview, self.view):
-            view.set_grid(track.grid if track else None)
+        for view in self._views:
+            if view not in self._more_overviews:      # in der schmalen Leiste zu eng für Takte
+                view.set_grid(track.grid if track else None)
             view.set_cues(track.cues if track else [])
             view.set_active_loop(self.player.loop)
 
     def tick(self):
         self._apply_window()
-        t = self.player.display_position() if self.player.track is not None else 0.0
+        t = self.position()
         self.view.set_position(t)
         half = self.view.window / 2
         self.overview.move(t, (t - half, t + half))
-        duration = self.view.duration or self.player.duration
-        shown = f"−{fmt_time(max(0.0, duration - t))}" if self.remaining else fmt_time(t)
-        self._time.set_label(f"{shown} / {fmt_time(duration)}" if self.player.track else "")
-        self._play.set_icon_name("media-playback-pause-symbolic" if self.player.mode == "playing"
-                                 else "media-playback-start-symbolic")
-        self._play.set_sensitive(self.player.track is not None)
-        self._cue.set_sensitive(self.player.track is not None)
+        self._time.set_label(self.time_text(t))
+        self.show_state(self._play, self._cue)
         self._update_tempo_label(t)
+
+    def position(self):
+        return self.player.display_position() if self.player.track is not None else 0.0
+
+    def time_text(self, position, short=False):
+        """Gespielte Zeit oder Restzeit, ohne short auch die Dauer; leer ohne Track."""
+        if self.player.track is None:
+            return ""
+        duration = self.view.duration or self.player.duration
+        shown = f"−{fmt_time(max(0.0, duration - position))}" if self.remaining else fmt_time(position)
+        return shown if short else f"{shown} / {fmt_time(duration)}"
+
+    def show_state(self, play, cue):
+        play.set_icon_name("media-playback-pause-symbolic" if self.player.mode == "playing"
+                           else "media-playback-start-symbolic")
+        play.set_sensitive(self.player.track is not None)
+        cue.set_sensitive(self.player.track is not None)
 
 
 class MixView(Gtk.Box):
@@ -689,13 +728,15 @@ class MixView(Gtk.Box):
     Änderungen daran; window: Länge des Ausschnitts (Sekunden), on_window(Sekunden) meldet
     Änderungen (Zoom); remaining: Restzeit statt gespielter Zeit zeigen, on_remaining(bool) meldet
     Änderungen daran; on_drop(index, text) lädt auf eine Spur gezogene Tracks (Text des Drags,
-    True wenn übernommen). Signale: "active-changed" (int), "mode-changed" (bool: zwei Decks)."""
+    True wenn übernommen); minimized: als schmale Leiste zeigen (minidecks). Signale: "active-changed"
+    (int), "mode-changed" (bool: zwei Decks), "minimized-changed" (bool)."""
     __gsignals__ = {"active-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
-                    "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
+                    "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
+                    "minimized-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,))}
 
     def __init__(self, decks, panels, two=True, details=None, volume=80, muted=False, on_volume=None,
                  tempo=(), on_tempo=None, window=WINDOW, on_window=None, on_drop=None,
-                 remaining=False, on_remaining=None):
+                 remaining=False, on_remaining=None, minimized=False):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
         self.decks = decks
         self.active = 0
@@ -765,6 +806,7 @@ class MixView(Gtk.Box):
         self._details.connect("toggled", lambda _b: self._sync_details())
         self.mode_button = Gtk.ToggleButton(label="2 Decks", active=self.two,
                                             tooltip_text="Zweites Deck mit Crossfader ein-/ausblenden")
+        tips.bind(self.mode_button, "two_decks")
         self.mode_button.connect("toggled", lambda b: self.set_two(b.get_active()))
         self._mute = Gtk.ToggleButton(icon_name="audio-volume-high-symbolic", tooltip_text="Stumm",
                                       active=bool(muted))
@@ -787,11 +829,21 @@ class MixView(Gtk.Box):
         buttons.append(middle)
         buttons.append(self.strips[1].controls)
         volume_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # Regler, darunter Stumm
+        minimize = Gtk.Button(icon_name="pan-down-symbolic", tooltip_text="Decks minimieren: schmale "
+                              "Leiste, mehr Platz für die Tabelle")
+        tips.bind(minimize, "minimize_decks")
+        minimize.connect("clicked", lambda _b: self.set_minimized(True))
+        volume_col.append(minimize)
         volume_col.append(self._volume)
         volume_col.append(self._mute)
         side = Gtk.Box(spacing=6)
         side.append(buttons)
         side.append(volume_col)
+        self.mini = minidecks.MiniDecks(
+            self.strips, NAMES, self.set_active, self.fader.get_adjustment(), self._volume.get_adjustment(),
+            self._mute, self.mode_button, lambda: self.set_minimized(False), on_drop)
+        self.connect("active-changed", lambda _m, i: self.mini.show_active(i))
+        self.mini.show_active(self.active)
         self._update_mute_icon()
 
         # Fader und Lautstärke wachsen nur auf die Höhe der Spuren; die Leiste selbst wächst nicht mit
@@ -800,6 +852,11 @@ class MixView(Gtk.Box):
         self.append(self._fader_box)
         self.append(tracks)
         self.append(side)
+        self.append(self.mini)
+        self._large = (tracks, side)             # dazu der Crossfader bei zwei Decks (_show_mode)
+        self.minimized = bool(minimized)
+        # Details aufgeklappt (auch per Taste): dazu gehören die großen Decks
+        self._details.connect("toggled", lambda b: b.get_active() and self.set_minimized(False))
 
         self.editors = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)
         for i, panel in enumerate(panels):
@@ -906,10 +963,25 @@ class MixView(Gtk.Box):
         self._show_mode()
         self.emit("mode-changed", two)
 
+    def set_minimized(self, on):
+        """Decks als schmale Leiste (True) oder groß zeigen; die Details gehen dabei zu."""
+        on = bool(on)
+        if on == self.minimized:
+            return
+        self.minimized = on
+        if on:
+            self._details.set_active(False)
+        self._show_mode()
+        self.emit("minimized-changed", on)
+
     def _show_mode(self):
+        for widget in self._large:
+            widget.set_visible(not self.minimized)
+        self.mini.set_visible(self.minimized)
+        self.mini.show_two(self.two)
         self.strips[1].set_visible(self.two)
         self.strips[1].controls.set_visible(self.two)
-        self._fader_box.set_visible(self.two)
+        self._fader_box.set_visible(self.two and not self.minimized)
         self.apply_fader()
 
     def apply_fader(self):
@@ -938,6 +1010,7 @@ class MixView(Gtk.Box):
         else:
             icon = "audio-volume-high-symbolic"
         self._mute.set_icon_name(icon)
+        self.mini.show_volume_icon(icon)
 
     # ---------- Sync ----------
     def sync_possible(self, index):
@@ -1142,7 +1215,9 @@ class MixView(Gtk.Box):
         if self.sync is None and any(strip.sync.get_sensitive() != self.sync_possible(i)
                                      for i, strip in enumerate(self.strips)):
             self._show_sync()
-        if self.get_mapped():
+        if self.get_mapped() and self.minimized:
+            self.mini.tick()
+        elif self.get_mapped():
             for strip in self.strips:
                 if strip.get_visible():
                     strip.tick()
