@@ -40,6 +40,21 @@ def _label(text="", **props):
     return Gtk.Label(label=text, xalign=0, wrap=True, **props)
 
 
+def _short_items():
+    """Einträge einer Auswahl, gekürzt statt breiter als das Fenster."""
+    def setup(_factory, item):
+        item.set_child(Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE))
+
+    def bind(_factory, item):
+        text = item.get_item().get_string()
+        item.get_child().set_label(text)
+        item.get_child().set_tooltip_text(text)
+    factory = Gtk.SignalListItemFactory()
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+    return factory
+
+
 def direction_row(name, both, on_switch):
     """Zeile „Richtung“ für den Kopf eines Abgleichfensters; on_switch(Fenster, beide Richtungen?)."""
     row = Gtk.Box(spacing=8)
@@ -99,7 +114,11 @@ class SyncWindow(Gtk.Window):
             row.append(button)
         box.append(row)
 
-        self._effects = _label()
+        self._chosen, self._drops = {}, {}              # unklare Einträge: rid -> gewählter Track, Auswahl
+        if getattr(result, "ambiguous", None):         # das Discogs-Fenster hat ein eigenes Ergebnis
+            self._add_unclear(box)                      # über allem, was sich mit der Auswahl ändert
+
+        self._effects, self._effects_height = _label(yalign=0), 0
         box.append(self._effects)
 
         self._kept_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -116,10 +135,6 @@ class SyncWindow(Gtk.Window):
             propagate_natural_height=True))
         self._leftover_box.connect("notify::expanded", lambda *_a: self._shrink())
         box.append(self._leftover_box)
-
-        self._chosen, self._drops = {}, {}              # unklare Einträge: rid -> gewählter Track, Auswahl
-        if getattr(result, "ambiguous", None):         # das Discogs-Fenster hat ein eigenes Ergebnis
-            self._add_unclear(box)
 
         self._details = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
                                      wrap_mode=Gtk.WrapMode.NONE)
@@ -190,6 +205,7 @@ class SyncWindow(Gtk.Window):
             shown = tracks[:CHOICE_LIMIT]
             drop = Gtk.DropDown.new_from_strings(["nicht zuordnen"] + [
                 f"{_song(t)} · {os.path.basename(t.path) or 'ohne Datei'}" for t in shown])
+            drop.set_factory(_short_items())
             drop.connect("notify::selected", self._on_chosen, rec.rid, shown)
             self._drops[rec.rid] = drop
             row.append(drop)
@@ -283,9 +299,10 @@ class SyncWindow(Gtk.Window):
 
     def _wait(self):
         self._apply_button.set_sensitive(False)
-        self._effects.set_text("Vorschau wird berechnet …")
+        self._effects.add_css_class("dim-label")        # der alte Text bleibt stehen: sonst springt das Fenster
 
     def _show(self, result, error):
+        self._effects.remove_css_class("dim-label")
         if error is not None:
             self._effects.set_text(f"Die Vorschau ließ sich nicht berechnen: {error}")
             return
@@ -316,6 +333,9 @@ class SyncWindow(Gtk.Window):
         more = [f"Exemplare entfernen: {removed}"] if removed else []
         self._effects.set_text("\n".join(self._lines + more + ([] if can_apply else [self._nothing()])))
         self._apply_button.set_sensitive(can_apply)
+        if self.get_mapped():                           # wächst bei Bedarf, schrumpft nicht bei jeder Auswahl
+            self._effects_height = max(self._effects_height, self._effects.get_height())
+            self._effects.set_size_request(-1, self._effects_height)
 
     def _plan(self, policy, opts):
         """Übersicht und Änderungen neu berechnen: (Zeilen, {Feld: Anzahl}, Hinweise). Läuft im Hintergrund."""
