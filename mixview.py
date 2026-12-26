@@ -820,7 +820,8 @@ class MixView(Gtk.Box):
         self._volume.set_size_request(-1, 60)
         self._volume.set_tooltip_text("Lautstärke")
         self._volume.set_value(volume)
-        self._volume.connect("value-changed", lambda _s: self._volume_changed())
+        self._volume.connect("value-changed", lambda _s: self._mute.set_active(False)     # wieder hörbar
+                             or self._volume_changed())
         buttons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.strips[0].controls.set_valign(Gtk.Align.START)
         self.strips[1].controls.set_valign(Gtk.Align.END)

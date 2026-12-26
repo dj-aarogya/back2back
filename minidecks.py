@@ -27,7 +27,7 @@ class MiniDeck(Gtk.Box):
         self.select.add_css_class("deck-select")
         tips.bind(self.select, "switch_deck")
         self.play, self.cue = strip.make_play_button(), strip.make_cue_button()
-        self.sync = tips.bind(Gtk.ToggleButton(label="Sync"), "sync")
+        self.sync = tips.bind(Gtk.ToggleButton(label="S"), "sync")
         self.title = Gtk.Label(xalign=0, hexpand=True, width_chars=5, max_width_chars=5,
                                ellipsize=Pango.EllipsizeMode.END)
         self.time = strip.make_time_label()
@@ -89,13 +89,11 @@ class MiniDecks(Gtk.Box):
         scale = Gtk.Scale(orientation=Gtk.Orientation.VERTICAL, adjustment=volume, inverted=True,
                           draw_value=False, halign=Gtk.Align.CENTER)
         scale.set_size_request(-1, 130)
-        muted = Gtk.ToggleButton(icon_name="audio-volume-muted-symbolic", tooltip_text="Stumm")
-        mute.bind_property("active", muted, "active", SHARED)
-        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        column.append(scale)
-        column.append(muted)
-        self.volume = Gtk.MenuButton(popover=Gtk.Popover(child=column), direction=Gtk.ArrowType.UP,
-                                     tooltip_text="Lautstärke; das Mausrad ändert sie direkt")
+        self.volume = Gtk.MenuButton(popover=Gtk.Popover(child=scale), direction=Gtk.ArrowType.UP,
+                                     tooltip_text="Lautstärke; Mausrad: direkt ändern, Rechtsklick: stumm")
+        silence = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        silence.connect("pressed", lambda *_a: mute.set_active(not mute.get_active()))
+        self.volume.add_controller(silence)
         wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL
                                           | Gtk.EventControllerScrollFlags.DISCRETE)
         wheel.connect("scroll", lambda _c, _dx, dy: volume.set_value(
