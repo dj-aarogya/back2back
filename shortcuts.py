@@ -13,6 +13,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gtk
 
+import playlog
+
 # (Beschriftung, Tasten, Aktion). Mehrere Tasten für dieselbe Aktion sind gleichwertig.
 SHORTCUTS = [
     ("Abspielen / Pause", ["space"], "play_pause"),
@@ -391,6 +393,7 @@ class ShortcutManager:
             return True
         if isinstance(self.window.get_focus(), Gtk.Editable):
             return False
+        playlog.note(f"Taste {Gdk.keyval_name(keyval)} (Code {keycode})")
         layout = 0
         event = controller.get_current_event()
         if event is not None and hasattr(event, "get_layout"):
@@ -413,6 +416,7 @@ class ShortcutManager:
     def _on_key_released(self, _controller, _keyval, keycode, _state):
         if keycode in self._held:
             release = self._held.pop(keycode)
+            playlog.note(f"Taste mit Code {keycode} losgelassen")
             if release:
                 release()
 
@@ -421,6 +425,7 @@ class ShortcutManager:
         self._only = names
 
     def _on_active_changed(self, window, _param):
+        playlog.note("Fenster aktiv" if window.is_active() else "Fenster nicht mehr aktiv")
         if not window.is_active():                     # Fokus weg: gehaltene Tasten gelten als losgelassen
             self._release_held()
 

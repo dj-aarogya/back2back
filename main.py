@@ -170,6 +170,7 @@ def on_activate(app):
     player_b.set_output_device(settings.get(DEVICE_SETTING, ""))
     deck_b = Deck(player_b)
     decks, players = (deck, deck_b), (player, player_b)
+    player.log_name, player_b.log_name = "A", "B"               # für die Mitschrift (playlog)
     active = {"index": 0}                                       # Deck für Editor und Tastenkürzel
 
     def reset_decks():

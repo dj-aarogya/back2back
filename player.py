@@ -16,6 +16,7 @@ from gi.repository import Gtk, GLib, GObject, Pango
 
 import audioengine
 import covers
+import playlog
 
 try:
     gi.require_version("Gst", "1.0")
@@ -558,6 +559,7 @@ class PlayerBar(Gtk.Box):
         if not keep_loop:
             self._loop = None
         self._mode = "playing" if play else "paused"
+        playlog.playback(self, self._mode)
         self._seek_to(start, play)
         self._start_ticks()
         self._update_ui()
@@ -578,6 +580,7 @@ class PlayerBar(Gtk.Box):
             self._mode = "playing"
             self._seek_to(position, True)
             self._start_ticks()
+        playlog.playback(self, self._mode)
         self._update_ui()
 
     def stop(self):
@@ -587,6 +590,7 @@ class PlayerBar(Gtk.Box):
         self._channel.set_loop(None)
         had_loop, self._loop = self._loop is not None, None
         self._mode = "stopped"
+        playlog.playback(self, self._mode)
         self.scale.set_value(0)
         self.elapsed.set_label("0:00")
         self._update_ui()

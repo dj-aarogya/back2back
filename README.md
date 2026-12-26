@@ -271,6 +271,7 @@ Einkäufe aus dem Tidal-Store liest die Tidal-API nicht aus. Die Downloads
 - Ein Tag `v…` (z. B. `v0.2.0-beta.1`) baut alle drei und legt ein gemeinsames
   Vorab-Release mit dem Text aus `packaging/RELEASE.md` an.
 - Selbsttest: `main.py --smoke-test <ordner>`.
+- Fehlersuche: `B2B_TRACE=1 python3 main.py` schreibt auf die Fehlerausgabe, wann und wodurch die Wiedergabe startet oder anhält, samt Tasten und Fokuswechseln.
 - Tests: `xvfb-run -a python3 -m unittest` im Projektordner (mit Bildschirm ohne `xvfb-run -a`). Ein Teil prüft die Regeln, `tests/test_app.py` bedient das laufende Programm mit einer Test-Mediathek. Auf GitHub laufen sie bei jedem Push.
 
 ## Lizenz
