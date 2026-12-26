@@ -842,7 +842,8 @@ class MixView(Gtk.Box):
         side.append(volume_col)
         self.mini = minidecks.MiniDecks(
             self.strips, NAMES, self.set_active, self.fader.get_adjustment(), self._volume.get_adjustment(),
-            self._mute, self.mode_button, lambda: self.set_minimized(False), on_drop)
+            self._mute, self.mode_button, lambda: self.set_minimized(False),
+            self.toggle_sync, on_drop)
         self.connect("active-changed", lambda _m, i: self.mini.show_active(i))
         self.mini.show_active(self.active)
         self._update_mute_icon()
@@ -1075,6 +1076,7 @@ class MixView(Gtk.Box):
                 strip.sync.set_tooltip_text(
                     f"Sync: Tempo und Beats an Deck {other} angleichen und halten (S)" if possible else
                     "Sync braucht zwei Decks mit je einem Track mit Beatgrid")
+                self.mini.show_sync(i, strip.sync)
         finally:
             self._sync_guard = False
 
