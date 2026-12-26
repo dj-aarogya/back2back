@@ -11,8 +11,9 @@ Meldungen aus Threads immer mit priority=GLib.PRIORITY_DEFAULT: Die von idle_add
 Neuzeichnens und kommt kaum an die Reihe, wenn GTK beim Abspielen ohne Pause zeichnet (Windows).
 
 Die Anzeige liegt oben links im Hauptfenster (install), nahe den Menüs, aus denen die Arbeiten kommen; ein
-eigenes Fenster setzt jeder Fenstermanager woanders hin. Solange sie da ist, nimmt der Rest des
-Fensters keine Eingaben an. Sie erscheint erst nach SHOW_AFTER Sekunden, kurze Arbeiten flackern also nicht.
+eigenes Fenster setzt jeder Fenstermanager woanders hin. Solange sie da ist, sind Mediathek und Menüs
+gesperrt; die Decks bleiben bedienbar. done muss deshalb mit inzwischen geänderten Cues und Loops
+der geladenen Tracks zurechtkommen (Tracks kommen in der Zeit keine dazu und keine weg). Sie erscheint erst nach SHOW_AFTER Sekunden, kurze Arbeiten flackern also nicht.
 """
 import threading
 
@@ -25,28 +26,30 @@ SHOW_AFTER = 0.4
 _host = {}                       # siehe install()
 
 
-def install(window, content, on_block):
+def install(window, content, blocked, on_block):
     """Hauptfenster vorbereiten: content kommt in ein Overlay (Rückgabe), darüber die Anzeigen.
-    on_block(True/False): Eingaben außerhalb von content (Kopfleiste, Kürzel) sperren und freigeben."""
+    blocked: der Teil davon, der währenddessen keine Eingaben annimmt; on_block(True/False): das
+    Übrige (Kopfleiste, Kürzel) sperren und freigeben."""
     overlay = Gtk.Overlay(child=content)
     stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_start=8,
                     halign=Gtk.Align.START, valign=Gtk.Align.START, visible=False)
     overlay.add_overlay(stack)
-    _host.update(window=window, content=content, stack=stack, on_block=on_block, focus=None)
+    _host.update(window=window, blocked=blocked, stack=stack, on_block=on_block, focus=None)
     return overlay
 
 
 def _block(on):
-    content, window = _host["content"], _host["window"]
+    blocked, window = _host["blocked"], _host["window"]
     if on:
         _host["focus"] = window.get_focus()
-    content.set_can_target(not on)
-    content.set_can_focus(not on)
+        window.set_focus(None)                      # nicht weiter ins Suchfeld tippen
+    blocked.set_can_target(not on)
+    blocked.set_can_focus(not on)
     _host["on_block"](on)
     _host["stack"].set_visible(on)
     if not on:
         focus, _host["focus"] = _host["focus"], None
-        if focus is not None and focus.get_root() is window:
+        if focus is not None and focus.get_root() is window and window.get_focus() is None:
             focus.grab_focus()
 
 
@@ -85,6 +88,9 @@ class ProgressPanel(Gtk.Frame):
             self._pulse_id = 0
         stack = _host["stack"]
         if self.get_parent() is stack:
+            focus = _host["window"].get_focus()
+            if focus is not None and focus.is_ancestor(self):
+                _host["window"].set_focus(None)     # sonst sucht GTK selbst ein neues Ziel
             stack.remove(self)
             if stack.get_first_child() is None:
                 _block(False)

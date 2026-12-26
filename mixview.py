@@ -665,9 +665,8 @@ class DeckStrip(Gtk.Box):
         self._apply_window()
         t = self.player.display_position() if self.player.track is not None else 0.0
         self.view.set_position(t)
-        self.overview.set_position(t)
         half = self.view.window / 2
-        self.overview.view_range = (t - half, t + half)
+        self.overview.move(t, (t - half, t + half))
         duration = self.view.duration or self.player.duration
         shown = f"−{fmt_time(max(0.0, duration - t))}" if self.remaining else fmt_time(t)
         self._time.set_label(f"{shown} / {fmt_time(duration)}" if self.player.track else "")

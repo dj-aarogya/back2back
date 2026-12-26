@@ -104,6 +104,13 @@ FIXED = ("hot_cue", "hot_cue_delete")
 # Funktionen sind Paare (gedrückt, losgelassen); losgelassen darf None sein.
 RAW = ("cue_button", "cue_a", "cue_b", "hot_cue", "hot_cue_delete")
 
+# Decks bedienen: gilt auch, während Mediathek und Menüs gesperrt sind (busy). Nicht dabei ist, was
+# Tracks lädt, das Beatgrid ändert, zurücknimmt oder Fenster und Bereiche öffnet
+PLAYING = ("play_pause", "stop", "cue_button", "cue_a", "cue_b", "play_a", "play_b", "memory_add",
+           "memory_prev", "memory_next", "hot_cue", "hot_cue_delete", "loop_toggle", "loop_in", "loop_out",
+           "loop_halve", "loop_double", "loop_left", "loop_right", "reloop", "beat_back", "beat_forward",
+           "bar_back", "bar_forward", "snap", "keylock", "sync", "switch_deck", "zoom_in", "zoom_out")
+
 # Diese Aktionen gelten auch, wenn ein Textfeld den Fokus hat (dort haben ihre Tasten keine Bedeutung)
 EVERYWHERE = ("preferences",)
 # Kürzel für Menüs (MENU, dazu Etiketten und Einstellungen): mit Strg gelten sie auch in Textfeldern
@@ -268,13 +275,13 @@ class ShortcutManager:
         self._controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         window.add_controller(self._controller)
         self._added = []
+        self._only = None                             # nur diese Aktionen (None: alle), siehe set_only
         self._held = {}                               # Tastencode -> Funktion beim Loslassen (oder None)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_key_pressed)
         keys.connect("key-released", self._on_key_released)
         window.add_controller(keys)
-        self._keys = keys
         window.connect("notify::is-active", self._on_active_changed)
         self._reload()
 
@@ -363,7 +370,12 @@ class ShortcutManager:
             self._on_change()
 
     # --- Einhängen ---
-    def _run(self, function, key, everywhere=False):
+    def _allowed(self, name):
+        return self._only is None or name in self._only
+
+    def _run(self, name, function, key, everywhere=False):
+        if not self._allowed(name):
+            return False
         if not everywhere and isinstance(self.window.get_focus(), Gtk.Editable):   # Texteingabe hat Vorrang
             return False
         function(key)
@@ -384,7 +396,7 @@ class ShortcutManager:
             return False
         wanted = canon(key)
         for _description, keys, name in self.table():
-            if name not in RAW:
+            if name not in RAW or not self._allowed(name):
                 continue
             for configured in keys:
                 if canon(configured) == wanted:
@@ -400,13 +412,9 @@ class ShortcutManager:
             if release:
                 release()
 
-    def set_enabled(self, enabled):
-        """Alle Kürzel aus- und wieder einschalten (während einer Arbeit im Hintergrund, siehe busy)."""
-        phase = Gtk.PropagationPhase.CAPTURE if enabled else Gtk.PropagationPhase.NONE
-        self._controller.set_propagation_phase(phase)
-        self._keys.set_propagation_phase(phase)
-        if not enabled:
-            self._release_held()
+    def set_only(self, names=None):
+        """Nur diese Aktionen zulassen (während einer Arbeit im Hintergrund, siehe busy); None: alle."""
+        self._only = names
 
     def _on_active_changed(self, window, _param):
         if not window.is_active():                     # Fokus weg: gehaltene Tasten gelten als losgelassen
@@ -433,7 +441,7 @@ class ShortcutManager:
                 everywhere = name in EVERYWHERE or (
                     (name in MENU or name == "labels") and ("<Control>" in key or PRIMARY in key))
                 action = Gtk.CallbackAction.new(
-                    lambda widget, args, f=function, k=key, e=everywhere: self._run(f, k, e))
+                    lambda widget, args, n=name, f=function, k=key, e=everywhere: self._run(n, f, k, e))
                 shortcut = Gtk.Shortcut.new(trigger, action)
                 self._controller.add_shortcut(shortcut)
                 self._added.append(shortcut)

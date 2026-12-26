@@ -188,6 +188,7 @@ class WaveformView(Gtk.DrawingArea):
         self._scrub_origin = 0.0         # Position (Sekunden) und Mausversatz beim Beginn des Ziehens
         self._scrub_dx = 0.0
         self.playing = lambda: False     # Detail: läuft die Wiedergabe? (vom Besitzer gesetzt)
+        self._drawn = None               # Übersicht: zuletzt gezeichneter Stand in Pixeln (move)
         self._bars = None                # vorab gezeichnete Balken: (Schlüssel, Fläche, von, bis)
         self.set_draw_func(self._draw)
         _views.add(self)
@@ -222,6 +223,20 @@ class WaveformView(Gtk.DrawingArea):
             return
         if seconds != self.position:
             self.position = seconds
+            self.queue_draw()
+
+    def move(self, seconds, view_range):
+        """Übersicht: Abspielposition und Ausschnitt des Detailbereichs. Gezeichnet wird nur, wenn
+        sich davon ein Pixel verschiebt – beim Abspielen also selten statt bei jedem Bild."""
+        self.view_range = view_range
+        self.position = seconds
+        if self.duration <= 0:
+            return
+        per_second = self.get_width() * max(1, self.get_scale_factor()) / self.duration
+        # der Ausschnitt wandert mit der Position; eigens zählt nur seine Länge (Zoom, Tempo)
+        drawn = round(seconds * per_second), round((view_range[1] - view_range[0]) * per_second)
+        if drawn != self._drawn:
+            self._drawn = drawn
             self.queue_draw()
 
     def set_active_loop(self, loop):

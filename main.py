@@ -2878,12 +2878,16 @@ def on_activate(app):
     root.append(bottom_bar)
 
     def on_block(on):
-        for widget in header_widgets:                           # die Fensterknöpfe bleiben bedienbar
+        """Während einer Arbeit im Hintergrund: Menüs, Details und Importieren per Drop aus; Decks und
+        Fensterknöpfe bleiben bedienbar."""
+        details = mix_view.detail_buttons if mix_view is not None else [deck_toggle]
+        for widget in [*header_widgets, *details]:
             widget.set_can_target(not on)
             widget.set_can_focus(not on)
-        shortcut_manager.set_enabled(not on)
+        shortcut_manager.set_only(shortcuts.PLAYING if on else None)
+        drop_files.set_propagation_phase(Gtk.PropagationPhase.NONE if on else Gtk.PropagationPhase.BUBBLE)
 
-    win.set_child(busy.install(win, root, on_block))
+    win.set_child(busy.install(win, root, paned, on_block))
 
     # Audiodateien und Ordner aus dem Dateimanager auf das Fenster ziehen = importieren
     drop_files = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
