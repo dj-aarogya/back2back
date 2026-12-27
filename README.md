@@ -101,7 +101,6 @@ verfügbar.
 - Während langer Arbeiten (Import, Abgleich, Analyse) sind Mediathek und Menüs gesperrt, die Decks bleiben bedienbar.
 - Stürzt Back2Back ab oder hängt die Oberfläche länger als 10 Sekunden, steht nach dem nächsten Start neben der
   Mediathek (`library.json`) eine `absturz-alt.txt`; bitte bei einer Fehlermeldung mitschicken.
-  Unter Linux steht mit installiertem `gdb` nach 20 s Hänger auch die Stelle in GTK darin.
 - Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
   dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 
