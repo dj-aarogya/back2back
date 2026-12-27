@@ -372,7 +372,7 @@ def grid_page(app):
     assert not os.path.exists(folder) and page._player._channel is None
     assert track.cues[0].start == 0.35 and track.cues[1].end == 6.35 and len(asked) == 1
     yield lambda: deck.track is track and deck._loaded_path.endswith("neu.wav")
-    yield lambda: _saved(app)[1]["cues"][0]["start"] == 0.35
+    yield lambda: [c["start"] for c in _saved(app)[1].get("cues", [])][:1] == [0.35]   # erst später gesichert
 
     window = yield edit()                                           # im Reiter geprüft, dann gesichert: keine Frage
     enter(window, "gleich.wav")
