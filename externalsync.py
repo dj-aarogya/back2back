@@ -854,8 +854,16 @@ def _fit(rec, track):
         level = UNSURE                               # anderes Album, oder die Dauer passt nicht
     else:
         return None
-    number = bool(r.number) and _norm(r.number) == _norm(t.number)
+    # Dasselbe Stück auf mehreren Discs eines Albums: Disc und Track-Nr. unterscheiden sie
+    numbers, discs = (_number_text(r.number), _number_text(t.number)), (_number_text(r.disc), _number_text(t.disc))
+    number = (0 if not all(numbers) or numbers[0] != numbers[1] else 1) + \
+        (0 if not all(discs) else 2 if discs[0] == discs[1] else -2)
     return level, path, path > 0 or _suffix(r.path) == _suffix(t.path), album, artist, number, known, length, stem
+
+
+def _number_text(text):
+    """"05" wie "5"; Buchstaben ("A2") bleiben."""
+    return _norm(text).lstrip("0")
 
 
 def _suffix(path):

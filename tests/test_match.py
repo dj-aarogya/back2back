@@ -9,13 +9,13 @@ from models import Copy, Track
 ITUNES = "/Users/x/Music/iTunes/"
 
 
-def track(number, path, album, duration=300, title="Song", artist="A", formats=("file",), **values):
-    return Track(number, title=title, artist=artist, album=album, path=path, duration=duration,
+def track(track_id, path, album, duration=300, title="Song", artist="A", formats=("file",), **values):
+    return Track(track_id, title=title, artist=artist, album=album, path=path, duration=duration,
                  date_added="2026-12-01", copies=[Copy(format=f) for f in formats], **values)
 
 
-def rec(number, path, album, duration=300, title="Song", artist="A", kind="itunes", date_added="2014-09-10", **values):
-    return ex.Record(kind, number, ext_id=f"P{number}", path=path and ITUNES + path, title=title, artist=artist,
+def rec(rid, path, album, duration=300, title="Song", artist="A", kind="itunes", date_added="2014-09-10", **values):
+    return ex.Record(kind, rid, ext_id=f"P{rid}", path=path and ITUNES + path, title=title, artist=artist,
                      album=album, duration=duration, date_added=date_added, **values)
 
 
@@ -61,6 +61,16 @@ class Match(unittest.TestCase):
         self.assertEqual(match([track(1, "/m/a.aiff", "Comp 2")], records[1:])[0], {})
         cd = track(1, "/m/CD1/07 Song.aiff", "Y")
         self.assertEqual(match([cd], [rec(2, "A/CD1/07 Song.aiff", "Comp")])[0], {})
+
+    def test_same_song_on_two_discs(self):
+        """Ein Album mit mehreren Tonträgern, ein Stück ist auf beiden: Disc und Track-Nr. entscheiden."""
+        for places in ((("1", "1"), ("2", "1")), (("1", "1"), ("2", "5")), (("1", "1"), ("1", "9"))):
+            tracks = [track(i, f"/m/{i}.aiff", "X", disc=d, number="0" + n) for i, (d, n) in enumerate(places, 1)]
+            records = [rec(i, f"A/X/{d}-0{n} Song.aiff", "X", disc=d, number=n) for i, (d, n) in enumerate(places, 1)]
+            self.assertEqual(match(tracks, records[::-1]), ({1: 1, 2: 2}, {}, {}), places)
+            self.assertEqual(match(tracks[:1], records), ({1: 1}, {}, {2: (1, "doppelt")}), places)
+        lone = track(1, "/m/1.aiff", "X", disc="1", number="4")                        # Disc nur hier eingetragen
+        self.assertEqual(match([lone], [rec(1, "A/X/04 Song.aiff", "X", number="4")])[0], {1: 1})
 
     def test_wrong_id_is_corrected(self):
         records = [rec(1, "A/X/01 Song.aiff", "X"), rec(2, "A/Comp/07 Song.aiff", "Comp")]
