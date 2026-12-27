@@ -17,6 +17,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 import analysisundo
 import artistnames
 import bulkanalysis
+import crashlog
 import busy
 import inventory
 import inventorydialogs
@@ -3088,7 +3089,18 @@ def on_activate(app):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
         GLib.timeout_add(2500, lambda: take_recordings(ask=False))
 
+def on_startup(_app):
+    """Einmal je Programm (nicht, wenn nur das laufende nach vorn geholt wird)."""
+    display = Gdk.Display.get_default()
+    crash = crashlog.start(os.path.dirname(DATA_FILE), " · ".join((
+        f"GTK {Gtk.get_major_version()}.{Gtk.get_minor_version()}.{Gtk.get_micro_version()}",
+        "PyGObject " + ".".join(map(str, gi.version_info[:3])), type(display).__name__ if display else "keine Anzeige")))
+    if crash:
+        print("Back2Back ist beim letzten Mal abgestürzt. Mitschrift:", crash, file=sys.stderr, flush=True)
+
+
 app = Gtk.Application(application_id=APP_ID)
+app.connect("startup", on_startup)
 app.connect("activate", on_activate)
 if smoketest.requested(sys.argv):                               # Selbsttest des gebauten Programms
     smoke = smoketest.SmokeTest(sys.argv)

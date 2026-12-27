@@ -99,6 +99,8 @@ verfügbar.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
   unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät) auswählen.
 - Während langer Arbeiten (Import, Abgleich, Analyse) sind Mediathek und Menüs gesperrt, die Decks bleiben bedienbar.
+- Stürzt Back2Back ab, steht nach dem nächsten Start neben der Mediathek (`library.json`) eine `absturz-alt.txt`; bitte bei
+  einer Fehlermeldung mitschicken.
 - Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
   dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 
