@@ -3,7 +3,7 @@
 Nutzt Plan und Ausführung des Mixxx-Abgleichs (mixxxsync, 3-Wege-Vergleich mit dem Stand nach
 dem letzten Abgleich in traktor-abgleich.json); hier stehen nur die Traktor-Seite und das Backend:
     read()        collection.nml -> MixxxData (Tracks und Playlists im Format des Mixxx-Abgleichs)
-    make_backend  Felder, Vergleichswerte, Übernehmen und Schreiben für mixxxsync.plan/execute
+    make_backend  Felder, Vergleichswerte, Übernehmen und Schreiben für mixxxsync
     NmlWriter     ändert die collection.nml (nur Einträge, die der Abgleich anfasst; der Rest der
                   Datei bleibt, wie Traktor ihn geschrieben hat)
 
@@ -254,7 +254,7 @@ def push_field(writer, track, name, track_id, _rate=None):
 
 
 def make_backend(data):
-    """Backend für mixxxsync.plan/execute. Der Writer prüft, dass die Datei seit read() unverändert ist."""
+    """Backend für mixxxsync. Der Writer prüft, dass die Datei seit read() unverändert ist."""
     return ms.Backend(name="Traktor", fields=FIELDS, ours=ours_values, theirs=theirs_values,
                       equal={"tempo": ms.EQUAL["tempo"], "cues": _cues_eq}, norm_path=norm_path,
                       pull=pull_field, push=push_field,

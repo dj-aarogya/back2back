@@ -1,0 +1,102 @@
+"""Abgleich mit Mixxx: die Schritte nach der Vorschau gegen eine kleine Datenbank."""
+import os
+import sqlite3
+import tempfile
+import unittest
+
+import mixxxdb
+import mixxxsync
+from models import Cue, Track
+
+OPTIONS = {"fields": {"tempo", "key", "rating", "color", "cues"}, "prefer": "ours", "create": True, "import": "none",
+           "playlists_export": True, "playlists_import": True}
+TABLES = """
+CREATE TABLE settings (name TEXT, value TEXT);
+INSERT INTO settings VALUES ('mixxx.schema.version', '39');
+CREATE TABLE track_locations (id INTEGER PRIMARY KEY, location TEXT, filename TEXT, directory TEXT, filesize INTEGER,
+    fs_deleted INTEGER, needs_verification INTEGER);
+CREATE TABLE library (id INTEGER PRIMARY KEY, artist TEXT, title TEXT, album TEXT, album_artist TEXT, year TEXT, genre TEXT,
+    tracknumber TEXT, location INTEGER, comment TEXT, duration REAL, bitrate INTEGER, samplerate INTEGER, channels INTEGER,
+    filetype TEXT, datetime_added TEXT, mixxx_deleted INTEGER, played INTEGER, timesplayed INTEGER, rating INTEGER, bpm REAL,
+    header_parsed INTEGER, source_synchronized_ms INTEGER, bpm_lock INTEGER, cuepoint INTEGER, key TEXT, key_id INTEGER,
+    color INTEGER, beats BLOB, beats_version TEXT, beats_sub_version TEXT, keys BLOB, keys_version TEXT,
+    keys_sub_version TEXT);
+CREATE TABLE cues (id INTEGER PRIMARY KEY, track_id INTEGER, type INTEGER, position REAL, length REAL, hotcue INTEGER,
+    label TEXT, color INTEGER);
+CREATE TABLE Playlists (id INTEGER PRIMARY KEY, name TEXT, position INTEGER, hidden INTEGER, date_created TEXT,
+    date_modified TEXT, locked INTEGER);
+CREATE TABLE PlaylistTracks (id INTEGER PRIMARY KEY, playlist_id INTEGER, track_id INTEGER, position INTEGER,
+    pl_datetime_added TEXT);
+CREATE TABLE crates (id INTEGER PRIMARY KEY, name TEXT, locked INTEGER);
+CREATE TABLE crate_tracks (crate_id INTEGER, track_id INTEGER);
+"""
+
+
+def make_db(path, known=()):
+    """Leere Mixxx-Datenbank; known: [(Pfad, Bewertung)] schon vorhandener Tracks."""
+    db = sqlite3.connect(path)
+    db.executescript(TABLES)
+    for i, (location, rating) in enumerate(known, 1):
+        db.execute("INSERT INTO track_locations (id, location, fs_deleted) VALUES (?, ?, 0)", (i, location))
+        db.execute("INSERT INTO library (id, title, location, rating, samplerate, mixxx_deleted) VALUES (?, 'x', ?, ?, 44100, 0)",
+                   (i, i, rating))
+    db.commit()
+    db.close()
+
+
+class MixxxSteps(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.db = os.path.join(folder.name, "mixxxdb.sqlite")
+        self.library = {}
+        for i in (1, 2, 3):
+            path = os.path.join(folder.name, f"{i}.mp3")
+            open(path, "w").close()
+            self.library[i] = Track(i, title=f"T{i}", path=path, bpm=120.0, grid={"bpm": 120.0, "offset": 0.1},
+                                    cues=[Cue("cue", 0, 1.0)])
+        make_db(self.db, [(self.library[1].path, 4)])
+        self.lists = [(("Abend",), [1, 2], False)]
+        self.info = mixxxdb.audio_info
+        self.addCleanup(setattr, mixxxdb, "audio_info", self.info)
+        mixxxdb.audio_info = lambda _path: {"duration": 9, "bitrate": 320, "rate": 44100, "channels": 2}
+
+    def plan(self, base):
+        return mixxxsync.plan(self.library, self.lists, mixxxdb.read(self.db), base, OPTIONS)
+
+    def test_steps(self):
+        base = mixxxsync.load_base("", self.db)
+        plan = self.plan(base)
+        shares = []
+        infos = mixxxsync.read_files(plan, progress=lambda _text, share: shares.append(share))
+        self.assertEqual(sorted(infos), sorted(self.library[i].path for i in (2, 3)))
+        self.assertEqual(shares, [0.0, 0.5])
+        job = mixxxsync.prepare(plan, OPTIONS, None)
+        self.assertEqual(self.library[1].rating, 4)
+        self.library[2].cues[0].start = 5.0                 # im Deck verschoben, während geschrieben wird
+        mixxxsync.write(job, base, infos)
+        report, base = mixxxsync.finish(job, base, None, lambda _nodes: None)
+        base = mixxxsync.finish_playlists(base, self.lists, self.library, report["present"])
+        self.assertEqual((report["created"], report["pull"], report["playlists"]), (2, 1, 1))
+        there = {t.title: t for t in mixxxdb.read(self.db).tracks.values()}
+        self.assertEqual(there["T2"].cues[0].start, 1.0)
+        again = self.plan(base)                             # nur die spätere Änderung geht noch hinüber
+        self.assertEqual([(a.track.id, a.field, a.action) for a in again.actions], [(2, "cues", mixxxsync.PUSH)])
+        self.assertFalse(again.to_mixxx or again.pl_push or again.pl_pull or again.pl_create)
+
+    def test_cancelled(self):
+        plan = self.plan(mixxxsync.load_base("", self.db))
+        self.assertIsNone(mixxxsync.read_files(plan, cancelled=lambda: True))
+        self.assertEqual(self.library[1].rating, 0)
+
+    def test_failed_write(self):
+        base = mixxxsync.load_base("", self.db)
+        plan = self.plan(base)
+        job = mixxxsync.prepare(plan, OPTIONS, None)
+        with self.assertRaises(KeyError):                   # Angaben zu einer Datei fehlen
+            mixxxsync.write(job, base, {self.library[2].path: mixxxdb.audio_info("")})
+        self.assertEqual(len(mixxxdb.read(self.db).tracks), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

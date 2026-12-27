@@ -4,8 +4,6 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
-import xml.etree.ElementTree as ET
 import sys
 import threading
 
@@ -983,12 +981,10 @@ def on_activate(app):
         if kind == "traktor":
             return {"kind": kind, "name": "Traktor", "running": traktorsync.is_running,
                     "base_file": traktor_base_file, "tree": traktor_tree, "backend": backend,
-                    "backup": lambda base: traktorsync.backup(base["db"], os.path.join(backup_folder, "traktor")),
-                    "errors": (OSError, ET.ParseError)}
+                    "backup": lambda base: traktorsync.backup(base["db"], os.path.join(backup_folder, "traktor"))}
         return {"kind": "mixxx", "name": "Mixxx", "running": mixxxdb.is_running, "base_file": mixxx_base_file,
                 "tree": mixxx_tree, "backend": None,
-                "backup": lambda base: mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx")),
-                "errors": (OSError, sqlite3.Error)}
+                "backup": lambda base: mixxxdb.backup(base["db"], os.path.join(backup_folder, "mixxx"))}
 
     def apply_mixxx(plan, opts, base, auto=False, side=None):
         """Neue Tracks aus Mixxx erst im Hintergrund lesen (Fortschritt), dann abgleichen.
@@ -1025,10 +1021,32 @@ def on_activate(app):
             return
         try:
             backup = make_backup()
-            their_backup = side["backup"](base)
-        except side["errors"] as err:
+        except OSError as err:
             show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
             return
+        title, state = f"Mit {name} abgleichen", {}
+
+        # Hintergrund: Sicherung und Audiodateien; bis hierher ist nichts geändert, Abbrechen also möglich
+        def read(progress, cancelled):
+            progress(f"Sichere die Daten von {name} …", None)
+            return side["backup"](base), mixxxsync.read_files(plan, side["backend"], progress, cancelled)
+
+        def was_read(result, error):
+            if error is not None:
+                show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {error}")
+                return
+            their_backup, infos = result
+            if infos is None:                                   # abgebrochen
+                return
+            job = mixxxsync.prepare(plan, opts, import_tracks, side["backend"])
+            reset_decks()
+            state.update(job=job, their_backup=their_backup, playlists=our_playlists(side["tree"]()))
+
+            def write(progress, _cancelled):
+                if side["running"]():                           # inzwischen gestartet
+                    raise OSError(f"{name} läuft.")
+                mixxxsync.write(job, base, infos, progress)
+            busy.run(title, write, written, cancellable=False)
 
         def import_tracks(_paths):
             for track in new_tracks:                            # schon im Hintergrund gelesen
@@ -1051,35 +1069,49 @@ def on_activate(app):
             if folder is not None:
                 sl.sync_tree(folder, nodes)
 
-        try:
-            report, new_base = mixxxsync.execute(plan, library, base, opts, import_tracks,
-                                                 set_playlist, import_tree, backend=side["backend"])
-        except side["errors"] as err:
+        def written(_result, error):
+            job, their_backup = state["job"], state["their_backup"]
+            if error is not None:
+                library_changed()
+                show_info(f"Abgleich mit {name} fehlgeschlagen",
+                          f"{error}\n{name} blieb unverändert; Sicherungen: {backup}, {their_backup}")
+                return
+            report, new_base = mixxxsync.finish(job, base, set_playlist, import_tree)
+            # Geschrieben ist der Inhalt von vorhin; nur die aus der Gegenseite geholten Playlists sind neuer
+            pulled = {path for path, _ids in plan.pl_pull}
+            lists = [entry for entry in state["playlists"] if entry[0] not in pulled] \
+                + [entry for entry in our_playlists(side["tree"]()) if entry[0] in pulled]
+            new_base = mixxxsync.finish_playlists(new_base, lists, library, report["present"])
+            sl.set_sync_lists(kind, {"missing": [t.id for t in library.values()
+                                                 if t.id not in report["present"] and not t.is_wanted()]})
+            if kind == "traktor":                                   # die eigene Änderung ist kein „neuer Stand“
+                try:
+                    settings[syncdialog.TRAKTOR_XML_SETTING] = base["db"]
+                    settings[syncdialog.TRAKTOR_MTIME_SETTING] = os.path.getmtime(base["db"])
+                except OSError:
+                    pass
             library_changed()
-            show_info(f"Abgleich mit {name} fehlgeschlagen",
-                      f"{err}\n{name} blieb unverändert; Sicherungen: {backup}, {their_backup}")
-            return
-        new_base = mixxxsync.finish_playlists(new_base, our_playlists(side["tree"]()), library, report["present"])
-        sl.set_sync_lists(kind, {"missing": [t.id for t in library.values()
-                                             if t.id not in report["present"] and not t.is_wanted()]})
-        if kind == "traktor":                                   # die eigene Änderung ist kein „neuer Stand“
+
+            def finished(_result, error):
+                if error is not None:
+                    print(f"Mediathek oder Stand des {name}-Abgleichs nicht gespeichert:", error)
+                show_info(f"Automatisch mit {name} abgeglichen" if auto else f"Abgleich mit {name} angewendet",
+                          f"Aus {name} übernommen: {report['pull']} Feld(er), nach {name} geschrieben: "
+                          f"{report['push']} Feld(er)\nNeu in {name}: {report['created']} · neu in der "
+                          f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
+                          f"Sicherungen vorher: {backup}\n{their_backup}")
+
+            def save_state(progress, _cancelled):
+                progress("Speichere den Stand des Abgleichs …", None)
+                mixxxsync.save_base(side["base_file"], new_base)
             try:
-                settings[syncdialog.TRAKTOR_XML_SETTING] = base["db"]
-                settings[syncdialog.TRAKTOR_MTIME_SETTING] = os.path.getmtime(base["db"])
-            except OSError:
-                pass
-        try:
-            save_now()                                          # erst die Mediathek, dann der Stand
-            mixxxsync.save_base(side["base_file"], new_base)
-        except OSError as err:
-            print(f"Mediathek oder Stand des {name}-Abgleichs nicht gespeichert:", err)
-        reset_decks()
-        library_changed()
-        show_info(f"Automatisch mit {name} abgeglichen" if auto else f"Abgleich mit {name} angewendet",
-                  f"Aus {name} übernommen: {report['pull']} Feld(er), nach {name} geschrieben: "
-                  f"{report['push']} Feld(er)\nNeu in {name}: {report['created']} · neu in der "
-                  f"Mediathek: {report['imported']} · Playlists geändert: {report['playlists']}\n"
-                  f"Sicherungen vorher: {backup}\n{their_backup}")
+                save_now()                                      # erst die Mediathek, dann der Stand
+            except OSError as err:
+                finished(None, err)
+                return
+            busy.run(title, save_state, finished, cancellable=False)
+
+        busy.run(title, read, was_read)
 
     # ---- Abgleich mit Traktor in beide Richtungen (collection.nml) ----
     traktor_base_file = os.path.join(os.path.dirname(DATA_FILE), "traktor-abgleich.json")

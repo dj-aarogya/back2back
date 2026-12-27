@@ -421,3 +421,20 @@ def _wait_for(cancelled):
     while not cancelled():
         time.sleep(0.02)
     return "Ende"
+
+
+def auto_mixxx(app):
+    """Erster Abgleich mit Mixxx beim Start: Das Lesen der Dateien dauert, das Fenster lebt und zeigt es."""
+    import mixxxdb
+    quick, done = mixxxdb.audio_info, []
+
+    def slow(path):
+        time.sleep(1.5)                                 # im Hintergrund, sonst käme die Bedingung unten nie dran
+        done.append(path)
+        return quick(path)
+    mixxxdb.audio_info = slow
+    yield lambda: not done and any("Lese Audiodateien" in p._text.get_label() and p.get_mapped()
+                                   for p in app.objects("ProgressPanel"))
+    yield lambda: len(mixxxdb.read(app.path("mixxxdb.sqlite")).tracks) == 2
+    yield lambda: app.library[1].rating == 4 and _saved(app)[1].get("rating") == 4
+    yield lambda: os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))

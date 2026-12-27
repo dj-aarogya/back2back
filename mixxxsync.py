@@ -15,7 +15,8 @@ schreibgeschützt unter „Abgleich → Mixxx“.
 """
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 
 import beatgrid
 import keys
@@ -350,12 +351,6 @@ def pull_field(track, name, mt):
         track.cues = sorted(cues, key=lambda c: (c.slot < 0, c.slot, c.start))
 
 
-def _rate_for(track, mt=None):
-    if mt is not None and mt.rate:
-        return mt.rate
-    return mixxxdb.audio_info(track.path)["rate"]
-
-
 def push_field(writer, track, name, mixxx_id, rate):
     if name == "tempo":
         writer.set_tempo(mixxx_id, track.bpm, track.grid, rate)
@@ -377,12 +372,38 @@ def _meta(track):
             "comment": track.comment_with_tags(track.comment or track.catalog_number or "")}
 
 
-def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_tree, backend=None):
-    """Führt den Plan aus (Mixxx muss geschlossen sein). Rückrufe für die Mediathek:
-    import_tracks(Pfade) -> neue Tracks (schon in der Mediathek); set_playlist(Pfad-Tupel, ids,
-    in_mixxx): Tracks der Playlist laut Mixxx, unsere Tracks außerhalb von in_mixxx bleiben;
-    import_tree(Knoten) für „Abgleich → Mixxx“. Gibt (Bericht-dict, neuer Stand) zurück; im Bericht
-    nennt "present" unsere Track-ids, die es nun in Mixxx gibt (für finish_playlists)."""
+# Vier Schritte, damit das Fenster bedienbar bleibt (siehe busy.py): read_files und write laufen im Hintergrund,
+# prepare und finish ändern die Mediathek und gehören in den Hauptthread. Die Gegenseite muss geschlossen sein.
+def read_files(the_plan, backend=None, progress=None, cancelled=None):
+    """Hintergrund: Länge, Samplerate usw. der Audiodateien, die write() braucht: {Pfad: audio_info}.
+    None, wenn abgebrochen wurde."""
+    backend = backend or MIXXX
+    paths = [t.path for t in the_plan.to_mixxx]
+    if backend.needs_rate:
+        paths += [a.track.path for a in the_plan.actions if a.action == PUSH and not a.mt.rate]
+    paths, infos = list(dict.fromkeys(paths)), {}
+    for number, path in enumerate(paths):
+        if cancelled is not None and cancelled():
+            return None
+        if progress is not None:
+            progress(f"Lese Audiodateien: {number + 1} von {len(paths)}", number / len(paths))
+        infos[path] = mixxxdb.audio_info(path)
+    return infos
+
+
+def _frozen(track):
+    """Was write() von einem Track braucht, unabhängig von Änderungen, die inzwischen im Deck passieren."""
+    grid = track.grid
+    if grid:
+        grid = dict(grid, beats=list(grid["beats"])) if beatgrid.is_dynamic(grid) else dict(grid)
+    return SimpleNamespace(id=track.id, uid=track.uid, path=track.path, bpm=track.bpm, grid=grid,
+                           musical_key=track.musical_key, rating=track.rating, color=track.color,
+                           cues=[replace(c) for c in track.cues])
+
+
+def prepare(the_plan, opts, import_tracks, backend=None):
+    """Hauptthread: übernimmt die Werte der Gegenseite in die Mediathek. import_tracks(Pfade) -> neue Tracks
+    (schon in der Mediathek). Gibt den Auftrag für write() und finish() zurück."""
     backend = backend or MIXXX
     fields = [f for f, _l in backend.fields if f in opts.get("fields", ())]
     report = {"pull": 0, "push": 0, "created": 0, "imported": 0, "playlists": 0}
@@ -409,26 +430,45 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
             report["imported"] += 1
     for track, _mt in pairs:
         track.update_summary()
+    frozen = {t.id: _frozen(t) for t in [t for t, _mt in pairs] + the_plan.to_mixxx}
+    return SimpleNamespace(plan=the_plan, opts=opts, backend=backend, fields=fields, report=report, frozen=frozen,
+                           metas={t.id: _meta(t) for t in the_plan.to_mixxx},
+                           mixxx_of={t.id: mt.id for t, mt in pairs}, managed={}, values={})
 
-    mixxx_of = {t.id: mt.id for t, mt in pairs}
+
+def write(job, base, infos, progress=None):
+    """Hintergrund: schreibt in einem Zug in die Datenbank der Gegenseite (infos: aus read_files). Bei einem
+    Fehler bleibt sie unverändert."""
+    the_plan, backend, report, mixxx_of = job.plan, job.backend, job.report, job.mixxx_of
+    pushes = [a for a in the_plan.actions if a.action == PUSH]
+    total, done = max(1, len(pushes) + len(the_plan.to_mixxx)), 0
+
+    def step():
+        nonlocal done
+        done += 1
+        if progress is not None and done % 20 == 0:
+            progress(f"Schreibe nach {backend.name} …", done / total)
+
+    if progress is not None:
+        progress(f"Schreibe nach {backend.name} …", None)
     with backend.writer(base["db"]) as writer:
-        for action in the_plan.actions:                  # Mixxx: unsere Werte hinüber
-            if action.action == PUSH:
-                backend.push_field(writer, action.track, action.field, action.mt.id,
-                                   _rate_for(action.track, action.mt))
-                report["push"] += 1
-        for track in the_plan.to_mixxx:
-            info = mixxxdb.audio_info(track.path)
-            mixxx_id = writer.add_track(track.path, _meta(track), info)
-            for name in fields:
+        for action in pushes:                            # Mixxx: unsere Werte hinüber
+            rate = action.mt.rate or infos.get(action.track.path, {}).get("rate", 0)
+            backend.push_field(writer, job.frozen[action.track.id], action.field, action.mt.id, rate)
+            report["push"] += 1
+            step()
+        for new in the_plan.to_mixxx:
+            track, info = job.frozen[new.id], infos[new.path]
+            mixxx_id = writer.add_track(track.path, job.metas[track.id], info)
+            for name in job.fields:
                 if name not in ("tempo", "cues") or info["rate"] or not backend.needs_rate:
                     backend.push_field(writer, track, name, mixxx_id, info["rate"])
             mixxx_of[track.id] = mixxx_id
             report["created"] += 1
+            step()
 
         managed = dict(base.get("playlists", {}))
-        uid_of = {t.id: t.uid for t in library.values()}
-        if exports(opts):
+        if exports(job.opts):
             for path, ids in the_plan.pl_create:
                 text = NAME_SEPARATOR.join(path)
                 pid = backend.add_playlist(writer, path)
@@ -443,24 +483,32 @@ def execute(the_plan, library, base, opts, import_tracks, set_playlist, import_t
                 writer.delete_playlist(pid)
                 managed.pop(text, None)
                 report["playlists"] += 1
+        job.managed = managed
+    for track in job.frozen.values():                    # für finish(); mit dynamischen Rastern viel Rechnerei
+        values = backend.ours_values(track)
+        job.values[track.uid] = {name: values[name] for name in job.fields}
+
+
+def finish(job, base, set_playlist, import_tree):
+    """Hauptthread, nach write(): Playlists der Mediathek. set_playlist(Pfad-Tupel, ids, in_mixxx): Tracks der
+    Playlist laut Mixxx, unsere Tracks außerhalb von in_mixxx bleiben; import_tree(Knoten) für „Abgleich →
+    Mixxx“. Gibt (Bericht-dict, neuer Stand) zurück; im Bericht nennt "present" unsere Track-ids, die es nun
+    in Mixxx gibt (für finish_playlists)."""
+    the_plan, report, mixxx_of = job.plan, job.report, job.mixxx_of
     ours_of = {mid: tid for tid, mid in mixxx_of.items()}
-    if exports(opts):
+    if exports(job.opts):
         for path, mixxx_ids in the_plan.pl_pull:
             set_playlist(path, [ours_of[i] for i in mixxx_ids if i in ours_of], set(mixxx_of))
             report["playlists"] += 1
-    if imports(opts):
+    if imports(job.opts):
         import_tree(import_nodes(the_plan.pl_import, ours_of))
 
-    # neuer Stand: nach dem Abgleich sind beide Seiten gleich
+    # neuer Stand: mit den geschriebenen Werten sind beide Seiten gleich
     new_base = {"db": base["db"], "tracks": dict(base.get("tracks", {})), "playlists": {}}
-    for track, _mt in pairs + [(t, None) for t in the_plan.to_mixxx]:
-        values = backend.ours_values(track)
-        entry = dict(new_base["tracks"].get(track.uid, {}))
-        for name in fields:
-            entry[name] = values[name]
-        new_base["tracks"][track.uid] = entry
-    if exports(opts):
-        for text, entry in managed.items():
+    for uid, values in job.values.items():
+        new_base["tracks"][uid] = {**new_base["tracks"].get(uid, {}), **values}
+    if exports(job.opts):
+        for text, entry in job.managed.items():
             new_base["playlists"][text] = {"id": entry["id"]}
     else:
         new_base["playlists"] = dict(base.get("playlists", {}))
@@ -480,7 +528,7 @@ def finish_playlists(new_base, our_playlists, library, present):
 
 
 class Backend:
-    """Was plan() und execute() von der Gegenseite brauchen. Standard (MIXXX): die Mixxx-Datenbank."""
+    """Was plan() und die Schritte unter „Ausführen“ von der Gegenseite brauchen. Standard (MIXXX): die Mixxx-Datenbank."""
 
     def __init__(self, name="Mixxx", fields=None, ours=None, theirs=None, equal=None, norm_path=None,
                  pull=None, push=None, writer=None, add_playlist=None, needs_rate=True):
