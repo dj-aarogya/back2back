@@ -29,6 +29,18 @@ class CrashLog(unittest.TestCase):
             self.assertIn("in klick", text)
             self.assertEqual(self.run_python("", folder).stdout.strip(), "None")            # nur einmal melden
 
+    def test_hang(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.run_python("import time; crashlog.HANG = 0.2\nfor _ in range(4): crashlog.alive(); time.sleep(0.05)",
+                            folder)
+            self.assertEqual(self.run_python("", folder).stdout.strip(), "None")            # lief durch
+            self.run_python("import time; crashlog.HANG = 0.2; crashlog.alive()\n"
+                            "def sichern(): time.sleep(0.8)\nsichern()", folder)
+            old = os.path.join(folder, crashlog.OLD_NAME)
+            self.assertEqual(self.run_python("", folder).stdout.strip(), old)
+            with open(old, encoding="utf-8") as file:
+                self.assertIn("in sichern", file.read())
+
 
 if __name__ == "__main__":
     unittest.main()

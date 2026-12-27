@@ -3096,7 +3096,9 @@ def on_startup(_app):
         f"GTK {Gtk.get_major_version()}.{Gtk.get_minor_version()}.{Gtk.get_micro_version()}",
         "PyGObject " + ".".join(map(str, gi.version_info[:3])), type(display).__name__ if display else "keine Anzeige")))
     if crash:
-        print("Back2Back ist beim letzten Mal abgestürzt. Mitschrift:", crash, file=sys.stderr, flush=True)
+        print("Back2Back ist beim letzten Mal abgestürzt oder hängen geblieben. Mitschrift:", crash, file=sys.stderr, flush=True)
+    crashlog.alive()
+    GLib.timeout_add_seconds(2, lambda: crashlog.alive() or True)
 
 
 app = Gtk.Application(application_id=APP_ID)
