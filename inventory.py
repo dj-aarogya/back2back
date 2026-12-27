@@ -4,9 +4,10 @@ Ein physisches Exemplar (eine LP, eine CD …) steht als eigener Exemplar-Eintra
 des Albums. Eine Inventar-Zeile (Unit) fasst diese Einträge wieder zusammen:
 - Album: Album-Interpret (sonst, ohne Albumnamen, der Interpret) und Albumname; ein Track ohne
   Album ist sein eigenes Album (wie bei den Album-Etiketten).
-- Exemplar: Format plus Label, Katalognummer und Erscheinungsdatum (copy_signature) und Status.
-  Hat ein Track mehrere gleiche Exemplare (zwei gleiche LPs), gehören jeweils das erste,
-  zweite … zusammen.
+- Exemplar: Format, Status, Label und Katalognummer. Fehlt Label oder Katalognummer an einem Track,
+  gehört er zu dem Exemplar, das sonst passt (wenn es nur eines ist). Das Erscheinungsdatum darf
+  sich unterscheiden (Sampler, spätere Bonustracks); es trennt nur, wenn ein Track mehrere sonst
+  gleiche Exemplare hat (zwei Pressungen). Ohne Unterschied gehören jeweils das erste, zweite … zusammen.
 
 Standorte (Feld „Standort“ der Exemplare) sind die Listen unter „Inventar“ in der Seitenleiste:
 Stapel, Kisten, Regale, Koffer … Zusätzlich zu den benutzten merkt sich die Einstellung
@@ -48,11 +49,6 @@ def album_title(tracks):
     return artist, first.album or first.title or ""
 
 
-def copy_signature(copy):
-    return (copy.format, copy.label.strip().casefold(), copy.catalog_number.strip().casefold(),
-            copy.date_released or "")
-
-
 @dataclass
 class Unit:
     """Ein Album-Exemplar: je Track ein Exemplar-Eintrag (copies[i] gehört zu tracks[i])."""
@@ -81,11 +77,64 @@ class Unit:
         return len({getattr(c, name) for c in self.copies}) > 1
 
     def signature(self):
-        return copy_signature(self.copies[0])
+        return (self.format, *(str(self.value(n) or "").strip().casefold()
+                               for n in ("label", "catalog_number", "date_released")))
 
     def sort_key(self):
         return (self.artist.casefold(), self.title.casefold(), _FORMAT_ORDER.get(self.format, 99),
                 self.signature()[1:], self.status, self.index)
+
+
+def _group_copies(entries):
+    """Exemplare eines Albums mit gleichem Format und Status auf Album-Exemplare verteilen (Regeln siehe
+    oben). entries: [(Track, Exemplar)]; Rückgabe: Liste solcher Listen, je Track höchstens ein Eintrag."""
+    groups = []                                           # [Label, Kat.-Nr., Daten, Track-ids, [Nummer in entries]]
+
+    def names(copy):
+        return copy.label.strip().casefold(), copy.catalog_number.strip().casefold()
+
+    def add(number, group=None):
+        track, copy = entries[number]
+        if group is None:
+            group = [*names(copy), set(), set(), []]
+            groups.append(group)
+        group[0], group[1] = group[0] or names(copy)[0], group[1] or names(copy)[1]
+        group[2].add(copy.date_released or "")
+        group[3].add(id(track))
+        group[4].append(number)
+
+    by_names, count = {}, {}
+    for number, (track, copy) in enumerate(entries):
+        by_names.setdefault(names(copy), []).append(number)
+    # Zuerst die mit den meisten Angaben, dann die mit Lücken
+    for key in sorted(by_names, key=lambda k: -sum(map(bool, k))):
+        count.clear()
+        for number in by_names[key]:
+            count[id(entries[number][0])] = count.get(id(entries[number][0]), 0) + 1
+        # Tracks mit mehreren solchen Exemplaren zeigen, wie viele es gibt und welches Datum sie haben
+        numbers = sorted(by_names[key], key=lambda n: -count[id(entries[n][0])])
+        fitting = [g for g in groups if all(not a or not b or a == b for a, b in zip(key, g))]
+        own = fitting if len(fitting) == 1 and not all(key) else []
+        late = []
+        for number in numbers:
+            track, copy = entries[number]
+            same = [g for g in own if id(track) not in g[3] and (copy.date_released or "") in g[2]]
+            if same:
+                add(number, same[0])
+            elif count[id(track)] > sum(id(track) in g[3] for g in own) and len(own) < count[id(track)]:
+                add(number)
+                own.append(groups[-1])
+            else:
+                late.append(number)
+        for number in late:                               # anderes oder kein Datum
+            free = [g for g in own if id(entries[number][0]) not in g[3]]
+            if free:
+                add(number, free[0])
+            else:
+                add(number)
+                own.append(groups[-1])
+    groups.sort(key=lambda g: min(g[4]))
+    return [[entries[n] for n in sorted(g[4])] for g in groups]
 
 
 def build_units(tracks):
@@ -93,19 +142,13 @@ def build_units(tracks):
     units = []
     for akey, group in album_groups(tracks).items():
         artist, title = album_title(group)
-        found = {}                                        # (Signatur, Status, k) -> Unit
+        kinds = {}                                        # (Format, Status) -> [(Track, Exemplar)]
         for track in group:
-            seen = {}
             for copy in track.copies:
-                key = (copy_signature(copy), copy.status)
-                k = seen.get(key, 0)
-                seen[key] = k + 1
-                unit = found.get(key + (k,))
-                if unit is None:
-                    unit = found[key + (k,)] = Unit(akey, artist, title, copy.status, index=k)
-                    units.append(unit)
-                unit.tracks.append(track)
-                unit.copies.append(copy)
+                kinds.setdefault((copy.format, copy.status), []).append((track, copy))
+        for (_fmt, status), entries in kinds.items():
+            for index, found in enumerate(_group_copies(entries)):
+                units.append(Unit(akey, artist, title, status, [t for t, _c in found], [c for _t, c in found], index))
     units.sort(key=Unit.sort_key)
     return units
 
