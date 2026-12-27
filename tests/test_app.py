@@ -105,6 +105,9 @@ class Scenarios(unittest.TestCase):
         shutil.copy(self.paths[0], self.path("gleich.wav"))
         self.play("grid_page")
 
+    def test_cue_while_playing(self):
+        self.play("cue_while_playing")
+
     def test_edit_is_saved(self):
         self.play("edit_is_saved")
 

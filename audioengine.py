@@ -895,12 +895,19 @@ class Channel:
         self._wrap_thread.start()
 
     def _send_wrap(self, target, rate):
-        ok = self._volume.send_event(Gst.Event.new_seek(
+        ok = self._send_seek(Gst.Event.new_seek(
             rate, Gst.Format.TIME, Gst.SeekFlags.ACCURATE,
             Gst.SeekType.SET, int(target), Gst.SeekType.NONE, -1))
         if not ok:
             with self._lock:
                 self._waiting = False
+
+    def _send_seek(self, event):
+        """Über das Pad, nicht über das Element: Element.send_event hält dessen Zustandssperre, bis der
+        Sprung durch ist. Bei nur einem Deck reicht der Flush bis zur Ausgabe und braucht dort die Sperre
+        der Pipeline. Lässt GStreamer die in dem Moment nach dem letzten Flush wieder anlaufen, hält sein
+        Thread sie und wartet auf die des Elements: Das Programm stand für immer."""
+        return self._volume.get_static_pad("src").send_event(event)
 
     def _settle(self):
         """Einen Seek ohne Flush (Tempo, Schleife) zu Ende kommen lassen, bevor der Zweig gesperrt,
@@ -959,7 +966,7 @@ class Channel:
         # ohnehin neu gesprungen. Erst springen, dann freigeben: Der Flush verwirft einen noch
         # blockierten alten Puffer – freigegeben davor, käme er ohne Segment am Mixer an
         # („Got data flow before segment event“, kurzer Aussetzer)
-        done = self._volume.send_event(Gst.Event.new_seek(
+        done = self._send_seek(Gst.Event.new_seek(
             _stretch_rate(rate), Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
             Gst.SeekType.SET, int((position - self._preroll) * Gst.SECOND), Gst.SeekType.NONE, -1))
         with self._lock:
@@ -1055,6 +1062,13 @@ class Channel:
         self._src.add_probe(Gst.PadProbeType.IDLE, self._flush_mixpad)
 
     def _flush_mixpad(self, _pad, _info):
+        """Nur im GTK-Thread leeren. War beim Anhalten noch ein Puffer unterwegs, kommt der Aufruf aus
+        dem Streaming-Thread, oft erst durch den Sprung gleich danach (Cue-Taste). Beide leerten dann
+        gleichzeitig: Bei nur einem Deck reicht das bis zur Ausgabe, jeder hielt eine Sperre, die der
+        andere brauchte, und das Programm stand."""
+        if threading.current_thread() is not threading.main_thread():
+            GLib.idle_add(self._flush_later, priority=NOTIFY)
+            return Gst.PadProbeReturn.REMOVE
         with self._lock:
             skip = self._active or self._released     # inzwischen neu gestartet oder abgebaut
             segment = self._out_segment              # das Segment, das der Mixer zuletzt bekam
@@ -1066,6 +1080,11 @@ class Channel:
             if event is not None:
                 self._mixpad.send_event(event)
         return Gst.PadProbeReturn.REMOVE
+
+    def _flush_later(self):
+        if self.blocked and not self._released:
+            self._deactivate()
+        return GLib.SOURCE_REMOVE
 
     def position(self):
         """Abspielposition in Sekunden, wie sie gerade zu hören ist."""

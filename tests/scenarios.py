@@ -454,3 +454,24 @@ def edit_is_saved(app):
         time.sleep(0.02)
     assert all(c.get("merchant") == "Laden" for i in (1, 2) for c in _saved(app)[i]["copies"]), _saved(app)[1]
     yield lambda: True
+
+
+def cue_while_playing(app):
+    """Cue-Taste im Lauf bei nur einem Deck, während ein Puffer zum Mischer unterwegs ist: Der Sprung
+    und das Wiederanlaufen der Ausgabe warteten gegenseitig aufeinander, das Programm stand."""
+    from gi.repository import Gst
+    deck = app.objects("MixView")[0].strips[0]
+    deck.player.play_track(app.library[1])
+    yield lambda: deck.player.position() > 0.2
+
+    def on_its_way(_pad, _info):
+        time.sleep(0.012)
+        return Gst.PadProbeReturn.OK
+
+    deck.player._channel._mixpad.add_probe(Gst.PadProbeType.BUFFER, on_its_way)
+    for _ in range(25):
+        deck.player.toggle()
+        deck.player.seek(1.0)
+        assert deck.player.mode == "paused"
+        deck.player.toggle()
+        yield lambda: deck.player.position() > 1.05
