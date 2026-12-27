@@ -39,6 +39,7 @@ def start(folder, info=""):
 
 def alive():
     """Regelmäßig aus der Hauptschleife aufrufen. Bleibt der nächste Aufruf HANG Sekunden aus, schreibt ein
-    Thread ohne Python auf, wo alle anderen gerade stehen."""
+    Thread ohne Python auf, wo alle anderen gerade stehen, und das alle HANG Sekunden: So ist zu sehen, ob es
+    an einer Stelle wartet oder im Kreis läuft."""
     if _file is not None:
-        faulthandler.dump_traceback_later(HANG, file=_file)
+        faulthandler.dump_traceback_later(HANG, repeat=True, file=_file)

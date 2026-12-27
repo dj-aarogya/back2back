@@ -333,6 +333,13 @@ def on_activate(app):
             pending["id"] = 0
         storage.save(DATA_FILE, library, sl, settings)
 
+    def save_edit():
+        """Von Hand Bearbeitetes gleich im Hintergrund sichern, bevor die Ansicht neu aufgebaut wird: Es
+        ist dann auch da, wenn dabei etwas schiefgeht."""
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+        do_save(background=True)
+
     def schedule_save(*_args):
         if pending["id"]:
             GLib.source_remove(pending["id"])
@@ -538,6 +545,7 @@ def on_activate(app):
             if (settings.get("reorganize", True)
                     and any(name in importer.ORGANIZE_FIELDS for name in changes)):
                 organize(tracks)                                # Dateien folgen den neuen Daten
+            save_edit()
             library_changed()                                   # Exemplare bestimmen die Gruppen
 
         editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
@@ -2507,6 +2515,7 @@ def on_activate(app):
     def units_touched(units):
         for track in inventory.tracks_of(units):
             track.update_summary()
+        save_edit()
         library_changed()
 
     def on_inventory_edit(units):

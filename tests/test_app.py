@@ -105,6 +105,9 @@ class Scenarios(unittest.TestCase):
         shutil.copy(self.paths[0], self.path("gleich.wav"))
         self.play("grid_page")
 
+    def test_edit_is_saved(self):
+        self.play("edit_is_saved")
+
     def test_undo_analysis(self):
         for path in self.paths[:2]:
             clicks(path, 126, 0.2)

@@ -438,3 +438,19 @@ def auto_mixxx(app):
     yield lambda: len(mixxxdb.read(app.path("mixxxdb.sqlite")).tracks) == 2
     yield lambda: app.library[1].rating == 4 and _saved(app)[1].get("rating") == 4
     yield lambda: os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+
+
+def edit_is_saved(app):
+    """Exemplare mehrerer Tracks geändert: gesichert, auch wenn die Oberfläche gleich danach hängt."""
+    browser = app.objects("TrackBrowser")[0]
+    browser.emit("edit-requested", [app.library[1], app.library[2]])
+    window = yield lambda: app.window("TrackEditor")
+    entry = next(widget for field, widget, _old in window._copy_form._fields if field.name == "merchant")
+    entry.set_text("Laden")
+    window._on_ok()
+    deadline = time.monotonic() + 0.9                   # vor dem geplanten Speichern (1 s), ohne Hauptschleife
+    while time.monotonic() < deadline and any(
+            c.get("merchant") != "Laden" for i in (1, 2) for c in _saved(app)[i]["copies"]):
+        time.sleep(0.02)
+    assert all(c.get("merchant") == "Laden" for i in (1, 2) for c in _saved(app)[i]["copies"]), _saved(app)[1]
+    yield lambda: True
