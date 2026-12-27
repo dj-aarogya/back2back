@@ -104,6 +104,11 @@ class Scenarios(unittest.TestCase):
         shutil.copy(self.paths[0], self.path("gleich.wav"))
         self.play("grid_page")
 
+    def test_undo_analysis(self):
+        for path in self.paths[:2]:
+            clicks(path, 126, 0.2)
+        self.play("undo_analysis")
+
     def test_found_file_differs(self):
         os.makedirs(self.path("woanders"))
         tone(self.path("woanders/ton3.wav"), 500, seconds=12)

@@ -509,7 +509,8 @@ class TrackEditor(Gtk.Window):
 
     sound (siehe gridpage.GridPage): Ein einzelner Track bekommt damit den Reiter "Raster und Cues"; mit
     needs_check steht er nach einem Wechsel der Audiodatei zur Prüfung an, show_grid öffnet ihn gleich.
-    Vor on_apply stehen grid_checked (Raster und Cues geprüft?) und open_deck (danach im Deck öffnen?) fest.
+    Vor on_apply stehen grid_checked (Raster und Cues geprüft?), analyzed (Raster neu
+    analysiert?) und open_deck (danach im Deck öffnen?) fest.
     """
 
     def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=False, show_grid=False):
@@ -521,7 +522,7 @@ class TrackEditor(Gtk.Window):
         self._tracks = tracks
         self._multi = multi
         self._on_apply = on_apply
-        self.grid_checked = self.open_deck = False
+        self.grid_checked = self.open_deck = self.analyzed = False
         self._grid_page = None
         self._new_cover = None               # Quelle eines neu gewählten Covers
 
@@ -782,6 +783,7 @@ class TrackEditor(Gtk.Window):
             if self._grid_page is not None:
                 self._grid_page.set_path(self._form.text("path"))
                 self.grid_checked = self._grid_page.checked
+                self.analyzed = self._grid_page.analyzed
                 moved = self._grid_page.changes()
                 if moved.get("grid") and changes.get("bpm"):         # von Hand eingetragenes Tempo gilt auch hier
                     moved["grid"] = beatgrid.with_bpm(moved["grid"], changes["bpm"], moved["grid"]["offset"])

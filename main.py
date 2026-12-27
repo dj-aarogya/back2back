@@ -14,6 +14,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
+import analysisundo
 import artistnames
 import bulkanalysis
 import busy
@@ -518,8 +519,11 @@ def on_activate(app):
             if not changes:
                 return
             before = single.path if single is not None else None
+            analyzed_before = analysisundo.state(single) if editor.analyzed else None
             for track in tracks:
                 track.apply_changes(changes)
+            if analyzed_before is not None:
+                analysisundo.remember(single, analyzed_before)
             new_file = "path" in changes and single.path and not same_file(before, single.path)
             if new_file:
                 single.duration = importer.read_length(single.path) or single.duration
@@ -2386,11 +2390,22 @@ def on_activate(app):
             if grids:
                 notes.append("Die Raster sind konstant und beginnen mit Takt 1 beim ersten Beat; "
                              "bitte beim Auflegen prüfen (im Deck: ½, 2× und „Takt 1 hier“).")
+            if changed:
+                notes.append("Zurücknehmen: Rechtsklick → „Analyse rückgängig machen“ (bis zum Beenden).")
             show_info(f"{len(results)} Track(s) analysiert", "\n".join(notes))
 
         busy.run("Raster und Tonart ermitteln", work, done)
 
+    def on_analysis_undo(_w, tracks):
+        changed = [t for t in tracks if analysisundo.undo(t)]
+        for d in decks:
+            if d.track in changed:
+                d.refresh()
+        if changed:
+            library_changed(check_files=False)
+
     browser.connect("analysis-requested", on_analysis_requested)
+    browser.connect("analysis-undo-requested", on_analysis_undo)
     browser.connect("tags-requested", lambda _w, tracks: read_tags(tracks))
     browser.set_organize_enabled(bool(settings.get("library_folder")))
 

@@ -70,6 +70,8 @@ verfügbar.
 - Rechtsklick → Eigenschaften → „Raster und Cues“: mit Klick auf den Beats anhören und Raster, Cues und Loops gemeinsam
   verschieben. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
   er unter „Abgleich → Dateien → Raster prüfen“.
+- Liegt die Analyse daneben: im Deck „Rückgängig“ (Strg+Z) für Raster, Tempo und Tonart, später und für mehrere Tracks
+  Rechtsklick → „Analyse rückgängig machen“ (bis zum Beenden des Programms). Cues und Loops bleiben.
 - Doppelklick auf einen Track lädt ihn in Deck A, läuft es, in Deck B. Ob er gleich spielt, steht unter
   Einstellungen → Deck.
 - Der Pfeil rechts in der Deck-Leiste (Umschalt+D) minimiert die Decks zu einer schmalen Zeile, damit die

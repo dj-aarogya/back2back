@@ -7,6 +7,7 @@ Raster bzw. vorhandene Tonart bleibt immer unangetastet.
 import os
 
 import analysis
+import analysisundo
 import beatgrid
 import keys
 
@@ -47,6 +48,7 @@ def apply(track, result, need):
     """Trägt Raster und/oder Tonart ein, soweit sie fehlen. -> (Raster gesetzt, Tonart gesetzt,
     Tonart unsicher)."""
     need_grid, need_key = need
+    before = analysisundo.state(track)
     grid_set = key_set = unsure = False
     if need_grid and track.grid is None and result.get("bpm"):
         track.grid = beatgrid.make_constant(result["bpm"], result["offset"], 0)
@@ -58,5 +60,6 @@ def apply(track, result, need):
         track.musical_key = keys.name(pitch, minor, fmt if fmt != "original" else "musical")
         key_set, unsure = True, confidence < KEY_SURE
     if grid_set or key_set:
+        analysisundo.remember(track, before)
         track.update_summary()
     return grid_set, key_set, unsure

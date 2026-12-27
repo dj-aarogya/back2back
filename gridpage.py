@@ -56,7 +56,7 @@ class GridPage(Gtk.Box):
         self._base_grid = copy.deepcopy(track.grid)      # unverschoben: Verschieben rechnet immer von hier
         self._base_offset = 0.0                          # Verschiebung, für die _base_grid gilt
         self._offset = 0.0                               # Verschiebung insgesamt (s)
-        self._analyzed = False
+        self.analyzed = False
         self._touched = False                            # für die gezeigte Datei angepasst
         self._path = None
         self._busy = False
@@ -167,7 +167,7 @@ class GridPage(Gtk.Box):
     def changes(self):
         """Geändertes für Track.apply_changes."""
         out = {}
-        if self._analyzed or self._offset and self._base_grid:
+        if self.analyzed or self._offset and self._base_grid:
             out["grid"] = copy.deepcopy(self.grid)
         if self._offset and self._track.cues:
             out["cues"] = self.cues
@@ -267,7 +267,7 @@ class GridPage(Gtk.Box):
 
     def _on_reset(self):
         self._base_grid, self._base_offset = copy.deepcopy(self._track.grid), 0.0
-        self._analyzed, self._offset = False, 0.0
+        self.analyzed, self._offset = False, 0.0
         self._status.set_text("")
         self._changed()
 
@@ -289,7 +289,7 @@ class GridPage(Gtk.Box):
                         if beatgrid.bar_position(before, i) == 0), None)
             if bar is not None:
                 grid = beatgrid.with_downbeat_at(grid, bar)
-        self._base_grid, self._base_offset, self._analyzed = grid, self._offset, True
+        self._base_grid, self._base_offset, self.analyzed = grid, self._offset, True
         self._status.set_text(f"Analyse: {result['bpm']:.2f} BPM. Bitte anhören; Tempo und Takt lassen sich im Deck "
                               "unter „Details“ ändern.")
         self._changed()
@@ -478,7 +478,7 @@ class GridPage(Gtk.Box):
         for row in self._cue_times:
             for button in row[1:]:
                 button.set_sensitive(ready)
-        self._reset.set_sensitive(bool(self._offset) or self._analyzed)
+        self._reset.set_sensitive(bool(self._offset) or self.analyzed)
         self._analyze.set_sensitive(ready and not self._busy)
         self._open.set_sensitive(bool(self._path) and os.path.isfile(self._path))
         self._zoom_in.set_sensitive(self._detail.window > WINDOWS[0])

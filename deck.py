@@ -9,6 +9,7 @@ import dataclasses
 import math
 import time
 
+import analysisundo
 import beatgrid
 import beatsync
 from models import Cue, HOT_CUE_COLORS, HOT_CUE_COUNT, MEMORY_CUE_COLOR, MEMORY_CUE_COUNT
@@ -133,13 +134,25 @@ class Deck:
         return round(t, 3)
 
     # ---------- Rückgängig ----------
-    def _snapshot(self):
+    def _snapshot(self, with_key=False):
+        """Stand zum Wiederherstellen; die Tonart nur, wenn der Schritt sie betrifft (sonst None)."""
         track = self.track
-        return copy.deepcopy(track.grid), [dataclasses.replace(c) for c in track.cues]
+        return (copy.deepcopy(track.grid), [dataclasses.replace(c) for c in track.cues], track.bpm,
+                (track.musical_key or "") if with_key else None)
 
-    def _begin(self):
+    def _restore(self, snapshot):
+        track = self.track
+        grid, cues, bpm, key = snapshot
+        if grid is None and track.grid is not None:     # ohne Raster gilt wieder das Tempo von vorher
+            track.bpm = bpm
+        track.grid, track.cues = grid, cues
+        if key is not None:
+            track.musical_key = key
+        self._done()
+
+    def _begin(self, with_key=False):
         """Vor jeder Änderung aufrufen."""
-        self._undo.append(self._snapshot())
+        self._undo.append(self._snapshot(with_key))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
 
@@ -161,26 +174,31 @@ class Deck:
     def undo(self):
         if not self._undo or not self.track:
             return False
-        self._redo.append(self._snapshot())
-        self.track.grid, self.track.cues = self._undo.pop()
-        self._done()
+        state = self._undo.pop()
+        self._redo.append(self._snapshot(state[3] is not None))
+        self._restore(state)
         return True
 
     def redo(self):
         if not self._redo or not self.track:
             return False
-        self._undo.append(self._snapshot())
-        self.track.grid, self.track.cues = self._redo.pop()
-        self._done()
+        state = self._redo.pop()
+        self._undo.append(self._snapshot(state[3] is not None))
+        self._restore(state)
         return True
 
     # ---------- Beatgrid ----------
-    def set_grid(self, grid):
-        """Raster ersetzen (z. B. mit dem Ergebnis einer Analyse)."""
-        if self.track:
-            self._begin()
-            self.track.grid = grid
+    def set_analysis(self, grid=None, key=None):
+        """Ergebnis einer Analyse übernehmen: Raster und/oder Tonart, ein Schritt für Rückgängig."""
+        if self.track and (grid is not None or key is not None):
+            before = analysisundo.state(self.track)
+            self._begin(with_key=key is not None)
+            if grid is not None:
+                self.track.grid = grid
+            if key is not None:
+                self.track.musical_key = key
             self._done()
+            analysisundo.remember(self.track, before)
 
     def set_bpm(self, bpm):
         """Neues Tempo; der Beat an der Abspielposition bleibt, wo er ist."""

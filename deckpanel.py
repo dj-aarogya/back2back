@@ -279,7 +279,7 @@ class DeckPanel(Gtk.Box):
         self._result = result
         self._duration = result["duration"]
         if then == "key":
-            self._status.set_label(self._apply_key(replace=True))
+            self._take_key()
         elif then:
             self._apply_result(dynamic=(then == "dynamic"))
         else:
@@ -308,9 +308,11 @@ class DeckPanel(Gtk.Box):
             self._status.set_label(
                 f"Analyse: {result['bpm']:.2f} BPM (Güte {result['quality']:.1f}). Bitte prüfen; "
                 "bei halbem oder doppeltem Tempo helfen ½ und 2×, den Takt legt „Takt 1 hier“ fest.")
+        key = None
         if self.deck.analyze_key and not track.musical_key:        # mit dem Raster gekoppelt
-            self._status.set_label(self._status.get_label() + " " + self._apply_key(replace=False))
-        self.deck.set_grid(grid)
+            text, key = self._found_key(replace=False)
+            self._status.set_label(self._status.get_label() + " " + text)
+        self.deck.set_analysis(grid, key)
 
     def _analyze_key(self):
         if self._busy or self._loaded_track is None:
@@ -318,28 +320,30 @@ class DeckPanel(Gtk.Box):
         if self._result is None:
             self._run_job("key")
         else:
-            self._status.set_label(self._apply_key(replace=True))
+            self._take_key()
 
-    def _apply_key(self, replace):
-        """Übernimmt die erkannte Tonart (nur in einen leeren Eintrag, außer replace) und gibt eine
-        Meldung zurück. Gespeichert wird im eingestellten Tonart-Format (sonst als „Am“)."""
+    def _take_key(self):
+        text, key = self._found_key(replace=True)
+        self._status.set_label(text)
+        self.deck.set_analysis(key=key)
+
+    def _found_key(self, replace):
+        """(Meldung, erkannte Tonart zum Übernehmen oder None); nur für einen leeren Eintrag, außer
+        replace. Gespeichert wird im eingestellten Tonart-Format (sonst als „Am“)."""
         track = self._loaded_track
         pitch, minor, confidence = self._result.get("key", (None, None, 0.0))
         if pitch is None:
-            return "Keine Tonart erkennbar."
+            return "Keine Tonart erkennbar.", None
         fmt = keys.current_format()
         found = keys.name(pitch, minor, fmt if fmt != "original" else "musical")
         sure = "" if confidence >= KEY_SURE else " (unsicher)"
         before = track.musical_key
         if before and not replace:
-            return ""
+            return "", None
         if keys.parse(before) == (pitch, minor):
-            return f"Tonart: {found}{sure} – wie bisher."
-        track.musical_key = found
-        self.deck.touch()                               # speichern
-        self._rebuild()
+            return f"Tonart: {found}{sure} – wie bisher.", None
         was = f" (vorher {keys.convert(before)})" if before else ""
-        return f"Tonart: {found}{sure}{was}."
+        return f"Tonart: {found}{sure}{was}.", found
 
     # ---------- Anzeige auffrischen ----------
     def _rebuild(self):

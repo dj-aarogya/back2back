@@ -6,6 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GLib, GObject, Graphene, Pango
 
+import analysisundo
 import covers
 import keys
 import matching
@@ -358,6 +359,8 @@ class TrackBrowser(Gtk.Paned):
         # Nutzer will Dateien der Tracks neu einsortieren lassen
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "analysis-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        # Nutzer will Raster und Tonart der Tracks wie vor der letzten Analyse haben
+        "analysis-undo-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "tags-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
         "inventory-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -1475,6 +1478,7 @@ class TrackBrowser(Gtk.Paned):
             ("analyze", lambda a, p: self._request_deck(self._selected_tracks(), 0)),
             ("deck_b", lambda a, p: self._request_deck(self._selected_tracks(), 1)),
             ("bulk-analyze", lambda a, p: self._request_analysis(self._selected_tracks())),
+            ("undo-analysis", lambda a, p: self.emit("analysis-undo-requested", self._selected_tracks())),
             ("read-tags", lambda a, p: self._request_tags(self._selected_tracks())),
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
@@ -1489,6 +1493,7 @@ class TrackBrowser(Gtk.Paned):
             action.connect("activate", cb)
             group.add_action(action)
         self._organize_action = group.lookup_action("organize")
+        self._undo_analysis_action = group.lookup_action("undo-analysis")    # wählbar je nach Auswahl
         # mit Parameter: tracks.rating(3), tracks.color('red')
         rating = Gio.SimpleAction.new("rating", GLib.VariantType.new("i"))
         rating.connect("activate", lambda a, p: self._set_rating(self._selected_tracks(),
@@ -1538,6 +1543,7 @@ class TrackBrowser(Gtk.Paned):
         edit.append("In Deck A öffnen", "tracks.analyze")
         edit.append("In Deck B öffnen", "tracks.deck_b")
         edit.append("Raster und Tonart ermitteln …", "tracks.bulk-analyze")
+        edit.append("Analyse rückgängig machen", "tracks.undo-analysis")
         edit.append("Favorit ein/aus", "tracks.favorite")
         stars = Gio.Menu()
         for n in range(RATING_MAX, -1, -1):
@@ -1681,6 +1687,7 @@ class TrackBrowser(Gtk.Paned):
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
+        self._undo_analysis_action.set_enabled(any(map(analysisundo.can_undo, self._selected_tracks())))
         popup_at(self._popovers[in_playlist], rect)
 
     # ---------- Exemplare ----------

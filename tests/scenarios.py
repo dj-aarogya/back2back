@@ -364,7 +364,7 @@ def grid_page(app):
     assert page._player.mode == "stopped"
 
     page._on_analyze()                                              # findet dieselbe Stelle; Cues bleiben
-    yield lambda: page._analyzed
+    yield lambda: page.analyzed
     assert abs(page.grid["bpm"] - 120) < 0.1 and abs(beatgrid.nearest_beat(page.grid, 5.35)[0] - 5.35) < 0.012, page.grid
     assert page.cues[0].start == 0.35
     window._save_and_open()
@@ -382,6 +382,29 @@ def grid_page(app):
     window._on_ok()
     yield lambda: track.path.endswith("gleich.wav")
     assert len(asked) == 1 and not waiting()
+
+
+def undo_analysis(app):
+    """Analyse im Deck und für mehrere Tracks zurücknehmen."""
+    browser, strip = app.objects("TrackBrowser")[0], app.objects("MixView")[0].strips[0]
+    panel = next(p for p in app.objects("DeckPanel") if p.deck is strip.deck)
+    one, two = app.library[1], app.library[2]
+    one.grid, one.bpm, two.musical_key = None, 117.0, ""
+    strip.player.load_track(one)
+    panel._analyze(dynamic=False)
+    yield lambda: one.grid is not None and one.musical_key
+    strip.deck.undo()
+    assert one.grid is None and one.bpm == 117.0 and not one.musical_key, (one.grid, one.bpm, one.musical_key)
+    strip.deck.redo()
+    assert one.grid is not None and one.musical_key
+
+    browser.emit("analysis-requested", [two])
+    yield lambda: two.musical_key
+    assert two.grid == {"bpm": 120.0, "offset": 0.1}
+    strip.player.load_track(two)                                    # das Deck hat Track 1 vergessen
+    browser.emit("analysis-undo-requested", [one, two])
+    assert one.grid is None and one.bpm == 117.0 and not one.musical_key and not two.musical_key
+    yield lambda: not _saved(app)[1].get("grid") and not _saved(app)[2].get("musical_key")
 
 
 def found_file_differs(app):
