@@ -6,6 +6,7 @@ import math
 import os
 import struct
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import wave
 from xml.sax.saxutils import quoteattr
 
 import cairo
+import numpy as np
 
 import fieldsources
 
@@ -28,6 +30,17 @@ def tone(path, hertz, seconds=20):
         file.setsampwidth(2)
         file.setframerate(RATE)
         file.writeframes(struct.pack(f"<{len(period)}h", *period) * (seconds * 10))
+
+
+def clicks(path, bpm, offset, seconds=20):
+    """Kurze Bassdrums im Takt, die erste nach `offset` Sekunden."""
+    t = np.arange(seconds * RATE) / RATE
+    since = np.where(t < offset, 9.0, (t - offset) % (60.0 / bpm))
+    sound = 0.8 * np.sin(2 * np.pi * 60 * since) * np.exp(-since * 25) + 0.3 * np.random.default_rng(1).normal(
+        size=len(t)) * np.exp(-since * 200)
+    with wave.open(path, "wb") as file:
+        file.setparams((1, 2, RATE, 0, "NONE", ""))
+        file.writeframes((np.clip(sound, -1, 1) * 30000).astype("<i2").tobytes())
 
 
 def rekordbox(paths):
@@ -85,6 +98,16 @@ class Scenarios(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         self.assertIn("Szenario fertig", done.stdout)
+
+    def test_grid_page(self):
+        clicks(self.path("neu.wav"), 120, 0.350)                    # dieselbe Musik, 250 ms später
+        shutil.copy(self.paths[0], self.path("gleich.wav"))
+        self.play("grid_page")
+
+    def test_found_file_differs(self):
+        os.makedirs(self.path("woanders"))
+        tone(self.path("woanders/ton3.wav"), 500, seconds=12)
+        self.play("found_file_differs")
 
     def test_sync_rekordbox(self):
         self.write("rekordbox.xml", rekordbox(self.paths))

@@ -148,6 +148,7 @@ class DeckStrip(Gtk.Box):
         _install_css()
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         self.index, self.deck, self.player = index, deck, player
+        self._loaded_path = None
         self._loaded = None                      # Track, dessen Wellenform gezeigt wird
         self.local_bpm = None                    # Sync: zuletzt bestimmtes Tempo an der Stelle (BPM)
         self._jobs = set()                       # Pfade, deren Wellenform angefragt ist
@@ -636,9 +637,10 @@ class DeckStrip(Gtk.Box):
     # ---------- Anzeige ----------
     def _on_track_changed(self):
         track = self.player.track
-        if track is self._loaded:
+        path = track.path if track is not None else None
+        if track is self._loaded and path == self._loaded_path:
             return
-        self._loaded = track
+        self._loaded, self._loaded_path = track, path
         text = "– leer –" if track is None else (f"{track.artist} – {track.title}" if track.artist
                                                  else track.title)
         for label in self._titles:
@@ -667,9 +669,9 @@ class DeckStrip(Gtk.Box):
         def done(data):
             self._jobs.discard(path)
             if data is False:                    # entfallen: der Track ist nicht mehr geladen
-                if self._loaded is track:        # (inzwischen doch wieder: neu anfragen)
+                if self._loaded is track and self._loaded_path == path:        # (inzwischen doch wieder: neu anfragen)
                     self._compute(track)
-            elif self._loaded is track:
+            elif self._loaded is track and self._loaded_path == path:
                 if data is not None:
                     self._set_waveform(data)
                 else:
@@ -678,7 +680,7 @@ class DeckStrip(Gtk.Box):
                         view.queue_draw()
             return GLib.SOURCE_REMOVE
 
-        _waveform_jobs.request(path, lambda: self._loaded is track, done)
+        _waveform_jobs.request(path, lambda: self._loaded is track and self._loaded_path == path, done)
 
     def _set_waveform(self, data):
         for view in self._views:

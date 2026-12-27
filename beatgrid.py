@@ -8,6 +8,7 @@ einen Takt beginnt. Bei einem konstanten Raster ist der Index n der Beat zur Zei
 (n darf negativ sein), bei einem dynamischen Raster die Position in der Liste "beats".
 """
 import bisect
+import dataclasses
 import math
 
 BEATS_PER_BAR = 4
@@ -130,6 +131,13 @@ def shifted(grid, dt):
     if is_dynamic(grid):
         new["beats"] = [round(t + dt, 3) for t in grid["beats"]]
     return new
+
+
+def shifted_cues(cues, dt):
+    """Kopien der Cues und Loops, um dt Sekunden verschoben (nicht vor den Anfang des Tracks)."""
+    def move(t):
+        return None if t is None else round(max(0.0, t + dt), 4)
+    return [dataclasses.replace(c, start=move(c.start), end=move(c.end)) for c in cues]
 
 
 def with_bpm(grid, new_bpm, anchor_time):

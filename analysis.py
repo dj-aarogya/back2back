@@ -37,8 +37,9 @@ def background_priority():
         pass
 
 
-def decode_mono(path, rate=SR, progress=None):
-    """Dekodiert eine Audiodatei mit GStreamer zu Mono-float32 mit der Abtastrate `rate`.
+def decode_mono(path, rate=SR, progress=None, start=0.0, length=None):
+    """Dekodiert eine Audiodatei mit GStreamer zu Mono-float32 mit der Abtastrate `rate`, auf Wunsch
+    nur `length` Sekunden ab `start`.
 
     progress(sekunden) wird gelegentlich aufgerufen. Wirft RuntimeError, wenn GStreamer fehlt oder
     die Datei nicht gelesen werden kann.
@@ -59,15 +60,29 @@ def decode_mono(path, rate=SR, progress=None):
         f'uridecodebin uri="{uri}" ! audioconvert ! audioresample ! '
         f'audio/x-raw,format=F32LE,channels=1,rate={rate} ! appsink name=sink sync=false')
     sink = pipeline.get_by_name("sink")
-    pipeline.set_state(Gst.State.PLAYING)
-
     chunks, total = [], 0
+    limit = None if length is None else int(round(length * rate))
+    # Etwas früher einsteigen und nach Zeitstempel schneiden; der erste Puffer nach dem Sprung zählt nicht:
+    # Bei m4a enthält er bis zu 20 ms Ton von vor der Stelle, die er angibt
+    lead = start - 0.25
+    surplus = int(round(start * rate)) if lead <= 0 else None     # so viele Samples vorn weg
     try:
+        if lead > 0:
+            pipeline.set_state(Gst.State.PAUSED)
+            pipeline.get_state(10 * Gst.SECOND)
+            pipeline.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                                 int(lead * Gst.SECOND))
+        pipeline.set_state(Gst.State.PLAYING)
         while True:
             sample = sink.emit("pull-sample")
             if sample is None:                       # Ende des Streams oder Fehler
                 break
             buffer = sample.get_buffer()
+            if surplus is None:
+                surplus = -1
+                continue
+            if surplus < 0:
+                surplus = max(0, int(round((start - buffer.pts / Gst.SECOND) * rate)))
             ok, info = buffer.map(Gst.MapFlags.READ)
             if ok:
                 chunks.append(np.frombuffer(bytes(info.data), dtype=np.float32).copy())
@@ -75,6 +90,8 @@ def decode_mono(path, rate=SR, progress=None):
                 total += len(chunks[-1])
                 if progress and len(chunks) % 200 == 0:
                     progress(total / rate)
+                if limit is not None and total >= surplus + limit:
+                    break
         bus = pipeline.get_bus()
         message = bus.pop_filtered(Gst.MessageType.ERROR)
         if message is not None and not chunks:
@@ -83,7 +100,7 @@ def decode_mono(path, rate=SR, progress=None):
         pipeline.set_state(Gst.State.NULL)
     if not chunks:
         raise RuntimeError("Die Datei enthält kein lesbares Audio.")
-    return np.concatenate(chunks)
+    return np.concatenate(chunks)[surplus:][:limit]
 
 
 # ---------- Spektrum, Wellenform, Onset-Verlauf ----------

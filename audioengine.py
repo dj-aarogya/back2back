@@ -300,6 +300,10 @@ class Engine:
         if player not in self._players:
             self._players.append(player)
 
+    def remove_player(self, player):
+        if player in self._players:
+            self._players.remove(player)
+
     def set_device(self, name):
         """Ausgabegerät wechseln: Pipeline neu aufbauen; die Decks spielen an derselben Stelle weiter."""
         name = name or ""

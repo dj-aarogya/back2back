@@ -114,6 +114,7 @@ class PlayerBar(Gtk.Box):
                          margin_start=12, margin_end=12)
         self._default_track = default_track     # Funktion: Track für "Abspielen" ohne Titel
         self.track = None
+        self._loaded_path = None                # Datei von track beim Laden (track.path kann sich ändern)
         self._channel = None                    # Zweig in der gemeinsamen Engine
         self._device = ""                       # Ausgabegerät (leer = Systemstandard)
         self._gain = 1.0                        # zusätzlicher Faktor, z. B. vom Crossfader
@@ -530,7 +531,7 @@ class PlayerBar(Gtk.Box):
         if not path or not os.path.isfile(path):
             self.emit("error", "Keine Audiodatei gefunden:\n" + (path or "(kein Pfad hinterlegt)"))
             return
-        changed = track is not self.track
+        changed = track is not self.track or path != self._loaded_path
         self._loop = None
         if not self._start(track, start, play):
             return
@@ -555,7 +556,7 @@ class PlayerBar(Gtk.Box):
         channel = self._new_channel(track.path)
         if channel is None:
             return False
-        self.track = track
+        self.track, self._loaded_path = track, track.path
         if not keep_loop:
             self._loop = None
         self._mode = "playing" if play else "paused"
@@ -596,6 +597,13 @@ class PlayerBar(Gtk.Box):
         self._update_ui()
         if had_loop:
             self.emit("loop-changed")
+
+    def release(self):
+        """Dieser Player wird nicht mehr gebraucht; die anderen laufen weiter."""
+        self._stop_ticks()
+        if self._channel is not None:
+            self._channel.engine.remove_player(self)
+        self._drop_channel()
 
     def shutdown(self):
         """Beim Schließen des Fensters aufrufen."""

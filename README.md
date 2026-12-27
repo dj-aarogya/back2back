@@ -67,6 +67,9 @@ verfügbar.
   und Loops landen auf dem nächsten Beat, ein frisch geladener Track steht am ersten Cue.
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
   (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
+- Rechtsklick → Eigenschaften → „Raster und Cues“: mit Klick auf den Beats anhören und Raster, Cues und Loops gemeinsam
+  verschieben. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
+  er unter „Abgleich → Dateien → Raster prüfen“.
 - Doppelklick auf einen Track lädt ihn in Deck A, läuft es, in Deck B. Ob er gleich spielt, steht unter
   Einstellungen → Deck.
 - Der Pfeil rechts in der Deck-Leiste (Umschalt+D) minimiert die Decks zu einer schmalen Zeile, damit die

@@ -41,6 +41,7 @@ class DeckPanel(Gtk.Box):
                          margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
         self.deck = deck
         self.player = player
+        self._loaded_path = None
         self._loaded_track = None            # Track, für den die Anzeige gerade aufgebaut ist
         self._result = None                  # Ergebnis der Analyse (mit Onset-Verlauf)
         self._busy = False
@@ -214,8 +215,9 @@ class DeckPanel(Gtk.Box):
     # ---------- Trackwechsel, Wellenform und Analyse ----------
     def _on_track_changed(self, force=False):
         track = self.player.track
-        if track is not self._loaded_track:
-            self._loaded_track = track
+        path = track.path if track is not None else None
+        if track is not self._loaded_track or path != self._loaded_path:
+            self._loaded_track, self._loaded_path = track, path
             self._result = None
             self._duration = 0.0
             self.deck.reset()
@@ -246,7 +248,7 @@ class DeckPanel(Gtk.Box):
         if self._busy or self._loaded_track is None:
             return
         self._busy = True
-        track = self._loaded_track
+        track, path = self._loaded_track, self._loaded_path
         self._status.set_label("Analysiere … (Dekodieren)")
 
         def progress(seconds):
@@ -256,12 +258,12 @@ class DeckPanel(Gtk.Box):
         def worker():
             analysis.background_priority()
             try:
-                samples = analysis.decode_mono(track.path, progress=progress)
+                samples = analysis.decode_mono(path, progress=progress)
                 result = analysis.analyze_samples(samples)
             except Exception as err:        # an der Thread-Grenze: jeden Fehler melden
                 GLib.idle_add(self._job_failed, str(err), priority=GLib.PRIORITY_DEFAULT)
                 return
-            GLib.idle_add(self._job_done, track, result, then, priority=GLib.PRIORITY_DEFAULT)
+            GLib.idle_add(self._job_done, track, path, result, then, priority=GLib.PRIORITY_DEFAULT)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -269,10 +271,10 @@ class DeckPanel(Gtk.Box):
         self._busy = False
         self._status.set_label(f"Analyse fehlgeschlagen: {message}")
 
-    def _job_done(self, track, result, then):
+    def _job_done(self, track, path, result, then):
         self._busy = False
-        analysis.save_cached_waveform(track.path, result["waveform"], result["duration"])
-        if track is not self._loaded_track:             # inzwischen anderer Track geladen
+        analysis.save_cached_waveform(path, result["waveform"], result["duration"])
+        if track is not self._loaded_track or path != self._loaded_path:             # inzwischen anderer Track geladen
             return
         self._result = result
         self._duration = result["duration"]

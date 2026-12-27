@@ -1,0 +1,521 @@
+"""Reiter „Raster und Cues“ im Track-Editor: ansehen, anhören und gemeinsam verschieben.
+
+Gearbeitet wird auf Kopien, erst „Sichern“ im Editor übernimmt sie (changes()). Verschoben werden Raster,
+Cues und Loops zusammen – das braucht es nach einem Wechsel der Audiodatei, wenn die neue etwas früher
+oder später beginnt. Zum Anhören wird ein Ausschnitt dekodiert, mit Klicks auf den Beats gemischt und als
+kleine Datei über einen eigenen Player gespielt: So sitzen die Klicks auf das Sample genau.
+"""
+import copy
+import os
+import shutil
+import tempfile
+import threading
+import wave
+from types import SimpleNamespace
+
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+import numpy as np
+
+import analysis
+import beatgrid
+import keys
+from deckpanel import fmt_time
+from player import PlayerBar
+from waveform import WaveformView, cue_letter
+
+RATE = 44100
+EXCERPT = 60.0                          # s: so viel wird zum Anhören auf einmal dekodiert
+WINDOWS = (1.0, 2.0, 4.0, 8.0, 16.0)    # Länge des Wellenform-Ausschnitts (s)
+RESTART_MS = 200                        # nach dem Verschieben: so lange auf weitere Klicks warten
+
+
+def with_clicks(samples, start, grid, rate=RATE):
+    """Mono-Ausschnitt ab `start` Sekunden mit einem Klick auf jedem Beat (Taktanfang höher und lauter)."""
+    out = samples * 0.7
+    t = np.arange(int(0.03 * rate)) / rate
+    envelope = np.exp(-t * 160.0)
+    sounds = {True: 0.6 * np.sin(2 * np.pi * 2400 * t) * envelope, False: 0.4 * np.sin(2 * np.pi * 1600 * t) * envelope}
+    for beat, index in beatgrid.beats_in_range(grid, start, start + len(out) / rate):
+        at = int(round((beat - start) * rate))
+        sound = sounds[beatgrid.bar_position(grid, index) == 0][:max(0, len(out) - at)]
+        out[at:at + len(sound)] += sound
+    return np.clip(out, -1.0, 1.0)
+
+
+class GridPage(Gtk.Box):
+    """sound(): (Lautstärke 0–100, stumm) der Decks. on_open(): „Sichern und im Deck öffnen“."""
+
+    def __init__(self, track, sound, on_open, needs_check=False):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=4,
+                         margin_start=4, margin_end=12)
+        self._track, self._sound = track, sound
+        self._saved_path = track.path or ""
+        self._needs_check = needs_check                  # steht unter „Raster prüfen“
+        self._base_grid = copy.deepcopy(track.grid)      # unverschoben: Verschieben rechnet immer von hier
+        self._base_offset = 0.0                          # Verschiebung, für die _base_grid gilt
+        self._offset = 0.0                               # Verschiebung insgesamt (s)
+        self._analyzed = False
+        self._touched = False                            # für die gezeigte Datei angepasst
+        self._path = None
+        self._busy = False
+        self._closed = False
+        self._result = None                              # Ergebnis der Analyse von _path
+        self._excerpt = None                             # (Anfang, Samples) des dekodierten Ausschnitts
+        self._wanted_at = None                           # Anhören ab hier, sobald dekodiert ist
+        self._decoding = False
+        self._playing_from = 0.0                         # Stelle im Track, an der die Hördatei beginnt
+        self._folder, self._files = None, 0
+        self._restart_id = self._tick_id = 0
+
+        self._player = PlayerBar()                       # nur zur Wiedergabe, ohne Anzeige
+        self._player.connect("error", lambda _p, text: self._status.set_text(text))
+
+        self._notice = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        text = Gtk.Label(xalign=0, wrap=True, label="Der Track hat eine andere Audiodatei. Beginnt sie früher oder "
+                         "später als die alte, liegen Raster und Cues daneben: anhören und bei Bedarf verschieben.")
+        self._checked = Gtk.CheckButton(label="Geprüft, Raster und Cues passen")
+        self._notice.append(text)
+        self._notice.append(self._checked)
+        self.append(self._notice)
+
+        self._info = Gtk.Label(xalign=0)
+        self.append(self._info)
+        self._overview = WaveformView(height=44)
+        self._detail = WaveformView(detail=True, window=4.0, height=120)
+        self._detail.playing = lambda: self._player.mode == "playing"
+        self._detail.set_tooltip_text("Ziehen: Wellenform verschieben · Klick links oder rechts der Mitte: "
+                                      "ein Beat zurück oder vor · Rechtsklick: hierhin")
+        for view in (self._overview, self._detail):
+            view.connect("seek-requested", lambda _v, t: self._go(t))
+            self.append(view)
+        self._detail.connect("step-requested", self._on_step)
+        self._detail.connect("scrub-changed", self._on_scrub)
+        self._scrubbed = False
+
+        self._listen = self._button("Anhören", self._on_listen, "Ab der Linie in der Mitte abspielen, über "
+                                    "dasselbe Ausgabegerät wie die Decks")
+        self._click = Gtk.CheckButton(label="Klick auf den Beats", active=True)
+        self._click.connect("toggled", lambda _b: self._changed(rebuild=False))
+        self._time = Gtk.Label(xalign=0, width_chars=9)
+        self._time.add_css_class("numeric")
+        self._zoom_in = self._button("+", lambda: self._zoom(-1), "Wellenform vergrößern")
+        self._zoom_out = self._button("−", lambda: self._zoom(1), "Mehr Zeit zeigen")
+        self.append(self._row(self._listen, self._click, self._time, Gtk.Box(hexpand=True),
+                              self._zoom_out, self._zoom_in))
+
+        self._shift_label = Gtk.Label(xalign=0, width_chars=9)
+        self._shift_label.add_css_class("numeric")
+        self._shift_buttons = [self._button(label, lambda dt=dt: self._shift(self._offset + dt)) for label, dt in
+                               (("−10 ms", -0.010), ("−1 ms", -0.001), ("+1 ms", 0.001), ("+10 ms", 0.010))]
+        self._shift_buttons.append(self._button("Beat hierher", self._beat_here, "Der nächste Beat kommt an die "
+                                                "Linie in der Mitte; alles andere wandert mit"))
+        self._reset = self._button("Zurücksetzen", self._on_reset)
+        self.append(Gtk.Label(xalign=0, label="Raster, Cues und Loops gemeinsam verschieben"))
+        self.append(self._row(*self._shift_buttons, self._shift_label, Gtk.Box(hexpand=True), self._reset))
+
+        self._analyze = self._button("Neu analysieren", self._on_analyze, "Tempo und Raster aus der Datei neu "
+                                     "bestimmen; Cues und Loops bleiben, wo sie sind")
+        self._open = self._button("Sichern und im Deck öffnen", on_open, "Für die Feinarbeit an Raster, Cues und Loops")
+        self._status = Gtk.Label(xalign=0, wrap=True, hexpand=True)
+        self._status.add_css_class("dim-label")
+        self.append(self._row(self._analyze, self._open))
+        self.append(self._status)
+        self._status.set_visible(False)                  # nur mit Text
+        self._status.connect("notify::label", lambda label, _p: label.set_visible(bool(label.get_text())))
+
+        self._cue_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.append(self._cue_list)
+        self._cue_times = []
+
+        self.connect("map", lambda _w: self._start_ticks())
+        self.connect("unmap", lambda _w: self._stop())
+        self._build_cues()
+        self.set_path(self._saved_path)
+
+    @staticmethod
+    def _row(*widgets):
+        row = Gtk.Box(spacing=8)
+        for widget in widgets:
+            row.append(widget)
+        return row
+
+    @staticmethod
+    def _button(label, callback, tip=None):
+        button = Gtk.Button(label=label, tooltip_text=tip, valign=Gtk.Align.CENTER)
+        button.connect("clicked", lambda _b: callback())
+        return button
+
+    # ---------- Ergebnis ----------
+    @property
+    def grid(self):
+        moved = self._offset - self._base_offset
+        if not self._base_grid or not moved:
+            return self._base_grid
+        return beatgrid.normalize(beatgrid.shifted(self._base_grid, moved))
+
+    @property
+    def cues(self):
+        return beatgrid.shifted_cues(self._track.cues, self._offset) if self._offset else self._track.cues
+
+    @property
+    def checked(self):
+        """Hat der Nutzer Raster und Cues für die gezeigte Datei geprüft (oder angepasst)?"""
+        return self._checked.get_active() or self._touched and bool(self.changes())
+
+    def changes(self):
+        """Geändertes für Track.apply_changes."""
+        out = {}
+        if self._analyzed or self._offset and self._base_grid:
+            out["grid"] = copy.deepcopy(self.grid)
+        if self._offset and self._track.cues:
+            out["cues"] = self.cues
+        return out
+
+    # ---------- Datei ----------
+    def set_path(self, path):
+        """Audiodatei, die im Editor eingetragen ist (auch eine noch nicht gesicherte)."""
+        if path == self._path:
+            return
+        self._path = path
+        self._stop()
+        self._result = self._excerpt = None
+        self._checked.set_active(False)
+        self._touched = False
+        marks = bool(self._track.grid or self._track.cues)
+        self._notice.set_visible(marks and (self._needs_check or path != self._saved_path))
+        self._status.set_text("")
+        for view in (self._overview, self._detail):
+            view.set_data(None, 0.0)
+            view.message = "Wellenform erscheint gleich …"
+        self._detail.position = 0.0
+        self._refresh()
+        if not path or not os.path.isfile(path):
+            for view in (self._overview, self._detail):
+                view.message = "Audiodatei nicht gefunden" if path else "Keine Audiodatei"
+            self._sensitive()
+            return
+        cached = analysis.load_cached_waveform(path)
+        if cached is not None:
+            self._show_waveform(*cached)
+        elif self.get_mapped():
+            self._decode()
+        self._sensitive()
+
+    def _show_waveform(self, data, duration):
+        for view in (self._overview, self._detail):
+            view.set_data(data, duration)
+        first = min((c.start for c in self.cues), default=None)
+        if first is None:
+            first = beatgrid.nearest_beat(self.grid, 0.0)[0] if self.grid else 0.0
+        self._go(max(0.0, first))
+        self._sensitive()
+
+    def _decode(self, then=None):
+        """Datei im Hintergrund auswerten (Wellenform, Tempo, Raster); danach then()."""
+        if self._busy:
+            return
+        self._busy, path = True, self._path
+        self._status.set_text("Die Datei wird ausgewertet …")
+        self._sensitive()
+
+        def work():
+            analysis.background_priority()
+            try:
+                result, error = analysis.analyze_samples(analysis.decode_mono(path)), None
+                analysis.save_cached_waveform(path, result["waveform"], result["duration"])
+            except Exception as err:                     # an der Thread-Grenze: jeden Fehler melden
+                result, error = None, str(err)
+            GLib.idle_add(done, result, error, priority=GLib.PRIORITY_DEFAULT)
+
+        def done(result, error):
+            self._busy = False
+            if self._closed:
+                return GLib.SOURCE_REMOVE
+            if path != self._path:                       # inzwischen eine andere Datei
+                self._sensitive()
+                if self._overview.waveform is None and os.path.isfile(self._path):
+                    self._decode()
+                return GLib.SOURCE_REMOVE
+            self._status.set_text("")
+            if error is not None:
+                self._status.set_text(f"Die Datei ließ sich nicht auswerten: {error}")
+                for view in (self._overview, self._detail):
+                    view.message = "Wellenform nicht verfügbar"
+                    view.queue_draw()
+            else:
+                self._result = result
+                if self._overview.waveform is None:
+                    self._show_waveform(result["waveform"], result["duration"])
+                if then is not None:
+                    then()
+            self._sensitive()
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- Verschieben, Analyse ----------
+    def _shift(self, offset):
+        self._offset = round(offset, 4)
+        self._changed()
+
+    def _beat_here(self):
+        beat = beatgrid.nearest_beat(self.grid, self.time())
+        if beat is not None:
+            self._shift(self._offset + self.time() - beat[0])
+
+    def _on_reset(self):
+        self._base_grid, self._base_offset = copy.deepcopy(self._track.grid), 0.0
+        self._analyzed, self._offset = False, 0.0
+        self._status.set_text("")
+        self._changed()
+
+    def _on_analyze(self):
+        if self._result is None:
+            self._decode(then=self._apply_analysis)
+        else:
+            self._apply_analysis()
+
+    def _apply_analysis(self):
+        result, before = self._result, self.grid
+        if before and beatgrid.is_dynamic(before):
+            beats = analysis.extend_beats(analysis.dynamic_beats(result["beat_env"], result["bpm"]), result["duration"])
+            grid = beatgrid.make_dynamic(beats)
+        else:
+            grid = beatgrid.make_constant(result["bpm"], result["offset"])
+        if before:                                       # Taktanfang wie bisher
+            bar = next((t for t, i in beatgrid.beats_in_range(before, self.time(), self.time() + 60.0)
+                        if beatgrid.bar_position(before, i) == 0), None)
+            if bar is not None:
+                grid = beatgrid.with_downbeat_at(grid, bar)
+        self._base_grid, self._base_offset, self._analyzed = grid, self._offset, True
+        self._status.set_text(f"Analyse: {result['bpm']:.2f} BPM. Bitte anhören; Tempo und Takt lassen sich im Deck "
+                              "unter „Details“ ändern.")
+        self._changed()
+
+    def _changed(self, rebuild=True):
+        """Raster oder Cues haben sich geändert: neu zeigen; läuft das Anhören, geht es damit weiter."""
+        if rebuild:
+            self._touched = True
+            self._refresh()
+        if self._player.mode == "playing" or self._wanted_at is not None:
+            if self._restart_id:
+                GLib.source_remove(self._restart_id)
+            self._restart_id = GLib.timeout_add(RESTART_MS, self._restart)
+
+    def _restart(self):
+        self._restart_id = 0
+        if self._player.mode == "playing":
+            self._play(self.time())
+        return GLib.SOURCE_REMOVE
+
+    # ---------- Stelle und Anhören ----------
+    def time(self):
+        if self._player.mode == "playing":
+            return self._playing_from + self._player.position()
+        return self._detail.position
+
+    def _go(self, seconds):
+        seconds = max(0.0, min(seconds, self._detail.duration or seconds))
+        if self._player.mode == "playing" or self._wanted_at is not None:
+            self._play(seconds)
+        self._place(seconds)
+
+    def _place(self, seconds):
+        self._detail.set_position(seconds)
+        self._overview.move(seconds, (seconds - self._detail.window / 2, seconds + self._detail.window / 2))
+        self._time.set_text(fmt_time(seconds))
+
+    def _on_step(self, _view, direction, bar):
+        grid, now = self.grid, self.time()
+        if not grid:
+            self._go(now + direction)
+            return
+        near = beatgrid.nearest_beat(grid, now)[0]
+        self._go(beatgrid.time_after_beats(grid, near, direction * (4 if bar else 1)))
+
+    def _on_scrub(self, _view, active):
+        if active:
+            self._scrubbed = self._player.mode == "playing"
+            self._stop()
+        elif self._scrubbed:
+            self._play(self._detail.position)
+
+    def _zoom(self, step):
+        at = WINDOWS.index(self._detail.window) + step
+        if 0 <= at < len(WINDOWS):
+            self._detail.set_window(WINDOWS[at])
+            self._place(self.time())
+        self._sensitive()
+
+    def _on_listen(self):
+        if self._player.mode == "playing" or self._wanted_at is not None:
+            self._stop()
+        else:
+            self._play(self._detail.position)
+
+    def _play(self, seconds):
+        """Ab dieser Stelle anhören; fehlt der Ausschnitt noch, wird er erst dekodiert."""
+        end = self._detail.duration
+        if end and seconds >= end - 0.05:
+            seconds = 0.0
+        self._wanted_at = seconds
+        have = self._excerpt
+        if have is not None:
+            until = have[0] + len(have[1]) / RATE
+            if have[0] <= seconds and (seconds + 10.0 <= until or seconds < until - 0.05 and until >= end - 0.5):
+                self._start(seconds)
+                return
+        self._sensitive()
+        if self._decoding:
+            return
+        self._decoding, path = True, self._path
+
+        def work():
+            try:
+                samples, error = analysis.decode_mono(path, RATE, start=seconds, length=EXCERPT), None
+            except Exception as err:                     # an der Thread-Grenze: jeden Fehler melden
+                samples, error = None, str(err)
+            GLib.idle_add(done, samples, error, priority=GLib.PRIORITY_DEFAULT)
+
+        def done(samples, error):
+            self._decoding = False
+            wanted = self._wanted_at
+            if self._closed or wanted is None:
+                return GLib.SOURCE_REMOVE
+            if path != self._path:
+                self._stop()
+            elif error is not None:
+                self._stop()
+                self._status.set_text(f"Anhören nicht möglich: {error}")
+            else:
+                self._excerpt = (seconds, samples)
+                if wanted == seconds:                    # auch wenn die Datei kurz danach endet
+                    self._start(seconds)
+                else:
+                    self._play(wanted)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start(self, seconds):
+        self._wanted_at = None
+        start, samples = self._excerpt
+        first = int(round((seconds - start) * RATE))
+        samples = samples[first:]
+        grid = self.grid
+        if self._click.get_active() and grid:
+            samples = with_clicks(samples, start + first / RATE, grid)
+        if self._folder is None:
+            self._folder = tempfile.mkdtemp(prefix="back2back-")
+        self._files += 1
+        path = os.path.join(self._folder, f"{self._files}.wav")
+        with wave.open(path, "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(RATE)
+            file.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        volume, muted = self._sound()
+        self._player.set_volume(volume)
+        self._player.set_muted(muted)
+        self._playing_from = start + first / RATE
+        self._player.play_track(SimpleNamespace(path=path, artist="", title="Anhören", duration=len(samples) / RATE,
+                                                cover_path=lambda: None))
+        self._remove_file(self._files - 1)
+        self._sensitive()
+        self._start_ticks()
+
+    def _remove_file(self, number):
+        try:
+            os.remove(os.path.join(self._folder, f"{number}.wav"))
+        except OSError:                                  # gab es nicht, oder (Windows) noch offen
+            pass
+
+    def _stop(self):
+        """Anhören beenden; die Linie bleibt, wo sie gerade ist."""
+        self._wanted_at = None
+        if self._restart_id:
+            GLib.source_remove(self._restart_id)
+            self._restart_id = 0
+        if self._player.mode == "playing":
+            now = self.time()
+            self._player.stop()
+            self._place(now)
+        self._sensitive()
+
+    def _start_ticks(self):
+        if self._overview.waveform is None and not self._busy and self._path and os.path.isfile(self._path):
+            self._decode()                               # erst, wenn der Reiter zu sehen ist
+        if not self._tick_id:
+            self._tick_id = self.add_tick_callback(self._tick)
+
+    def _tick(self, _widget, _clock):
+        if self._player.mode != "playing":
+            self._tick_id = 0
+            self._sensitive()                            # am Ende des Ausschnitts
+            return GLib.SOURCE_REMOVE
+        self._place(self._playing_from + self._player.display_position())
+        return GLib.SOURCE_CONTINUE
+
+    def close(self):
+        """Beim Schließen des Editors."""
+        self._stop()
+        self._closed = True
+        self._player.release()
+        if self._folder is not None:
+            shutil.rmtree(self._folder, ignore_errors=True)
+
+    # ---------- Anzeige ----------
+    def _sensitive(self):
+        ready = self._overview.waveform is not None
+        self._listen.set_label("Anhalten" if self._player.mode == "playing" or self._wanted_at is not None else "Anhören")
+        self._listen.set_sensitive(ready)
+        self._click.set_sensitive(bool(self._base_grid))
+        for button in self._shift_buttons:
+            button.set_sensitive(bool(self._base_grid or self._track.cues))
+        self._shift_buttons[-1].set_sensitive(ready and bool(self._base_grid))
+        for row in self._cue_times:
+            for button in row[1:]:
+                button.set_sensitive(ready)
+        self._reset.set_sensitive(bool(self._offset) or self._analyzed)
+        self._analyze.set_sensitive(ready and not self._busy)
+        self._open.set_sensitive(bool(self._path) and os.path.isfile(self._path))
+        self._zoom_in.set_sensitive(self._detail.window > WINDOWS[0])
+        self._zoom_out.set_sensitive(self._detail.window < WINDOWS[-1])
+
+    def _refresh(self):
+        grid, cues, track = self.grid, self.cues, self._track
+        for view in (self._overview, self._detail):
+            view.set_grid(grid)
+            view.set_cues(cues)
+        tempo = "Kein Raster" if not grid else (f"{grid['bpm']:.2f} BPM".replace(".", ",")
+                                               + (" (dynamisches Raster)" if beatgrid.is_dynamic(grid) else ""))
+        key = keys.convert(track.musical_key) if track.musical_key else ""
+        self._info.set_text(" · ".join(x for x in (tempo, f"Tonart {key}" if key else "",
+                                                   f"{len(cues)} Cues und Loops" if len(cues) != 1 else "1 Cue") if x))
+        ms = self._offset * 1000
+        self._shift_label.set_text(f"{ms:+.0f} ms".replace("-", "−") if self._offset else "0 ms")
+        for cue, row in zip(sorted(cues, key=lambda c: c.start), self._cue_times):
+            row[0].set_text(fmt_time(cue.start))
+        self._sensitive()
+
+    def _build_cues(self):
+        """Eine Zeile je Cue; die Reihenfolge bleibt beim Verschieben gleich."""
+        for number, cue in enumerate(sorted(self._track.cues, key=lambda c: c.start)):
+            time_label = Gtk.Label(xalign=0, width_chars=9)
+            time_label.add_css_class("numeric")
+            name = Gtk.Label(label=cue.name or ("Loop" if cue.kind == "loop" else "Cue"), xalign=0, hexpand=True,
+                             ellipsize=3, width_chars=8)
+            jump = self._button("Hinspringen", lambda n=number: self._go(self._cue_start(n)))
+            here = self._button("Hierher", lambda n=number: self._cue_here(n), "Alles so verschieben, dass dieser "
+                                "Cue an der Linie in der Mitte liegt")
+            self._cue_list.append(self._row(Gtk.Label(label=cue_letter(cue), width_chars=2), time_label, name, jump, here))
+            self._cue_times.append((time_label, jump, here))
+
+    def _cue_start(self, number):
+        return sorted(self.cues, key=lambda c: c.start)[number].start
+
+    def _cue_here(self, number):
+        start = sorted(self._track.cues, key=lambda c: c.start)[number].start
+        self._shift(self.time() - start)

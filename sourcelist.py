@@ -34,8 +34,9 @@ SOURCES = [
 ]
 
 # Listen je Abgleich-Quelle (Stand des letzten Abgleichs): (Schlüssel, Titel; {} = Name der Quelle)
-SYNC_LISTS = (("missing", "Fehlt in {}"), ("ambiguous", "Unklar zugeordnet"), ("lost", "Datei fehlt"))
-SYNC_ICONS = {"ambiguous": "dialog-question-symbolic", "lost": "dialog-warning-symbolic"}
+SYNC_LISTS = (("missing", "Fehlt in {}"), ("ambiguous", "Unklar zugeordnet"), ("lost", "Datei fehlt"),
+              ("check", "Raster prüfen"))
+SYNC_ICONS = {"ambiguous": "dialog-question-symbolic", "lost": "dialog-warning-symbolic", "check": "dialog-question-symbolic"}
 # Einträge unter „Abgleich“ in dieser Reihenfolge; „Dateien“ prüft die Mediathek selbst
 SYNC_FOLDERS = {"files": "Dateien", **IMPORT_FOLDERS}
 

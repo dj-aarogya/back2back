@@ -178,6 +178,15 @@ def can_read_tags():
     return True
 
 
+def read_length(path):
+    """Länge der Audiodatei in ganzen Sekunden (0: nicht lesbar)."""
+    try:
+        import mutagen
+        return int(round(mutagen.File(path).info.length))
+    except Exception:            # kein mutagen, defekte oder unbekannte Datei
+        return 0
+
+
 def read_tags(path, strict=False):
     """Gibt (Eigenschaften als dict, mutagen_vorhanden) zurück.
 

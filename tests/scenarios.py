@@ -3,9 +3,11 @@ import json
 import os
 import time
 
+import beatgrid
 import busy
 import discogsdialog
 import syncdialog
+from models import Cue
 
 
 def _saved(app):
@@ -297,6 +299,99 @@ def sync_over_tempo_change(app):
     yield lambda: seen.append(mix.strips[1].percent) or master.position() > seam + 3
     assert mix.sync == 1 and min(seen) > -0.5 and max(seen) < 150 / 142 * 100 - 100 + 0.5, (min(seen), max(seen))
     assert abs(seen[-1] - (150 / 142 * 100 - 100)) < 0.1, seen[-1]
+
+
+def grid_page(app):
+    """Andere Audiodatei: Hinweis, Liste „Raster prüfen“, im Reiter gemeinsam verschieben und anhören."""
+    from gi.repository import Gtk
+    asked, choose = [], []
+    Gtk.AlertDialog.choose = lambda dialog, _p, _c, done: asked.append(dialog.get_message()) or choose.append(done)
+    browser = app.objects("TrackBrowser")[0]
+    track = app.library[1]
+    track.cues = [Cue(slot=0, start=0.1), Cue(kind="loop", start=4.1, end=6.1), Cue(slot=1, start=0.02)]
+    deck = app.objects("MixView")[0].strips[0].player
+    deck.load_track(track)
+    lists = lambda: app.objects("SourceList")[0]
+
+    def waiting():
+        folder = lists().import_folder("files")
+        return lists().sync_lists(folder).get("check", []) if folder is not None else []
+
+    def edit():
+        browser.emit("edit-requested", [track])
+        return lambda: app.window("TrackEditor")
+
+    def enter(window, path):
+        next(w for f, w, _i in window._form._fields if f.name == "path").set_text(app.path(path))
+
+    window = yield edit()
+    enter(window, "gleich.wav")                                     # dieselbe Aufnahme: keine Frage
+    window._on_ok()
+    yield lambda: app.window("TrackEditor") is None and track.path.endswith("gleich.wav")
+    assert not asked and not waiting() and deck._loaded_path == track.path
+
+    window = yield edit()
+    enter(window, "neu.wav")
+    window._on_ok()                                                 # „Später“
+    yield lambda: waiting() == [1]
+    assert asked == ["Raster und Cues prüfen?"], asked
+
+    window = yield edit()                                           # öffnet gleich den Reiter
+    page = window._grid_page
+    yield lambda: page.get_mapped() and page._listen.get_sensitive()
+    assert page._notice.get_visible() and not page.checked and not page.changes()
+    window.close()                                                  # abgebrochen: steht weiter an
+    yield lambda: app.window("TrackEditor") is None
+    assert waiting() == [1] and page._closed
+
+    window = yield edit()
+    page = window._grid_page
+    yield lambda: page.get_mapped() and page._listen.get_sensitive()
+    page._go(3.0)
+    page._on_listen()
+    yield lambda: page._player.mode == "playing" and page.time() > 3.3
+    folder, before = page._folder, page.time()
+    for button in page._shift_buttons[3:4] * 25:                    # 25-mal +10 ms, läuft weiter
+        button.emit("clicked")
+    yield lambda: page._files >= 2 and page.time() > before + 0.5
+    assert abs(beatgrid.nearest_beat(page.grid, 0.35)[0] - 0.35) < 0.0011, page.grid
+    assert [c.start for c in page.cues] == [0.35, 4.35, 0.27], page.cues
+    page._shift(-0.05)                                              # vor den Anfang und zurück: nichts geht verloren
+    assert page.cues[2].start == 0.0
+    page._shift(0.25)
+    assert track.cues[0].start == 0.1 and page.cues[2].start == 0.27
+    page._on_listen()
+    assert page._player.mode == "stopped"
+
+    page._on_analyze()                                              # findet dieselbe Stelle; Cues bleiben
+    yield lambda: page._analyzed
+    assert abs(page.grid["bpm"] - 120) < 0.1 and abs(beatgrid.nearest_beat(page.grid, 5.35)[0] - 5.35) < 0.012, page.grid
+    assert page.cues[0].start == 0.35
+    window._save_and_open()
+    yield lambda: app.window("TrackEditor") is None and not waiting()
+    assert not os.path.exists(folder) and page._player._channel is None
+    assert track.cues[0].start == 0.35 and track.cues[1].end == 6.35 and len(asked) == 1
+    yield lambda: deck.track is track and deck._loaded_path.endswith("neu.wav")
+    yield lambda: _saved(app)[1]["cues"][0]["start"] == 0.35
+
+    window = yield edit()                                           # im Reiter geprüft, dann gesichert: keine Frage
+    enter(window, "gleich.wav")
+    page = window._grid_page
+    page.set_path(app.path("gleich.wav"))
+    page._checked.set_active(True)
+    window._on_ok()
+    yield lambda: track.path.endswith("gleich.wav")
+    assert len(asked) == 1 and not waiting()
+
+
+def found_file_differs(app):
+    """„Fehlende Dateien suchen“: Ist die gefundene Datei anders lang, steht der Track unter „Raster prüfen“."""
+    lists = app.objects("SourceList")[0]
+    folder = yield lambda: lists.import_folder("files")
+    assert lists.sync_lists(folder) == {"lost": [3]}, lists.sync_lists(folder)
+    app.function("search")(app.path("woanders"), [3])
+    yield lambda: lists.import_folder("files") and lists.sync_lists(lists.import_folder("files")) == {"check": [3]}
+    assert app.library[3].duration == 12 and app.library[3].path.endswith("woanders/ton3.wav")
 
 
 def _wait_for(cancelled):

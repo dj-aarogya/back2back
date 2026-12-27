@@ -7,6 +7,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gdk, Gio, GLib
 
+import beatgrid
 import covers
 import keys
 from autolists import normalize_date
@@ -395,6 +396,10 @@ class FieldForm(Gtk.Grid):
                 changes[field.name] = value
         return changes, valid
 
+    def text(self, name):
+        """Eingetragener Text eines Feldes."""
+        return next(widget.get_text().strip() for field, widget, _i in self._fields if field.name == name)
+
     def _on_browse(self, button, entry):
         dialog = Gtk.FileDialog(title="Audiodatei wählen")
 
@@ -501,9 +506,13 @@ class TrackEditor(Gtk.Window):
     (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "matching_copies"; bei neuen
     Tracks auch leer). Ein neu gewähltes Cover wird beim Sichern als cover.png in den Ordner der
     Audiodatei geschrieben.
+
+    sound (siehe gridpage.GridPage): Ein einzelner Track bekommt damit den Reiter "Raster und Cues"; mit
+    needs_check steht er nach einem Wechsel der Audiodatei zur Prüfung an, show_grid öffnet ihn gleich.
+    Vor on_apply stehen grid_checked (Raster und Cues geprüft?) und open_deck (danach im Deck öffnen?) fest.
     """
 
-    def __init__(self, parent, tracks, on_apply, title=None):
+    def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=False, show_grid=False):
         multi = len(tracks) > 1
         if title is None:
             title = f"{len(tracks)} Tracks bearbeiten" if multi else "Eigenschaften"
@@ -512,6 +521,8 @@ class TrackEditor(Gtk.Window):
         self._tracks = tracks
         self._multi = multi
         self._on_apply = on_apply
+        self.grid_checked = self.open_deck = False
+        self._grid_page = None
         self._new_cover = None               # Quelle eines neu gewählten Covers
 
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
@@ -530,8 +541,32 @@ class TrackEditor(Gtk.Window):
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
             notebook.append_page(self._build_copies_page(), Gtk.Label(label="Exemplare"))
+            if sound is not None:
+                self._add_grid_page(notebook, parent, reserve, sound, needs_check, show_grid)
 
         _wrap_dialog(self, notebook, self._on_ok)
+
+    # ---------- Raster und Cues (ein Track) ----------
+    def _add_grid_page(self, notebook, parent, reserve, sound, needs_check, show):
+        try:
+            from gridpage import GridPage                # braucht numpy und Cairo
+        except ImportError:
+            return
+        page = self._grid_page = GridPage(self._tracks[0], sound, self._save_and_open, needs_check)
+        number = notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Raster und Cues"))
+
+        def switched(_notebook, _child, index):
+            if index == number:                          # die gerade eingetragene Datei zeigen
+                page.set_path(self._form.text("path"))
+        notebook.connect("switch-page", switched)
+        self.connect("close-request", lambda _w: page.close() and False)
+        if show:
+            notebook.set_current_page(number)
+
+    def _save_and_open(self):
+        self.open_deck = True
+        self._on_ok()
+        self.open_deck = False                           # nicht gesichert (ungültige Eingabe)
 
     # ---------- Cover (ein Track) ----------
     def _build_cover_box(self, track):
@@ -744,6 +779,13 @@ class TrackEditor(Gtk.Window):
         else:
             if self._copies != self._tracks[0].copies:
                 changes["copies"] = self._copies
+            if self._grid_page is not None:
+                self._grid_page.set_path(self._form.text("path"))
+                self.grid_checked = self._grid_page.checked
+                moved = self._grid_page.changes()
+                if moved.get("grid") and changes.get("bpm"):         # von Hand eingetragenes Tempo gilt auch hier
+                    moved["grid"] = beatgrid.with_bpm(moved["grid"], changes["bpm"], moved["grid"]["offset"])
+                changes.update(moved)
             if self._new_cover:
                 # Pfad der Audiodatei: ein im selben Dialog geänderter Pfad gilt schon
                 track_path = changes.get("path", self._tracks[0].path)

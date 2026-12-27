@@ -1,4 +1,5 @@
 import datetime
+import filecmp
 import hashlib
 import json
 import os
@@ -463,18 +464,95 @@ def on_activate(app):
 
         panel = busy.run("Dateien einsortieren", work, done)
 
-    def edit_tracks(tracks):
+    # ---- Raster und Cues nach einem Wechsel der Audiodatei: Liste „Abgleich → Dateien → Raster prüfen“ ----
+    def grid_checks():
+        """ids der Tracks, deren Raster und Cues noch zu prüfen sind."""
+        return [tid for tid in settings.get("grid_check") or [] if tid in library]
+
+    def set_grid_check(tracks, needed):
+        ids = {t.id for t in tracks}
+        settings["grid_check"] = [i for i in grid_checks() if i not in ids] + (sorted(ids) if needed else [])
+        show_file_lists()
+        schedule_save()
+
+    def same_file(old, new):
+        try:
+            return bool(old) and (os.path.samefile(old, new) or filecmp.cmp(old, new, shallow=False))
+        except OSError:                                         # die alte gibt es nicht mehr
+            return False
+
+    def reload_decks(track):
+        """Der Track hat eine andere Audiodatei: angehaltene Decks laden sie; laufende spielen weiter."""
+        for p, d in zip(players, decks):
+            if p.track is track and p.mode != "playing" and os.path.isfile(track.path or ""):
+                p.load_track(track, start=d.load_start(track))
+
+    def ask_grid_check(track):
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Raster und Cues prüfen?")
+        dialog.set_detail(f"„{track.title}“ hat jetzt eine andere Audiodatei. Beginnt sie früher oder später als die "
+                          "alte, liegen Beatgrid, Cues und Loops daneben.\n\n„Später“: Der Track steht unter "
+                          "„Abgleich → Dateien → Raster prüfen“.")
+        dialog.set_buttons(["Später", "Jetzt prüfen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(1)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                edit_tracks([track], show_grid=True)
+        dialog.choose(win, None, done)
+
+    def edit_tracks(tracks, show_grid=False):
+        single = tracks[0] if len(tracks) == 1 else None
+        needs_check = single is not None and single.id in grid_checks()
+
         def apply(changes):
+            if needs_check and editor.grid_checked:
+                set_grid_check(tracks, False)
+            if editor.open_deck:
+                GLib.idle_add(open_free_deck, single, priority=GLib.PRIORITY_DEFAULT)
             if not changes:
                 return
+            before = single.path if single is not None else None
             for track in tracks:
                 track.apply_changes(changes)
+            new_file = "path" in changes and single.path and not same_file(before, single.path)
+            if new_file:
+                single.duration = importer.read_length(single.path) or single.duration
+                if (single.grid or single.cues) and not editor.grid_checked:
+                    set_grid_check(tracks, True)
+                    ask_grid_check(single)
+            if "path" in changes:
+                reload_decks(single)
+            if "grid" in changes or "cues" in changes:
+                for p, d in zip(players, decks):
+                    if p.track is single:
+                        d.refresh()
             if (settings.get("reorganize", True)
                     and any(name in importer.ORGANIZE_FIELDS for name in changes)):
                 organize(tracks)                                # Dateien folgen den neuen Daten
             library_changed()                                   # Exemplare bestimmen die Gruppen
 
-        TrackEditor(win, tracks, apply).present()
+        editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
+                             show_grid=show_grid or needs_check)
+        editor.present()
+
+    def open_free_deck(track):
+        """In ein Deck laden, das nicht läuft (zuerst Deck A)."""
+        two = mix_view is not None and mix_view.two
+        free = [i for i, p in enumerate(players[:2 if two else 1]) if p.mode != "playing" or p.track is track]
+        if not free:
+            show_info("Die Decks laufen" if two else "Das Deck läuft", "Halte ein Deck an und öffne den Track dann per "
+                      "Rechtsklick → „In Deck A/B öffnen“. Gesichert ist alles.")
+        else:
+            index = next((i for i in free if players[i].track is track), free[0])
+            on_deck_requested(None, [track], index)
+            deck_toggle.set_active(True)
+        return GLib.SOURCE_REMOVE
 
     def new_track(_button=None):
         ctx = browser.context
@@ -1062,7 +1140,7 @@ def on_activate(app):
             cancellable=False)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
-    file_check = {"id": 0, "generation": 0}
+    file_check = {"id": 0, "generation": 0, "lost": []}
 
     def schedule_file_check(delay=FILE_CHECK_DELAY_MS):
         """Prüft kurz nach der letzten Änderung im Hintergrund, welche Dateien fehlen."""
@@ -1091,11 +1169,17 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     def set_lost(lost):
+        file_check["lost"] = lost
+        show_file_lists()
+
+    def show_file_lists():
+        """„Datei fehlt“ und „Raster prüfen“ in der Seitenleiste."""
+        lists = {"lost": file_check["lost"], "check": grid_checks()}
         folder = sl.import_folder("files")
-        current = sl.sync_lists(folder).get("lost", []) if folder is not None else []
-        if sorted(current) != sorted(lost):                     # sonst bliebe die Auswahl nicht stehen
-            sl.set_sync_lists("files", {"lost": lost})
-            if not lost and folder is not None:
+        current = sl.sync_lists(folder) if folder is not None else {}
+        if any(sorted(current.get(k, [])) != sorted(ids) for k, ids in lists.items()):   # sonst bliebe die Auswahl nicht stehen
+            sl.set_sync_lists("files", lists)
+            if not any(lists.values()) and folder is not None:
                 sl.remove_item(folder)
 
     def find_missing():
@@ -1132,24 +1216,37 @@ def on_activate(app):
                     key = name.casefold()
                     if key in wanted:
                         found.setdefault(key, []).append(os.path.join(folder, name))
-            GLib.idle_add(finish, found, priority=GLib.PRIORITY_DEFAULT)
+            lengths = {key: importer.read_length(hits[0]) for key, hits in found.items()
+                       if len(hits) == 1 and len(wanted[key]) == 1}
+            GLib.idle_add(finish, found, lengths, priority=GLib.PRIORITY_DEFAULT)
 
-        def finish(found):
-            moved, unclear = 0, 0
+        def finish(found, lengths):
+            moved, unclear, differ = 0, 0, []
             for key, tracks in wanted.items():
                 hits = found.get(key, [])
                 if len(hits) == 1 and len(tracks) == 1:
-                    tracks[0].path = hits[0]
+                    track, length = tracks[0], lengths.get(key)
+                    track.path = hits[0]
+                    if length and track.duration and abs(length - track.duration) > 1:
+                        track.duration = length
+                        if track.grid or track.cues:
+                            differ.append(track)
+                    reload_decks(track)
                     moved += 1
                 elif hits:
                     unclear += len(tracks)
             rest = len(lost) - moved
+            if differ:
+                set_grid_check(differ, True)
             if moved:
                 library_changed()
             detail = f"Wiedergefunden: {moved} · weiterhin fehlend: {rest}"
             if unclear:
                 detail += (f"\n{unclear} davon mehrdeutig (gleicher Dateiname mehrfach) – bitte im "
                            "Track-Editor von Hand zuordnen.")
+            if differ:
+                detail += (f"\nAndere Länge als bisher: {len(differ)} – Beatgrid und Cues können daneben liegen. "
+                           "Diese Tracks stehen unter „Abgleich → Dateien → Raster prüfen“.")
             show_info("Fehlende Dateien gesucht", detail)
             return GLib.SOURCE_REMOVE
 
