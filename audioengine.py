@@ -33,6 +33,8 @@ except (ValueError, ImportError):
     HAVE_GST = False
 
 RATE = 48000                     # Abtastrate der Mischung
+# gst-python 1.28 verbietet, einen fremden Puffer direkt zu ändern; ältere kennen den Fehler nicht (leer: fängt nichts)
+NOT_WRITABLE = getattr(Gst, "NotWritableMiniObject", ())
 # Latenz-Stufen (Experteneinstellung): ms Vorlauf beim Einplanen eines Sprungs (so weit voraus
 # muss der Dekoder liefern), ms Vorrat für das Ausgabegerät (clocksync), die Puffergröße, die
 # beim Gerät angefragt wird (None: dessen Standard, bei PulseAudio 200 ms), und ms Spielraum am
@@ -728,12 +730,17 @@ class Channel:
         if self._out_start in (-1, Gst.CLOCK_TIME_NONE):
             return Gst.PadProbeReturn.OK
         samples = buffer.get_size() // 8           # F32LE, 2 Kanäle
-        buffer.pts = self._out_start + self._out_samples * Gst.SECOND // RATE
-        buffer.duration = (self._out_samples + samples) * Gst.SECOND // RATE \
-            - self._out_samples * Gst.SECOND // RATE
+        pts = self._out_start + self._out_samples * Gst.SECOND // RATE
+        duration = (self._out_samples + samples) * Gst.SECOND // RATE - self._out_samples * Gst.SECOND // RATE
+        try:
+            buffer.pts, buffer.duration = pts, duration
+        except NOT_WRITABLE:
+            del buffer                             # sonst gäbe es zwei Besitzer und damit eine Kopie
+            with info.writable_object() as writable:
+                writable.pts, writable.duration = pts, duration
         self._out_samples += samples
         if self._out_segment is not None:
-            end = self._out_segment.to_running_time(Gst.Format.TIME, buffer.pts + buffer.duration)
+            end = self._out_segment.to_running_time(Gst.Format.TIME, pts + duration)
             if end not in (-1, Gst.CLOCK_TIME_NONE):
                 self._out_end = end + self._mixpad.get_offset()
         return Gst.PadProbeReturn.OK
