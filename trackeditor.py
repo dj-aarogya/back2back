@@ -744,7 +744,7 @@ class TrackEditor(Gtk.Window):
         index = self._selected_index()
         if index is None:
             return
-        copy = dataclasses.replace(self._copies[index], uid="", discogs_id="")   # ein anderes Exemplar
+        copy = dataclasses.replace(self._copies[index], uid="", discogs_id="", discogs_fixed=False)   # ein anderes Exemplar
 
         def apply(changes):
             copy.apply(changes)

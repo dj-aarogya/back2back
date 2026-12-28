@@ -9,11 +9,12 @@ Eine Single ohne Albumnamen in der Mediathek („Gut Man Cometh“ und „Destro
 passt zum Titel „Gut Man Cometh / Destroyer“. Ist offen, welches Exemplar gemeint ist, ändert sich nichts.
 
 Es geht nur in eine Richtung und nur um Exemplare im Besitz: Der Status ändert sich nie, und unbekannte
-Platten werden nur aufgelistet. Was überschrieben und was nur ergänzt wird, regelt fieldsources.py.
+Platten werden nur aufgelistet. Eine von Hand festgelegte Ausgabe (Copy.discogs_fixed) gilt immer. Was überschrieben und was nur ergänzt wird, regelt fieldsources.py.
 """
 import csv
 import re
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass, field
 
 import externalsync as ex
@@ -55,6 +56,36 @@ class Release:
     def __str__(self):
         extra = ", ".join(x for x in (self.format, self.catalog_number, self.date_released) if x)
         return f"{self.artist} - {self.title}" + (f"  ({extra})" if extra else "")
+
+
+# ---------- Links ----------
+def page_url(release_id):
+    return f"https://www.discogs.com/release/{release_id}"
+
+
+def search_url(text):
+    return "https://www.discogs.com/search/?" + urllib.parse.urlencode({"q": text, "type": "release"})
+
+
+def parse_id(text):
+    """Kennung der Ausgabe aus einem Link, „r249504“, „[r249504]“ oder der Nummer; "" wenn nichts passt."""
+    text = text.strip()
+    found = re.search(r"discogs\.com/(?:.*/)?release/(\d+)", text) or re.fullmatch(r"\[?r?(\d+)\]?", text)
+    return found.group(1).lstrip("0") if found else ""
+
+
+def link_ids(tracks):
+    """Die Ausgaben der Exemplare dieser Tracks, ohne Doppelte, Exemplare im Besitz zuerst."""
+    copies = sorted((c for t in tracks for c in t.copies if c.discogs_id), key=lambda c: c.status != "owned")
+    return list(dict.fromkeys(c.discogs_id for c in copies))
+
+
+def link(copies, release_id, fixed, clear_positions=False):
+    """Ausgabe an allen Einträgen eines Album-Exemplars festlegen. fixed=False: der Abgleich darf sie bestimmen."""
+    for copy in copies:
+        copy.discogs_id, copy.discogs_fixed = release_id, fixed
+        if clear_positions:
+            copy.position = ""
 
 
 # ---------- CSV ----------
@@ -278,6 +309,8 @@ def match(releases, tracks):
         found = [u for u in by_id.get(rid, ()) if id(u) in free]
         if found and not assign(rows, found):
             unclear[rid] = ("mehrere Exemplare mit dieser Kennung", found)
+    # Von Hand festgelegte gehören zu ihrer Ausgabe oder zu keiner
+    fixed = [free.pop(id(u)) for u in owned if id(u) in free and any(c.discogs_fixed for c in u.copies)]
 
     # 2. Katalognummer
     by_catalog = {}
@@ -376,7 +409,7 @@ def match(releases, tracks):
         else:
             result.unclear.extend((r, "mehrere Ausgaben in Discogs, hier kein Exemplar", []) for r, _t in entries)
     doubtful = {id(u) for _r, _why, group in result.unclear for u in group}
-    result.missing = [u for u in free.values() if id(u) not in doubtful]
+    result.missing = [u for u in [*free.values(), *fixed] if id(u) not in doubtful]
     return result
 
 

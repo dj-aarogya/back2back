@@ -7,9 +7,10 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
+import discogs
 import inventory
 from autolists import normalize_date
-from models import GONE_STATUSES, STATUS_LABELS, split_amount
+from models import FORMAT_LABELS, GONE_STATUSES, STATUS_LABELS, split_amount
 from trackeditor import SHARED_COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog
 
 
@@ -140,3 +141,75 @@ class CopiesEditor(Gtk.Window):
         self.close()
         if changes:
             self._on_done(changes)
+
+
+class DiscogsLinkDialog(Gtk.Window):
+    """Welche Ausgabe bei Discogs ist dieses Album-Exemplar? on_done() nach einer Änderung."""
+
+    def __init__(self, parent, unit, on_done):
+        super().__init__(title="Discogs-Ausgabe zuordnen", transient_for=parent, modal=True)
+        self.set_default_size(560, -1)
+        self._unit, self._on_done = unit, on_done
+        release_id = unit.value("discogs_id") or ""
+        self._before = release_id
+        fixed = any(c.discogs_fixed for c in unit.copies)
+
+        def text(label, dim=False):
+            return Gtk.Label(label=label, xalign=0, wrap=True, css_classes=["dim-label"] if dim else [])
+        facts = [f for f in (FORMAT_LABELS.get(unit.format, unit.format), unit.value("label"),
+                             unit.value("catalog_number"), unit.value("date_released")) if f]
+        self._auto = Gtk.CheckButton(label="Automatisch: „Discogs-Sammlung übernehmen“ ordnet zu")
+        self._this = Gtk.CheckButton(label="Diese Ausgabe, bleibt beim Abgleich:", group=self._auto)
+        self._none = Gtk.CheckButton(label="Keine: auch beim Abgleich nicht zuordnen", group=self._auto)
+        self._entry = Gtk.Entry(hexpand=True, margin_start=28, activates_default=True,
+                                text=discogs.page_url(release_id) if release_id else "",
+                                placeholder_text="Link der Ausgabe oder ihre Nummer")
+        self._hint = text("", dim=True)
+        self._hint.set_margin_start(28)
+        search = Gtk.LinkButton(uri=discogs.search_url(f"{unit.artist} {unit.title}"), label="Auf Discogs suchen",
+                                halign=Gtk.Align.START, margin_start=18)
+        count = sum(bool(c.position) for c in unit.copies)
+        self._clear = Gtk.CheckButton(label=f"Positionen (A1, B2 …) dieser Platte leeren ({count}), "
+                                      "damit sie neu geholt werden", active=True)
+        self._has_positions = bool(count)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for child in (Gtk.Label(label=f"{unit.artist} – {unit.title}", xalign=0, wrap=True, css_classes=["heading"]),
+                      text(" · ".join(facts), dim=True), self._auto, self._this, self._entry, self._hint, search,
+                      self._none, self._clear):
+            box.append(child)
+        (self._none if fixed and not release_id else self._this if release_id else self._auto).set_active(True)
+        _wrap_dialog(self, box, self._on_ok)
+        self._entry.connect("changed", lambda *_a: (self._this.set_active(True), self._update()))
+        for button in (self._auto, self._this, self._none):
+            button.connect("toggled", lambda *_a: self._update())
+        self._update()
+
+    def _choice(self):
+        """(Kennung, festgelegt?), None bei einer unlesbaren Eingabe."""
+        if self._none.get_active():
+            return "", True
+        if self._auto.get_active():
+            return self._before, False
+        release_id = discogs.parse_id(self._entry.get_text())
+        return (release_id, True) if release_id else None
+
+    def _update(self):
+        choice, text = self._choice(), self._entry.get_text()
+        master = "/master/" in text
+        self._hint.set_label("Das ist die Übersicht aller Ausgaben (Master). Bitte dort Deine Ausgabe öffnen und "
+                             "deren Link nehmen." if master else
+                             "Den Link aus der Adresszeile des Browsers einfügen, z. B. discogs.com/release/249504."
+                             if choice is None else "")
+        self._hint.set_visible(bool(self._hint.get_label()))
+        self.get_default_widget().set_sensitive(choice is not None)
+        self._clear.set_visible(self._has_positions and choice is not None and choice[0] != self._before)
+
+    def _on_ok(self):
+        choice = self._choice()
+        if choice is None:
+            return
+        clear = self._clear.get_visible() and self._clear.get_active()
+        self.close()
+        discogs.link(self._unit.copies, *choice, clear_positions=clear)
+        self._on_done()

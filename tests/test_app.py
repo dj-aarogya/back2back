@@ -149,6 +149,9 @@ class Scenarios(unittest.TestCase):
     def test_discogs_positions(self):
         self.play("discogs_positions")
 
+    def test_discogs_link(self):
+        self.play("discogs_link")
+
     def test_sync_traktor_both_ways(self):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("sync_traktor_both_ways")

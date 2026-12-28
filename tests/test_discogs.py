@@ -102,6 +102,31 @@ class Matching(unittest.TestCase):
             track.album, track.copies[0].catalog_number = "Umbenannt", "FALSCH"
         self.assertIn("105", [r.release_id for r, _units in self.plan(library)[0].matched])
 
+    def test_links(self):
+        for text in ("https://www.discogs.com/release/105-Salt-Pier-Nordlicht", "discogs.com/de/release/105?x=1",
+                     "https://www.discogs.com/Salt-Pier-Nordlicht/release/105", " [r105] ", "r105", "105"):
+            self.assertEqual(discogs.parse_id(text), "105", text)
+        for text in ("https://www.discogs.com/master/105", "", "Nordlicht 105", "https://example.org/release/105"):
+            self.assertEqual(discogs.parse_id(text), "", text)
+        track = self.track("X", "y", "Z", vinyl(discogs_id="1", status="sold"), vinyl(discogs_id="2"), Copy())
+        self.assertEqual(discogs.link_ids([track, track]), ["2", "1"])
+
+    def test_release_set_by_hand(self):
+        def pier():
+            return [self.track("Salt Pier", f"s{i}", "Nordlicht", vinyl("KR 22 LP", position="A1"),
+                               album_artist="Salt Pier") for i in range(2)]
+        for release_id, matched in (("105", 1), ("999", 0), ("", 0)):       # in der CSV, nicht in der CSV, keine
+            tracks = pier()
+            discogs.link([t.copies[0] for t in tracks], release_id, True, clear_positions=True)
+            result = self.apply(tracks)
+            self.assertEqual((len(result.matched), len(result.missing)), (matched, 1 - matched), release_id)
+            self.assertEqual({(t.copies[0].discogs_id, t.copies[0].position) for t in tracks}, {(release_id, "")})
+            self.assertTrue(Copy.from_dict(tracks[0].copies[0].to_dict()).discogs_fixed)
+        discogs.link([t.copies[0] for t in tracks], "", False)               # wieder automatisch
+        self.assertEqual(len(self.apply(tracks).matched), 1)
+        self.assertEqual(tracks[0].copies[0].discogs_id, "105")
+        self.assertNotIn("discogs_fixed", Copy().to_dict())
+
     def test_primary_source_and_changes_by_hand(self):
         tracks = [self.track("Salt Pier", f"s{i}", "Nordlicht", vinyl("KR 22 LP"), album_artist="Salt Pier")
                   for i in range(2)]

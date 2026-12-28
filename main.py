@@ -48,6 +48,7 @@ import exportdialog
 import m3udialog
 import navidromeapi as na
 import navidromedialog
+import discogs
 import discogsdialog
 import positionsdialog
 import externalsync
@@ -2716,10 +2717,24 @@ def on_activate(app):
         labelprint.LabelPrintWindow(win, inventory.tracks_of(units), settings, schedule_save,
                                     albums=albums).present()
 
+    def open_discogs(tracks):
+        """Die Ausgaben der Tracks im Browser zeigen, höchstens fünf auf einmal."""
+        for release_id in discogs.link_ids(tracks)[:5]:
+            Gtk.show_uri(win, discogs.page_url(release_id), Gdk.CURRENT_TIME)
+
+    browser.connect("discogs-requested", lambda _w, tracks: open_discogs(tracks))
+
+    def on_inventory_discogs(units, show):
+        if show:
+            for release_id in list(dict.fromkeys(filter(None, (u.value("discogs_id") for u in units))))[:5]:
+                Gtk.show_uri(win, discogs.page_url(release_id), Gdk.CURRENT_TIME)
+        else:
+            inventorydialogs.DiscogsLinkDialog(win, units[0], lambda: units_touched(units)).present()
+
     inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
                                                  on_inventory_dispose, on_inventory_show,
                                                  on_inventory_add, on_inventory_locate,
-                                                 on_inventory_labels)
+                                                 on_inventory_labels, on_inventory_discogs)
 
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die

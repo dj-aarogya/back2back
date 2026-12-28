@@ -86,15 +86,17 @@ class InventoryView(Gtk.Box):
     """settings: dict der Einstellungen (SETTING wird gelesen und geschrieben); on_settings():
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
     on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
-    on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units)."""
+    on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units),
+    on_discogs(units, ansehen?)."""
 
     def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate,
-                 on_labels):
+                 on_labels, on_discogs):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
         self._on_edit, self._on_dispose = on_edit, on_dispose
         self._on_show, self._on_add, self._on_locate = on_show, on_add, on_locate
         self._on_labels = on_labels
+        self._on_discogs = on_discogs
         self._location = None                # None = alle, "" = ohne Standort, sonst Name
         self.drag_units = []                 # die gerade gezogenen Zeilen (für main)
         self._drag_text = ""
@@ -237,7 +239,9 @@ class InventoryView(Gtk.Box):
         group = Gio.SimpleActionGroup()
         self._actions = {}
         for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
-                               ("show", self._on_show), ("labels", self._on_labels)):
+                               ("show", self._on_show), ("labels", self._on_labels),
+                               ("discogs", lambda units: self._on_discogs(units, True)),
+                               ("discogs-link", lambda units: self._on_discogs(units, False))):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
             group.add_action(action)
@@ -265,6 +269,10 @@ class InventoryView(Gtk.Box):
         second.append_submenu("Exemplar hinzufügen", add_menu)
         second.append("Tracks zeigen", "inv.show")
         menu.append_section(None, second)
+        online = Gio.Menu()
+        online.append("Auf Discogs ansehen", "inv.discogs")
+        online.append("Discogs-Ausgabe zuordnen …", "inv.discogs-link")
+        menu.append_section(None, online)
         third = Gio.Menu()
         third.append("Etiketten drucken …", "inv.labels")
         menu.append_section(None, third)
@@ -323,8 +331,11 @@ class InventoryView(Gtk.Box):
         list_item = self._row_at(x, y)
         if list_item is not None and not self.selection.is_selected(list_item.get_position()):
             self.selection.select_item(list_item.get_position(), True)
-        if not self.selected_units():
+        units = self.selected_units()
+        if not units:
             return
+        self._actions["discogs"].set_enabled(any(u.value("discogs_id") for u in units))
+        self._actions["discogs-link"].set_enabled(len(units) == 1 and units[0].format != "file")
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

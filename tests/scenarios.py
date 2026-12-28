@@ -7,6 +7,7 @@ import time
 import beatgrid
 import busy
 import discogsdialog
+import inventory
 import syncdialog
 from models import Cue
 
@@ -169,6 +170,26 @@ def discogs_positions(app):
     track.update_summary()
     assert track.copy_position == "A1"
     assert os.path.exists(app.path("data/back2back/discogs-titel.json"))
+
+
+def discogs_link(app):
+    """Ausgabe von Hand festlegen: Master-Links gelten nicht, die Positionen werden auf Wunsch geleert."""
+    track = app.library[1]
+    copy = track.copies[1]
+    copy.discogs_id, copy.position = "101", "A1"
+    unit = next(u for u in inventory.build_units([track]) if u.format == "vinyl")
+    app.function("on_inventory_discogs")([unit], False)
+    window = yield lambda: app.window("DiscogsLinkDialog")
+    save = window.get_default_widget()
+    assert save.get_sensitive() and not window._clear.get_visible()
+    window._entry.set_text("https://www.discogs.com/master/7-X")
+    assert not save.get_sensitive() and "Master" in window._hint.get_label()
+    window._entry.set_text("https://www.discogs.com/release/202-X")
+    assert save.get_sensitive() and window._clear.get_visible()
+    save.emit("clicked")
+    yield lambda: _saved(app)[1]["copies"][1].get("discogs_id") == "202"
+    saved = _saved(app)[1]["copies"][1]
+    assert saved["discogs_fixed"] is True and "position" not in saved, saved
 
 
 def sync_traktor_both_ways(app):
