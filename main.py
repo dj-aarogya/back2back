@@ -31,6 +31,7 @@ import importfolder
 import shortcuts
 import matching
 import storage
+import suggest
 import syncdialog
 import merge3
 import mixxxdb
@@ -173,6 +174,7 @@ def on_activate(app):
         except OSError as err:
             print("Speichern fehlgeschlagen:", err)
 
+    suggest.use(library.values)
     browser = TrackBrowser(library)
     player = PlayerBar(default_track=browser.current_track)
     player.set_volume(settings.get("volume", 80))
@@ -551,12 +553,15 @@ def on_activate(app):
             if not (base and other.path and importer._inside(other.path, base)):
                 other.cover = track.cover
 
-    def edit_tracks(tracks, show_grid=False):
-        single = tracks[0] if len(tracks) == 1 else None
-        needs_check = single is not None and single.id in grid_checks()
+    def edit_tracks(tracks, show_grid=False, siblings=None):
+        """siblings: (Tracks der angezeigten Liste, Stelle), damit der Editor darin blättern kann."""
+        def needs_check(track):
+            return track.id in grid_checks()
 
         def apply(changes):
-            if needs_check and editor.grid_checked:
+            tracks = editor.tracks                              # beim Blättern immer wieder ein anderer
+            single = tracks[0] if len(tracks) == 1 else None
+            if single is not None and needs_check(single) and editor.grid_checked:
                 set_grid_check(tracks, False)
             if editor.open_deck:
                 GLib.idle_add(open_free_deck, single, priority=GLib.PRIORITY_DEFAULT)
@@ -579,7 +584,8 @@ def on_activate(app):
                 single.duration = importer.read_length(single.path) or single.duration
                 if (single.grid or single.cues) and not editor.grid_checked:
                     set_grid_check(tracks, True)
-                    ask_grid_check(single)
+                    if not editor.stepping:                     # sonst steht er unter „Raster prüfen“
+                        ask_grid_check(single)
             if "path" in changes:
                 reload_decks(single)
             if "grid" in changes or "cues" in changes:
@@ -593,7 +599,9 @@ def on_activate(app):
             library_changed()                                   # Exemplare bestimmen die Gruppen
 
         editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
-                             show_grid=show_grid or needs_check, cover_base=managed_base())
+                             show_grid=show_grid or len(tracks) == 1 and needs_check(tracks[0]),
+                             cover_base=managed_base(), siblings=siblings if len(tracks) == 1 else None,
+                             on_step=browser.mark_track, snap=decks[0].snap)
         editor.present()
 
     def open_free_deck(track):
@@ -2947,13 +2955,20 @@ def on_activate(app):
         if part is None or firstrun.used(settings, part):
             menu_functions[name]()
 
+    def edit_selected():
+        """Strg+I: das Markierte der gezeigten Tabelle bearbeiten."""
+        if main_stack.get_visible_child() is inventory_view:
+            inventory_view.edit_selected()
+        else:
+            browser.edit_selected()
+
     # Tastenkürzel (gelten nicht in Textfeldern)
     shortcut_manager = shortcuts.ShortcutManager(win, shortcuts.make_actions(
         shortcuts.Active(lambda: decks[active["index"]]), shortcuts.Active(lambda: players[active["index"]]),
         toggle_deck=lambda: deck_toggle.set_active(not deck_toggle.get_active()),
         show_help=lambda: shortcuts.show_help_window(
             win, shortcut_manager, lambda: open_preferences(tab="shortcuts")),
-        open_preferences=lambda: open_preferences(), open_labels=lambda: run_menu("labels"),
+        edit=edit_selected, open_preferences=lambda: open_preferences(), open_labels=lambda: run_menu("labels"),
         load_deck=load_selected,
         switch_deck=lambda: mix_view and mix_view.two and mix_view.set_active(1 - active["index"]),
         minimize=lambda: mix_view and mix_view.set_minimized(not mix_view.minimized),
@@ -2970,7 +2985,7 @@ def on_activate(app):
     tips.set_key_lookup(lambda name: "  oder  ".join(
         shortcuts.pretty(k) for k in shortcut_manager.keys_of(name)))
     browser.connect("delete-requested", on_delete_requested)
-    browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks))
+    browser.connect("edit-requested", lambda w, tracks: edit_tracks(tracks, siblings=browser.siblings()))
     browser.connect("track-activated", on_track_activated)
 
     # „Passend“: Bezug ist das laufende Deck (Regel in matching.Follower); geprüft wird nur,

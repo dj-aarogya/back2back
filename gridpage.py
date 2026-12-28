@@ -1,4 +1,4 @@
-"""Reiter „Raster und Cues“ im Track-Editor: ansehen, anhören und gemeinsam verschieben.
+"""Reiter „Raster und Cues“ im Track-Editor: ansehen, anhören, gemeinsam verschieben, Cues und Loops setzen.
 
 Gearbeitet wird auf Kopien, erst „Sichern“ im Editor übernimmt sie (changes()). Verschoben werden Raster,
 Cues und Loops zusammen – das braucht es nach einem Wechsel der Audiodatei, wenn die neue etwas früher
@@ -6,6 +6,7 @@ oder später beginnt. Zum Anhören wird ein Ausschnitt dekodiert, mit Klicks auf
 kleine Datei über einen eigenen Player gespielt: So sitzen die Klicks auf das Sample genau.
 """
 import copy
+import dataclasses
 import os
 import shutil
 import tempfile
@@ -21,9 +22,12 @@ import numpy as np
 import analysis
 import beatgrid
 import keys
-from deckpanel import fmt_time
+from deck import LOOP_SIZES, MIN_LOOP_SECONDS
+from deckcontrols import size_label
+from deckpanel import _hex, fmt_time
+from models import HOT_CUE_COLORS, HOT_CUE_COUNT, MEMORY_CUE_COLOR, MEMORY_CUE_COUNT, Cue
 from player import PlayerBar
-from waveform import WaveformView, cue_letter
+from waveform import WaveformView, cue_color, cue_letter
 
 RATE = 44100
 EXCERPT = 60.0                          # s: so viel wird zum Anhören auf einmal dekodiert
@@ -44,10 +48,21 @@ def with_clicks(samples, start, grid, rate=RATE):
     return np.clip(out, -1.0, 1.0)
 
 
-class GridPage(Gtk.Box):
-    """sound(): (Lautstärke 0–100, stumm) der Decks. on_open(): „Sichern und im Deck öffnen“."""
+class _Item:
+    """Ein Cue in Arbeit. `offset`: gemeinsame Verschiebung, für die seine Zeiten gelten."""
 
-    def __init__(self, track, sound, on_open, needs_check=False):
+    def __init__(self, cue, offset=0.0):
+        self.cue, self.offset = dataclasses.replace(cue), offset
+
+    def at(self, offset):
+        return beatgrid.shifted_cues([self.cue], offset - self.offset)[0] if offset != self.offset else self.cue
+
+
+class GridPage(Gtk.Box):
+    """sound(): (Lautstärke 0–100, stumm) der Decks. on_open(): „Sichern und im Deck öffnen“.
+    snap: neue Cues rasten auf den nächsten Beat ein (umschaltbar)."""
+
+    def __init__(self, track, sound, on_open, needs_check=False, snap=True):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=4,
                          margin_start=4, margin_end=12)
         self._track, self._sound = track, sound
@@ -56,6 +71,7 @@ class GridPage(Gtk.Box):
         self._base_grid = copy.deepcopy(track.grid)      # unverschoben: Verschieben rechnet immer von hier
         self._base_offset = 0.0                          # Verschiebung, für die _base_grid gilt
         self._offset = 0.0                               # Verschiebung insgesamt (s)
+        self._items = [_Item(cue) for cue in track.cues]
         self.analyzed = False
         self._touched = False                            # für die gezeigte Datei angepasst
         self._path = None
@@ -125,9 +141,26 @@ class GridPage(Gtk.Box):
         self._status.set_visible(False)                  # nur mit Text
         self._status.connect("notify::label", lambda label, _p: label.set_visible(bool(label.get_text())))
 
+        self._kind = Gtk.DropDown.new_from_strings(["Cue"] + [f"Loop, {size_label(s)} Beat{'s' if s > 1 else ''}"
+                                                               for s in LOOP_SIZES])
+        self._kind.set_tooltip_text("Was die Knöpfe daneben an die Linie in der Mitte setzen")
+        self._memory = self._button("Memory", lambda: self._add(-1), "Memory-Cue oder Memory-Loop an die Linie setzen")
+        self._pads = []
+        pads = Gtk.Box()
+        pads.add_css_class("linked")
+        for slot in range(HOT_CUE_COUNT):
+            pad = self._button("", lambda slot=slot: self._on_pad(slot))
+            pad.set_child(Gtk.Label(use_markup=True))
+            pads.append(pad)
+            self._pads.append(pad)
+        self._snap = Gtk.CheckButton(label="Auf Beat", active=snap, tooltip_text="Neue Cues und Loops rasten auf den "
+                                     "nächsten Beat ein")
+        self.append(Gtk.Label(xalign=0, label="Cues und Loops setzen"))
+        self.append(self._row(self._kind, self._memory, pads, self._snap))
+
         self._cue_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.append(self._cue_list)
-        self._cue_times = []
+        self._cue_rows = []                              # (_Item, Zeitanzeige, Knöpfe), nach Zeit
 
         self.connect("map", lambda _w: self._start_ticks())
         self.connect("unmap", lambda _w: self._stop())
@@ -157,7 +190,7 @@ class GridPage(Gtk.Box):
 
     @property
     def cues(self):
-        return beatgrid.shifted_cues(self._track.cues, self._offset) if self._offset else self._track.cues
+        return [item.at(self._offset) for item in self._items]
 
     @property
     def checked(self):
@@ -169,7 +202,7 @@ class GridPage(Gtk.Box):
         out = {}
         if self.analyzed or self._offset and self._base_grid:
             out["grid"] = copy.deepcopy(self.grid)
-        if self._offset and self._track.cues:
+        if self.cues != self._track.cues:
             out["cues"] = self.cues
         return out
 
@@ -268,6 +301,8 @@ class GridPage(Gtk.Box):
     def _on_reset(self):
         self._base_grid, self._base_offset = copy.deepcopy(self._track.grid), 0.0
         self.analyzed, self._offset = False, 0.0
+        self._items = [_Item(cue) for cue in self._track.cues]
+        self._build_cues()
         self._status.set_text("")
         self._changed()
 
@@ -473,12 +508,16 @@ class GridPage(Gtk.Box):
         self._listen.set_sensitive(ready)
         self._click.set_sensitive(bool(self._base_grid))
         for button in self._shift_buttons:
-            button.set_sensitive(bool(self._base_grid or self._track.cues))
+            button.set_sensitive(bool(self._base_grid or self._items))
         self._shift_buttons[-1].set_sensitive(ready and bool(self._base_grid))
-        for row in self._cue_times:
-            for button in row[1:]:
+        for _item, _label, buttons in self._cue_rows:
+            for button in buttons:
                 button.set_sensitive(ready)
-        self._reset.set_sensitive(bool(self._offset) or self.analyzed)
+        self._memory.set_sensitive(ready and sum(i.cue.slot < 0 for i in self._items) < MEMORY_CUE_COUNT)
+        for pad in self._pads:
+            pad.set_sensitive(ready)
+        self._snap.set_sensitive(bool(self._base_grid))
+        self._reset.set_sensitive(bool(self._offset) or self.analyzed or self.cues != self._track.cues)
         self._analyze.set_sensitive(ready and not self._busy)
         self._open.set_sensitive(bool(self._path) and os.path.isfile(self._path))
         self._zoom_in.set_sensitive(self._detail.window > WINDOWS[0])
@@ -496,26 +535,109 @@ class GridPage(Gtk.Box):
                                                    f"{len(cues)} Cues und Loops" if len(cues) != 1 else "1 Cue") if x))
         ms = self._offset * 1000
         self._shift_label.set_text(f"{ms:+.0f} ms".replace("-", "−") if self._offset else "0 ms")
-        for cue, row in zip(sorted(cues, key=lambda c: c.start), self._cue_times):
-            row[0].set_text(fmt_time(cue.start))
+        for item, label, _buttons in self._cue_rows:
+            label.set_text(self._cue_text(item.at(self._offset)))
+        taken = {cue.slot: cue for cue in cues}
+        for slot, pad in enumerate(self._pads):
+            cue, letter = taken.get(slot), "ABCDEFGH"[slot]
+            pad.get_child().set_markup(letter if cue is None else f'<span foreground="{_hex(cue_color(cue))}" '
+                                       f'weight="bold">{letter}{"⟲" if cue.kind == "loop" else ""}</span>')
+            pad.set_tooltip_text(f"Hot Cue {letter} an die Linie setzen" if cue is None else f"Zu Hot Cue {letter}")
         self._sensitive()
+
+    def _cue_text(self, cue):
+        if cue.kind != "loop" or cue.end is None:
+            return fmt_time(cue.start)
+        text = f"{fmt_time(cue.start)} – {fmt_time(cue.end)}"
+        if self.grid:
+            beats = (cue.end - cue.start) / beatgrid.period_at(self.grid, cue.start)
+            text += f" · {beats:.3g} Beats".replace(".", ",")
+        return text
 
     def _build_cues(self):
         """Eine Zeile je Cue; die Reihenfolge bleibt beim Verschieben gleich."""
-        for number, cue in enumerate(sorted(self._track.cues, key=lambda c: c.start)):
-            time_label = Gtk.Label(xalign=0, width_chars=9)
-            time_label.add_css_class("numeric")
-            name = Gtk.Label(label=cue.name or ("Loop" if cue.kind == "loop" else "Cue"), xalign=0, hexpand=True,
-                             ellipsize=3, width_chars=8)
-            jump = self._button("Hinspringen", lambda n=number: self._go(self._cue_start(n)))
-            here = self._button("Hierher", lambda n=number: self._cue_here(n), "Alles so verschieben, dass dieser "
-                                "Cue an der Linie in der Mitte liegt")
-            self._cue_list.append(self._row(Gtk.Label(label=cue_letter(cue), width_chars=2), time_label, name, jump, here))
-            self._cue_times.append((time_label, jump, here))
+        while (row := self._cue_list.get_first_child()) is not None:
+            self._cue_list.remove(row)
+        self._cue_rows = []
+        for item in sorted(self._items, key=lambda i: i.at(self._offset).start):
+            cue = item.cue
+            letter = Gtk.Label(use_markup=True, width_chars=2,
+                               label=f'<span foreground="{_hex(cue_color(cue))}" weight="bold">{cue_letter(cue)}</span>')
+            label = Gtk.Label(xalign=0, width_chars=27)
+            label.add_css_class("numeric")
+            name = Gtk.Entry(text=cue.name, hexpand=True, width_chars=6,
+                             placeholder_text="Loop" if cue.kind == "loop" else "Cue")
+            name.connect("changed", lambda entry, i=item: self._rename(i, entry.get_text()))
+            buttons = [self._icon("go-jump-symbolic", "Hinspringen", lambda i=item: self._go(i.at(self._offset).start)),
+                       self._icon("mark-location-symbolic", "Nur diesen an die Linie setzen",
+                                  lambda i=item: self._move(i)),
+                       self._button("Alles hierher", lambda i=item: self._cue_here(i), "Raster, Cues und Loops so "
+                                    "verschieben, dass dieser an der Linie in der Mitte liegt")]
+            delete = self._icon("edit-delete-symbolic", "Löschen", lambda i=item: self._delete(i))
+            self._cue_list.append(self._row(letter, label, name, *buttons, delete))
+            self._cue_rows.append((item, label, buttons))
 
-    def _cue_start(self, number):
-        return sorted(self.cues, key=lambda c: c.start)[number].start
+    def _icon(self, icon, tip, callback):
+        button = self._button("", callback, tip)
+        button.set_icon_name(icon)
+        return button
 
-    def _cue_here(self, number):
-        start = sorted(self._track.cues, key=lambda c: c.start)[number].start
-        self._shift(self.time() - start)
+    def _cue_here(self, item):
+        self._shift(self.time() - item.cue.start + item.offset)
+
+    # ---------- Cues setzen und löschen ----------
+    def _cues_changed(self):
+        self._build_cues()
+        self._refresh()
+
+    def _here(self):
+        """Stelle der Linie, eingerastet wie im Deck."""
+        now = self.time()
+        if self._snap.get_active() and self.grid:
+            now = max(0.0, beatgrid.nearest_beat(self.grid, now)[0])
+        return round(now, 3)
+
+    def _add(self, slot):
+        """An der Linie setzen, was links gewählt ist; slot -1 = Memory."""
+        start, end, choice = self._here(), None, self._kind.get_selected()
+        if choice:
+            beats, grid = LOOP_SIZES[choice - 1], self.grid
+            if grid and beats >= 1:
+                end = beatgrid.time_after_beats(grid, start, beats)
+            else:                                        # ohne Raster wie im Deck: 120 BPM
+                end = start + beats * (beatgrid.period_at(grid, start) if grid else 0.5)
+            end = round(end, 3)
+            if self._detail.duration and end > self._detail.duration:
+                self._status.set_text("Der Loop reicht über das Ende des Tracks hinaus.")
+                return
+        kind = "loop" if choice else "cue"
+        if slot < 0 and any(c.slot < 0 and c.kind == kind and abs(c.start - start) < MIN_LOOP_SECONDS
+                            and (end is None or abs(c.end - end) < MIN_LOOP_SECONDS) for c in self.cues):
+            self._status.set_text("Hier liegt schon ein Memory-Cue.")
+            return
+        self._status.set_text("")
+        color = HOT_CUE_COLORS[slot] if slot >= 0 else MEMORY_CUE_COLOR
+        self._items.append(_Item(Cue(kind=kind, slot=slot, start=start, end=end, color=color), self._offset))
+        self._cues_changed()
+
+    def _on_pad(self, slot):
+        item = next((i for i in self._items if i.cue.slot == slot), None)
+        if item is None:
+            self._add(slot)
+        else:
+            self._go(item.at(self._offset).start)
+
+    def _delete(self, item):
+        self._items.remove(item)
+        self._cues_changed()
+
+    def _move(self, item):
+        cue, start = item.at(self._offset), self._here()
+        item.cue = dataclasses.replace(cue, start=start,
+                                       end=None if cue.end is None else round(cue.end - cue.start + start, 3))
+        item.offset = self._offset
+        self._cues_changed()
+
+    def _rename(self, item, name):
+        item.cue.name = name
+        self._sensitive()

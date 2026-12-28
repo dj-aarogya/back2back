@@ -13,7 +13,8 @@ import covers
 import importer
 import keys
 import shortcuts
-from autolists import normalize_date
+import suggest
+from autolists import read_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
                     STATUS_LABELS, color_choices, format_bpm, format_rating, normalize_genres,
                     normalize_isrc, parse_genres)
@@ -67,11 +68,12 @@ COPY_FIELDS = [
 # Für mehrere Tracks auf einmal: ohne die Position, die ist je Track eine andere
 SHARED_COPY_FIELDS = [f for f in COPY_FIELDS if f.name != "position"]
 
+DATE_HINT = "z. B. 2022, 11/2022, 5.11.22, Nov 2022, 2022-11-05 oder „gestern“"
 HINTS = {
-    "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
-    "year": "Jahr der Originalveröffentlichung (JJJJ)",
+    "date": DATE_HINT,
+    "year": "Jahr der Originalveröffentlichung",
     "isrc": "Kennung der Aufnahme, 12 Zeichen, z. B. DEA123456789 (Bindestriche werden entfernt)",
-    "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
+    "date_released": "Erscheinungsdatum dieser Ausgabe oder Pressung, " + DATE_HINT,
     "genres": "Mehrere Genres mit Semikolon trennen; das erste ist das Hauptgenre",
     "tags": "Mehrere Tags mit Semikolon trennen",
     "artists": "Einzelne Künstler mit Semikolon trennen, z. B. „Reemco Beekwilder; Tarkno“. "
@@ -82,9 +84,22 @@ HINTS = {
     "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "position": "Stelle auf dieser Ausgabe, z. B. A1; steht in der Spalte „Position“ und auf Etiketten",
     "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
-    "date_gone": "Wann verkauft oder abgegeben (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
+    "date_gone": "Wann verkauft oder abgegeben, " + DATE_HINT,
 }
 
+
+
+def show_date_on_leave(entry, kind="date"):
+    """Beim Verlassen des Feldes steht dort, wie das Datum verstanden wurde."""
+    def leave(_controller):
+        text = entry.get_text().strip()
+        parsed = FieldForm._parse(kind, text)
+        (entry.add_css_class if parsed is None else entry.remove_css_class)("error")
+        if parsed is not None and parsed[1] != entry.get_text():
+            entry.set_text(parsed[1])
+    focus = Gtk.EventControllerFocus()
+    focus.connect("leave", leave)
+    entry.add_controller(focus)
 
 
 def _money(value):
@@ -129,9 +144,10 @@ class NameList(Gtk.Box):
         "tags": ("Tag", "Tag hinzufügen", ""),
     }
 
-    def __init__(self, names, kind="artists"):
+    def __init__(self, names, kind="artists", on_entry=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
         self._placeholder, add_tip, note = self.WORDS[kind]
+        self._on_entry = on_entry or (lambda _entry: None)      # für jedes neue Textfeld (Vorschläge)
         self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=110, has_frame=True,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=False)
@@ -170,6 +186,7 @@ class NameList(Gtk.Box):
         focus.connect("enter", lambda c, row=row: self._list.select_row(row))
         entry.add_controller(focus)
         self._list.append(row)
+        self._on_entry(entry)
         return row, entry
 
     def _names(self):
@@ -224,6 +241,7 @@ class FieldForm(Gtk.Grid):
         self._window = window                # Elternfenster für die Dateiauswahl
         self._fields = []                    # (Field, Widget, Ausgangswert)
         self._choices = {}                   # Feldname -> [(Schlüssel, Beschriftung)]
+        known = {}                           # Vorschläge je Feld, siehe suggest.py
         multi = len(objs) > 1
 
         row = 0
@@ -251,7 +269,8 @@ class FieldForm(Gtk.Grid):
                 widget.set_selected([k for k, _ in choices].index(initial))
             elif field.kind in ("artists", "genres", "tags") and not mixed:
                 initial = self._to_text(field.kind, value)
-                widget = NameList(parse_genres(initial), field.kind)
+                widget = NameList(parse_genres(initial), field.kind,
+                                  lambda entry, name=field.name: suggest.attach(entry, name, known))
             elif field.kind == "bool":
                 widget = Gtk.CheckButton(halign=Gtk.Align.START)
                 if mixed:
@@ -278,6 +297,10 @@ class FieldForm(Gtk.Grid):
                 hint = HINTS.get(field.name) or HINTS.get(field.kind)
                 if hint:
                     widget.set_tooltip_text(hint)
+                if field.kind in ("date", "year"):
+                    show_date_on_leave(widget, field.kind)
+                elif field.kind in ("text", "genres", "artists", "tags"):
+                    suggest.attach(widget, field.name, known, many=field.kind != "text")
                 if field.kind == "path":
                     browse = Gtk.Button(label="…", tooltip_text="Datei wählen")
                     browse.connect("clicked", self._on_browse, widget)
@@ -331,15 +354,14 @@ class FieldForm(Gtk.Grid):
         if not text:
             return {"int": 0, "bpm": 0.0, "float": None}.get(kind, ""), ""
         if kind == "date":
-            normalized = normalize_date(text)
+            normalized = read_date(text)
             return None if normalized is None else (normalized, normalized)
         if kind == "isrc":
             normalized = normalize_isrc(text)
             return None if normalized is None else (normalized, normalized)
         if kind == "year":
-            text = text.strip()
-            ok = len(text) == 4 and text.isascii() and text.isdigit()
-            return (text, text) if ok else None
+            year = (read_date(text) or "")[:4]
+            return (year, year) if year else None
         if kind in ("genres", "artists", "tags"):
             if kind == "tags":                    # "/" und "*" trennen in Rekordbox den Tag-Block
                 text = text.replace("/", "-").replace("*", "")
@@ -401,6 +423,16 @@ class FieldForm(Gtk.Grid):
             if canonical != initial:
                 changes[field.name] = value
         return changes, valid
+
+    def focused(self):
+        """Name des Textfeldes, in dem der Cursor steht, sonst None."""
+        return next((field.name for field, widget, _i in self._fields
+                     if isinstance(widget, Gtk.Entry) and widget.get_state_flags() & Gtk.StateFlags.FOCUS_WITHIN), None)
+
+    def focus(self, name):
+        for field, widget, _i in self._fields:
+            if field.name == name:
+                widget.grab_focus()
 
     def text(self, name):
         """Eingetragener Text eines Feldes."""
@@ -518,26 +550,45 @@ class TrackEditor(Gtk.Window):
     needs_check steht er nach einem Wechsel der Audiodatei zur Prüfung an, show_grid öffnet ihn gleich.
     Vor on_apply stehen grid_checked (Raster und Cues geprüft?), analyzed (Raster neu
     analysiert?) und open_deck (danach im Deck öffnen?) fest.
+
+    siblings: (Tracks der angezeigten Liste, Stelle des bearbeiteten darin). Ein einzelner Track bekommt damit
+    die Knöpfe „Voriger“ und „Nächster“: Sie sichern (on_apply, dabei ist stepping gesetzt), zeigen den anderen
+    Track auf demselben Reiter und rufen on_step(Track). `tracks` sind immer die gerade gezeigten.
+    needs_check(track): steht er zur Prüfung an?
     """
 
-    def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=False, show_grid=False,
-                 cover_base=""):
+    def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=lambda _track: False,
+                 show_grid=False, cover_base="", siblings=None, on_step=None, snap=True):
         multi = len(tracks) > 1
         if title is None:
             title = f"{len(tracks)} Tracks bearbeiten" if multi else "Eigenschaften"
         super().__init__(title=title, transient_for=parent, modal=True)
         self.set_default_size(700, -1)
-        self._tracks = tracks
-        self._multi = multi
-        self._on_apply = on_apply
-        self.grid_checked = self.open_deck = self.analyzed = False
-        self._grid_page = None
-        self._new_cover = None               # Bilddaten eines neu gewählten Covers (b"" = eigenes entfernen)
+        self._parent, self._multi = parent, multi
+        self._on_apply, self._on_step = on_apply, on_step
+        self._sound, self._needs_check, self._snap = sound, needs_check, snap
         self._cover_base = cover_base
+        self._siblings, self._index = siblings or ([], 0)
+        self.stepping = False
+        self._grid_page = None
+        self._holder = Gtk.Box()
+        self._show(tracks, show_grid)
+
+        self.connect("close-request", lambda _w: self._close_grid_page())
+        if not multi:
+            coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
+        _wrap_dialog(self, self._holder, self._on_ok, start=self._build_steps() if len(self._siblings) > 1 else None)
+
+    def _show(self, tracks, show_grid=False):
+        """Inhalt für diese Tracks aufbauen."""
+        parent, multi = self._parent, self._multi
+        self.tracks = tracks
+        self.grid_checked = self.open_deck = self.analyzed = False
+        self._new_cover = None               # Bilddaten eines neu gewählten Covers (b"" = eigenes entfernen)
         self.cover_changed = self.cover_for_album = False
 
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
-        notebook = Gtk.Notebook()
+        notebook = self._notebook = Gtk.Notebook(hexpand=True)
         reserve = 220                        # Titelleiste, Reiter, Schaltflächen, Ränder, Leisten
         if multi:
             notebook.append_page(_scrolled(self._form, parent, reserve), Gtk.Label(label="Track"))
@@ -552,27 +603,85 @@ class TrackEditor(Gtk.Window):
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
             notebook.append_page(self._build_copies_page(), Gtk.Label(label="Exemplare"))
-            if sound is not None:
-                self._add_grid_page(notebook, parent, reserve, sound, needs_check, show_grid)
+            if self._sound is not None:
+                self._add_grid_page(notebook, parent, reserve, show_grid)
 
-        _wrap_dialog(self, notebook, self._on_ok)
+        old = self._holder.get_first_child()
+        if old is not None:
+            self._holder.remove(old)
+        self._holder.append(notebook)
+
+    # ---------- Voriger und nächster Track ----------
+    def _build_steps(self):
+        self._previous = Gtk.Button(icon_name="go-previous-symbolic", focus_on_click=False,
+                                    tooltip_text="Sichern und zum vorigen Track der Liste (Alt+↑)")
+        self._next = Gtk.Button(icon_name="go-next-symbolic", focus_on_click=False,
+                                tooltip_text="Sichern und zum nächsten Track der Liste (Alt+↓)")
+        self._previous.connect("clicked", lambda _b: self._step(-1))
+        self._next.connect("clicked", lambda _b: self._step(1))
+        self._place = Gtk.Label()
+        self._place.add_css_class("dim-label")
+        keys = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        for key, delta in (("<Alt>Up", -1), ("<Alt>Down", 1)):
+            keys.add_shortcut(Gtk.Shortcut(
+                trigger=Gtk.ShortcutTrigger.parse_string(key),
+                action=Gtk.CallbackAction.new(lambda _w, _a, delta=delta: self._step(delta) or True)))
+        self.add_controller(keys)
+        box = Gtk.Box(spacing=8)
+        for widget in (self._previous, self._next, self._place):
+            box.append(widget)
+        self._update_steps()
+        return box
+
+    def _update_steps(self):
+        self._previous.set_sensitive(self._index > 0)
+        self._next.set_sensitive(self._index < len(self._siblings) - 1)
+        self._place.set_label(f"{self._index + 1} von {len(self._siblings)}")
+        self.set_title(f"Eigenschaften: {self.tracks[0].title}")
+
+    def _step(self, delta):
+        index = self._index + delta
+        if not 0 <= index < len(self._siblings):
+            return
+        changes = self._collect()
+        if changes is None:                              # ungültige Eingabe: hierbleiben
+            return
+        page, field = self._notebook.get_current_page(), self._form.focused()
+        self._close_grid_page()
+        self.stepping = True
+        self._on_apply(changes)
+        self.stepping = False
+        self._index = index
+        self._show([self._siblings[index]])
+        self._notebook.set_current_page(page)
+        if field is not None:
+            self._form.focus(field)
+        self._update_steps()
+        if self._on_step is not None:
+            self._on_step(self.tracks[0])
 
     # ---------- Raster und Cues (ein Track) ----------
-    def _add_grid_page(self, notebook, parent, reserve, sound, needs_check, show):
+    def _add_grid_page(self, notebook, parent, reserve, show):
         try:
             from gridpage import GridPage                # braucht numpy und Cairo
         except ImportError:
             return
-        page = self._grid_page = GridPage(self._tracks[0], sound, self._save_and_open, needs_check)
+        track = self.tracks[0]
+        page = self._grid_page = GridPage(track, self._sound, self._save_and_open, self._needs_check(track), self._snap)
         number = notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Raster und Cues"))
 
         def switched(_notebook, _child, index):
             if index == number:                          # die gerade eingetragene Datei zeigen
                 page.set_path(self._form.text("path"))
         notebook.connect("switch-page", switched)
-        self.connect("close-request", lambda _w: page.close() and False)
         if show:
             notebook.set_current_page(number)
+
+    def _close_grid_page(self):
+        page, self._grid_page = self._grid_page, None
+        if page is not None:
+            page.close()
+        return False
 
     def _save_and_open(self):
         self.open_deck = True
@@ -590,7 +699,6 @@ class TrackEditor(Gtk.Window):
         self._cover.set_tooltip_text(coverinput.DROP_HINT)
         insert = Gtk.Button(label="Cover einfügen", tooltip_text="Ein kopiertes Bild aus der Zwischenablage")
         insert.connect("clicked", lambda b: self._paste_cover())
-        coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
         self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=not track.album,
                                            halign=Gtk.Align.CENTER, visible=False)
         self._cover_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=26, visible=False)
@@ -686,8 +794,8 @@ class TrackEditor(Gtk.Window):
 
     def _update_copy_form(self):
         fmt, status = self._copy_filter()
-        copies = [c for t in self._tracks for c in t.copies_matching(fmt, status)]
-        tracks = sum(1 for t in self._tracks if t.copies_matching(fmt, status))
+        copies = [c for t in self.tracks for c in t.copies_matching(fmt, status)]
+        tracks = sum(1 for t in self.tracks if t.copies_matching(fmt, status))
         if copies:
             self._match_label.set_label(
                 f"Betrifft {len(copies)} Exemplar{'' if len(copies) == 1 else 'e'} in "
@@ -805,19 +913,26 @@ class TrackEditor(Gtk.Window):
 
     # ---------- Sichern ----------
     def _on_ok(self):
+        changes = self._collect()
+        if changes is not None:
+            self.close()
+            self._on_apply(changes)
+
+    def _collect(self):
+        """Änderungen für on_apply oder None, wenn etwas nicht stimmt. Ein neues Cover ist danach abgelegt."""
         changes, valid = self._form.collect()
         if self._multi:
             copy_changes, copy_valid = self._copy_form.collect()
             valid = valid and copy_valid
         if not valid:
-            return
+            return None
 
         if self._multi:
             if copy_changes and self._copy_count:
                 fmt, status = self._copy_filter()
                 changes["matching_copies"] = (fmt, status, copy_changes)
         else:
-            if self._copies != self._tracks[0].copies:
+            if self._copies != self.tracks[0].copies:
                 changes["copies"] = self._copies
             if self._grid_page is not None:
                 self._grid_page.set_path(self._form.text("path"))
@@ -830,12 +945,11 @@ class TrackEditor(Gtk.Window):
             if self._new_cover is not None:
                 # Pfad der Audiodatei: ein im selben Dialog geänderter Pfad gilt schon
                 try:
-                    name = self._save_cover(changes.get("path", self._tracks[0].path))
+                    name = self._save_cover(changes.get("path", self.tracks[0].path))
                 except OSError as err:
                     _show_error(self, "Cover konnte nicht gespeichert werden", str(err))
-                    return
-                if name != self._tracks[0].cover:
+                    return None
+                if name != self.tracks[0].cover:
                     changes["cover"] = name
                 self.cover_changed = True
-        self.close()
-        self._on_apply(changes)
+        return changes

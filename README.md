@@ -59,6 +59,10 @@ verfügbar.
   Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
   übernommen und beim Export wieder in den Kommentar geschrieben.
 - Metadaten der Dateien (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
+- Track-Editor: Strg+I, F2 oder Rechtsklick → Eigenschaften. Die Pfeile unten links (Alt+↑/↓) sichern und wechseln
+  zum vorigen oder nächsten Track der Liste. Beim Tippen von Künstler, Album, Genre, Tag, Label, Händler oder Standort
+  erscheinen passende Einträge anderer Tracks, auch bei Tippfehlern (↓ und Eingabe übernehmen). Ein Datum geht als
+  5.11.22, 11/2022, Nov 2022 oder „gestern“.
 - Cover: Im Basis-Pfad liegen sie als `cover.png` neben den Dateien (auch Navidrome zeigt sie), alle anderen in
   einer eigenen Ablage; andere Musikordner bleiben unverändert. Im Inventar kann jede Platte, CD oder Kassette
   ein eigenes Bild bekommen: aus dem Browser oder Dateimanager auf die Zeile ziehen, kopieren und mit Strg+V einfügen
@@ -73,8 +77,8 @@ verfügbar.
   und Loops landen auf dem nächsten Beat, ein frisch geladener Track steht am ersten Cue.
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
   (Strg+Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
-- Rechtsklick → Eigenschaften → „Raster und Cues“: mit Klick auf den Beats anhören und Raster, Cues und Loops gemeinsam
-  verschieben. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
+- Rechtsklick → Eigenschaften → „Raster und Cues“: mit Klick auf den Beats anhören, Memory Cues, Hot Cues und Loops
+  setzen, benennen und löschen, Raster, Cues und Loops gemeinsam verschieben. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
   er unter „Abgleich → Dateien → Raster prüfen“.
 - Liegt die Analyse daneben: im Deck „Rückgängig“ (Strg+Z) für Raster, Tempo und Tonart, später und für mehrere Tracks
   Rechtsklick → „Analyse rückgängig machen“ (bis zum Beenden des Programms). Cues und Loops bleiben.

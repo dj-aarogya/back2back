@@ -5,6 +5,7 @@ von Track-IDs), sonst ein Ordner. SourceList baut daraus die Einträge der Seite
 """
 import datetime
 import functools
+import re
 from collections import namedtuple
 
 MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
@@ -49,6 +50,72 @@ def normalize_date(text):
     """Kanonische Schreibweise (mit führenden Nullen) oder None, wenn ungültig."""
     date = parse_date(text)
     return format_date(date) if date else None
+
+
+_MONTH_NAMES = {name: number for number, names in enumerate((
+    "januar jänner jan january", "februar feb february", "märz maerz mär mrz mar march", "april apr", "mai may",
+    "juni jun june", "juli jul july", "august aug", "september sept sep", "oktober okt oct october",
+    "november nov", "dezember dez dec december"), 1) for name in names.split()}
+_DAYS_AGO = {"heute": 0, "gestern": 1, "vorgestern": 2}
+
+
+def read_date(text, today=None):
+    """Von Hand eingetipptes Datum in kanonischer Schreibweise oder None, wenn es nicht eindeutig lesbar ist.
+
+    Neben JJJJ, JJJJ-MM und JJJJ-MM-TT auch „5.11.2022“, „5.11.22“, „11/2022“, „Nov 2022“, „5. November 2022“,
+    „20221105“, „heute“ und „gestern“. Der Tag steht vor dem Monat; „5.11.“ ohne Jahr meint das letzte Mal."""
+    today = today or datetime.date.today()
+    text = " ".join(text.casefold().split())
+    if text in _DAYS_AGO:
+        return (today - datetime.timedelta(days=_DAYS_AGO[text])).isoformat()
+    if len(text) == 8 and text.isascii() and text.isdigit():
+        return normalize_date(f"{text[:4]}-{text[4:6]}-{text[6:]}")
+
+    month = None
+    parts = []
+    for part in re.findall(r"\d+|[^\W\d_]+|[^\s\w]+", text):
+        if part.isascii() and part.isdigit():
+            parts.append(part)
+        elif part in _MONTH_NAMES and month is None:
+            month = _MONTH_NAMES[part]
+        elif part not in (".", "/", "-", ",", "'", "’", "–"):
+            return None
+
+    def full_year(part):
+        if len(part) == 4:
+            return int(part)
+        if len(part) != 2:
+            return None
+        return int(part) + (2000 if int(part) <= today.year % 100 + 1 else 1900)
+
+    day = None
+    if parts and len(parts[0]) == 4:                                # Jahr zuerst: 2022/11/5, 2022 Nov 5
+        year, rest = int(parts[0]), [int(p) for p in parts[1:]]
+        rest = rest[:next((i for i, n in enumerate(rest) if n == 0), len(rest))]     # „2003-00-00“
+        if month is None and rest:
+            month = rest.pop(0)
+        day = rest.pop(0) if rest else None
+        if rest:
+            return None
+    elif month is not None and len(parts) == 1:                     # Nov 2022, Nov 22
+        year = full_year(parts[0])
+    elif month is not None and len(parts) == 2:                     # 5. Nov 2022
+        day, year = int(parts[0]), full_year(parts[1])
+    elif month is None and len(parts) == 3 and not (len(parts[2]) == 2 and "-" in text):    # 22-11-05: unklar
+        day, month, year = int(parts[0]), int(parts[1]), full_year(parts[2])
+    elif month is None and len(parts) == 2 and len(parts[1]) == 4:  # 11/2022
+        month, year = int(parts[0]), int(parts[1])
+    elif month is None and len(parts) == 2 and "." in text:         # 5.11. (ohne Jahr)
+        day, month, year = int(parts[0]), int(parts[1]), today.year
+        if (month, day) > (today.month, today.day):
+            year -= 1
+    elif month is None and len(parts) == 1 and len(parts[0]) == 2:  # 98
+        year = full_year(parts[0])
+    else:
+        return None
+    if year is None or day == 0 or month == 0:
+        return None
+    return normalize_date("-".join(str(n) for n in (year, month, day) if n is not None))
 
 
 def build_date_tree(rows):

@@ -633,6 +633,107 @@ def edit_is_saved(app):
     yield lambda: True
 
 
+def step_through_tracks(app):
+    """Im Editor zum nächsten Track der Liste: gesichert, derselbe Reiter, dasselbe Feld; dazu die Vorschläge."""
+    browser = app.objects("TrackBrowser")[0]
+    yield lambda: browser.selection.get_n_items() == 3
+    shown = [browser.selection.get_item(i) for i in range(3)]
+    browser.selection.select_item(0, True)
+    app.function("edit_selected")()
+    window = yield lambda: app.window("TrackEditor")
+
+    def entry(name):
+        return next(w for f, w, _i in window._form._fields if f.name == name)
+
+    assert not window._previous.get_sensitive() and window._place.get_label() == "1 von 3"
+    entry("album").grab_focus()
+    yield lambda: window._form.focused() == "album"
+    popup = entry("album")._b2b_suggest
+    entry("album").set_text("Album")
+    yield lambda: popup._popover is not None and popup._popover.get_mapped()
+    from gi.repository import Gdk
+    assert window._form.focused() == "album"                        # die Liste nimmt den Cursor nicht weg
+    popup._on_key(None, Gdk.KEY_Down, 0, 0)
+    chosen = popup._list.get_selected_row().text
+    assert popup._on_key(None, Gdk.KEY_Return, 0, 0) and popup._popover is None
+    assert entry("album").get_text() == chosen and chosen.startswith("Album "), chosen
+    entry("date_added").set_text("5.11.22")
+    window._next.emit("clicked")
+    assert shown[0].album == chosen and shown[0].date_added == "2022-11-05"
+    assert app.window("TrackEditor") is window and window.tracks == [shown[1]], window.tracks
+    yield lambda: browser._selected_tracks() == [shown[1]] and window._form.focused() == "album"
+    entry("date_added").set_text("31.2.22")                         # ungültig: bleibt hier
+    window._next.emit("clicked")
+    assert window.tracks == [shown[1]] and entry("date_added").has_css_class("error")
+    entry("date_added").set_text("")
+    window._notebook.set_current_page(1)
+    window._copies[0].merchant = "Laden"
+    window._next.emit("clicked")
+    assert shown[1].copies[0].merchant == "Laden" and shown[1].date_added == ""
+    assert window._notebook.get_current_page() == 1 and not window._next.get_sensitive()
+    window._step(1)                                                 # am Ende: nichts
+    window._previous.emit("clicked")
+    entry("title").set_text("Verworfen")
+    window.close()
+    yield lambda: app.window("TrackEditor") is None
+    assert shown[1].title != "Verworfen"
+    yield lambda: _saved(app)[shown[0].id]["date_added"] == "2022-11-05"
+
+
+def edit_cues(app):
+    """Cues und Loops im Reiter „Raster und Cues“ setzen, umbenennen, versetzen und löschen (Beats: 0,1 + n · 0,5 s)."""
+    from models import Cue
+    track = app.library[1]
+    track.cues = [Cue(slot=0, start=0.1), Cue(slot=-1, start=8.1)]
+    deck = app.objects("MixView")[0].strips[0].player
+    deck.load_track(track)
+
+    def edit():
+        app.function("edit_tracks")([track], show_grid=True)
+        return lambda: app.window("TrackEditor")
+
+    window = yield edit()
+    page = window._grid_page
+    yield lambda: page.get_mapped() and page._listen.get_sensitive()
+    assert not page.changes() and not page._reset.get_sensitive()
+    page._snap.set_active(True)
+    page._go(4.2)
+    page._pads[1].emit("clicked")                                   # Hot Cue B auf dem Beat
+    page._pads[0].emit("clicked")                                   # A ist belegt: hinspringen
+    assert page.time() == 0.1, page.time()
+    page._go(6.1)
+    page._kind.set_selected(6)                                      # Loop, 4 Beats
+    page._memory.emit("clicked")
+    page._memory.emit("clicked")                                    # dieselbe noch einmal: nein
+    assert [(c.kind, c.slot, c.start, c.end) for c in page.cues[2:]] == [
+        ("cue", 1, 4.1, None), ("loop", -1, 6.1, 8.1)], page.cues
+    page._go(19.0)
+    page._memory.emit("clicked")                                    # reicht über das Ende
+    assert len(page.cues) == 4 and "Ende" in page._status.get_text()
+    page._rename(page._items[2], "Drop")
+    page._shift(0.01)                                               # wandert mit, auch der neue
+    assert [c.start for c in page.cues] == [0.11, 8.11, 4.11, 6.11] and page.cues[2].name == "Drop"
+    page._shift(0.0)
+    page._go(2.1)
+    page._move(page._items[1])
+    page._delete(page._items[0])
+    assert len(page._cue_rows) == 3 and [c.start for c in track.cues] == [0.1, 8.1]
+    window._on_ok()
+    yield lambda: app.window("TrackEditor") is None
+    assert [(c.slot, c.start, c.name) for c in track.cues] == [(-1, 2.1, ""), (1, 4.1, "Drop"), (-1, 6.1, "")], track.cues
+    yield lambda: len(_saved(app)[1].get("cues", [])) == 3
+
+    window = yield edit()                                           # Zurücksetzen holt Gelöschtes wieder
+    page = window._grid_page
+    yield lambda: page.get_mapped() and page._listen.get_sensitive()
+    page._delete(page._items[0])
+    assert len(page.changes()["cues"]) == 2
+    page._on_reset()
+    assert not page.changes() and len(page._cue_rows) == 3
+    window.close()
+    yield lambda: app.window("TrackEditor") is None
+
+
 def cue_while_playing(app):
     """Cue-Taste im Lauf bei nur einem Deck, während ein Puffer zum Mischer unterwegs ist: Der Sprung
     und das Wiederanlaufen der Ausgabe warteten gegenseitig aufeinander, das Programm stand."""

@@ -366,6 +366,9 @@ class InventoryView(Gtk.Box):
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
         popup_at(self._popover, rect)
 
+    def edit_selected(self):
+        self._act(self._on_edit)
+
     def _act(self, callback):
         units = self.selected_units()
         if units:

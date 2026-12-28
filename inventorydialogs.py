@@ -9,9 +9,9 @@ from gi.repository import Gtk
 
 import discogs
 import inventory
-from autolists import normalize_date
+from autolists import read_date
 from models import FORMAT_LABELS, GONE_STATUSES, STATUS_LABELS, split_amount
-from trackeditor import SHARED_COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog
+from trackeditor import DATE_HINT, SHARED_COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog, show_date_on_leave
 
 
 def _money(value):
@@ -40,7 +40,8 @@ class DisposeDialog(Gtk.Window):
         self._status_choices = [(s, STATUS_LABELS[s]) for s in GONE_STATUSES]
         self._status = Gtk.DropDown.new_from_strings([lbl for _k, lbl in self._status_choices])
         self._date = Gtk.Entry(text=datetime.date.today().isoformat(), activates_default=True,
-                               tooltip_text="JJJJ, JJJJ-MM oder JJJJ-MM-TT; leer = unbekannt")
+                               tooltip_text=DATE_HINT + "; leer = unbekannt")
+        show_date_on_leave(self._date)
         self._rest = Gtk.Entry(activates_default=True, placeholder_text="z. B. 50",
                                tooltip_text="Wird auf die Exemplare ohne eigenen Wert aufgeteilt")
         self._note = Gtk.Entry(activates_default=True, placeholder_text="z. B. an Tom, Flohmarkt",
@@ -98,7 +99,7 @@ class DisposeDialog(Gtk.Window):
 
     def _on_ok(self):
         date_text = self._date.get_text().strip()
-        date = normalize_date(date_text) if date_text else ""
+        date = read_date(date_text) if date_text else ""
         self._date.remove_css_class("error")
         self._rest.remove_css_class("error")
         if date is None:

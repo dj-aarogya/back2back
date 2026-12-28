@@ -491,7 +491,8 @@ class TrackBrowser(Gtk.Paned):
         table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.results = SearchResults()
         self.results.connect("track-activated", lambda w, t: self.emit("track-activated", t))
-        self.results.connect("edit-requested", lambda w, tracks: self.emit("edit-requested", tracks))
+        self._siblings = None
+        self.results.connect("edit-requested", lambda w, tracks: self._results_edit(tracks))
         self.results.connect("reveal-requested", lambda w, tracks: self._reveal_file(tracks))
         self._results_revealer = Gtk.Revealer(child=self.results, reveal_child=False,
                                               transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
@@ -1473,7 +1474,40 @@ class TrackBrowser(Gtk.Paned):
 
     def _request_edit(self, tracks):
         if tracks:
+            self._siblings = self._neighbours(self.selection)
             self.emit("edit-requested", tracks)
+            self._siblings = None
+
+    def _results_edit(self, tracks):
+        self._siblings = self._neighbours(self.results.selection)
+        self.emit("edit-requested", tracks)
+        self._siblings = None
+
+    @staticmethod
+    def _neighbours(selection):
+        """(alle Tracks in angezeigter Reihenfolge, Stelle des ersten markierten)."""
+        return [selection.get_item(i) for i in range(selection.get_n_items())], selection.get_selection().get_minimum()
+
+    def siblings(self):
+        """Während „edit-requested“: die Liste, aus der bearbeitet wird, siehe TrackEditor."""
+        return self._siblings
+
+    def edit_selected(self):
+        """Markierte Tracks bearbeiten: aus den Suchergebnissen, wenn dort der Fokus ist, sonst aus der Tabelle."""
+        found = self.results.selected_tracks() if self.results.get_state_flags() & Gtk.StateFlags.FOCUS_WITHIN else []
+        if found:
+            self._results_edit(found)
+        else:
+            self._request_edit(self._selected_tracks())
+
+    def mark_track(self, track):
+        """Diesen Track markieren und zeigen, wenn er in der Tabelle steht."""
+        for pos in range(self.selection.get_n_items()):
+            if self.selection.get_item(pos) is track:
+                self.selection.select_item(pos, True)
+                if hasattr(self.view, "scroll_to"):                    # GTK ab 4.12
+                    self.view.scroll_to(pos, None, Gtk.ListScrollFlags.NONE, None)
+                return
 
     def _on_key(self, controller, keyval, keycode, state):
         """Entf/Rücktaste: in Playlists aus der Playlist entfernen, sonst aus der Mediathek löschen."""

@@ -58,6 +58,7 @@ SHORTCUTS = [
     ("Rückgängig", ["<Control>z"], "undo"),
     ("Wiederholen", ["<Control><Shift>z"], "redo"),
     ("Tastenkürzel anzeigen", ["F1"], "help"),
+    ("Eigenschaften der markierten Tracks bearbeiten", ["<Control>i"], "edit_tracks"),
     ("Etiketten drucken", ["<Control>p"], "labels"),
     ("Einstellungen öffnen", ["<Control>comma"], "preferences"),
     # Menüs der Kopfleiste (Experteneinstellung; die Kürzel stehen auch in den Menüs)
@@ -133,7 +134,7 @@ class Active:
 
 def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_labels=None,
                  load_deck=None, switch_deck=None, zoom=None, sync=None, menu=None, snap=None,
-                 deck_at=None, keylock=None, match=None, minimize=None, two_decks=None):
+                 deck_at=None, keylock=None, match=None, minimize=None, two_decks=None, edit=None):
     """Ordnet jeder Aktion eine Funktion zu. Aktionen mit mehreren Tasten bekommen die Taste.
     deck und player dürfen Active-Stellvertreter sein. menu: {Aktion aus MENU: Funktion ohne Argument}.
     deck_at(index): Deck A (0) bzw. B (1) unabhängig von der Deck-Wahl, None wenn nicht sichtbar."""
@@ -193,6 +194,7 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
         "undo": lambda key: deck.undo(),
         "redo": lambda key: deck.redo(),
         "help": lambda key: show_help(),
+        "edit_tracks": lambda key: edit and edit(),
         "labels": lambda key: open_labels and open_labels(),
         "preferences": lambda key: open_preferences(),
         **{name: (lambda key, f=menu.get(name): f and f()) for name in MENU},
@@ -448,7 +450,7 @@ class ShortcutManager:
                 if trigger is None:
                     continue
                 everywhere = name in EVERYWHERE or (
-                    (name in MENU or name == "labels") and ("<Control>" in key or PRIMARY in key))
+                    (name in MENU or name in ("labels", "edit_tracks")) and ("<Control>" in key or PRIMARY in key))
                 action = Gtk.CallbackAction.new(
                     lambda widget, args, n=name, f=function, k=key, e=everywhere: self._run(n, f, k, e))
                 shortcut = Gtk.Shortcut.new(trigger, action)
