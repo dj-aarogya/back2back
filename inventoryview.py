@@ -220,10 +220,7 @@ class InventoryView(Gtk.Box):
         footer.append(self._add_button)
         footer.append(self._location_button)
         for label, action, tip in buttons:
-            button = Gtk.Button(label=label, action_name=action, tooltip_text=tip)
-            if action == "inv.dispose":
-                button.add_css_class("suggested-action")
-            footer.append(button)
+            footer.append(Gtk.Button(label=label, action_name=action, tooltip_text=tip))
 
         self.append(bar)
         self.append(Gtk.Separator(css_classes=["b2b-line"]))

@@ -21,10 +21,11 @@ CSS = f"""
 .b2b-busy    {{ border-radius: 8px; box-shadow: 0 2px 8px alpha(black, 0.35); }}
 .file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
 
-/* Laufender Loop: Loop-Tasten grün (Deck und Deck-Details) */
-button.loop-active, button.loop-active:checked {{ background-image: none; background-color: #2ea043;
-                                                  color: white; }}
-button.loop-active:hover {{ background-color: #3fb950; }}
+/* Umschalttasten: Akzentfarbe (Klasse suggested-action) = Funktion ist an und wirkt auf Wiedergabe, Einrasten
+   oder Trefferliste; ohne Klasse (dunkel) = reine Ansicht; rot = stumm, in jedem Theme */
+button.b2b-muted, menubutton.b2b-muted > button {{ background-image: none; background-color: #c01c28;
+                                                   color: white; }}
+button.b2b-muted:hover, menubutton.b2b-muted > button:hover {{ background-color: #e01b24; }}
 
 /* Key-Taste ohne Keylock: verschobene (klingende) Tonart orange */
 button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}

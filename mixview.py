@@ -817,6 +817,7 @@ class MixView(Gtk.Box):
         # Stumm per Rechtsklick auf den Regler; die Taste ist nur da, solange stumm ist
         self._mute = Gtk.ToggleButton(icon_name="audio-volume-muted-symbolic", tooltip_text="Stumm; Klick: wieder hörbar",
                                       active=bool(muted), visible=bool(muted))
+        self._mute.add_css_class("b2b-muted")                             # zu sehen nur, solange stumm ist
         self._mute.connect("toggled", lambda _b: self._volume_changed())
         self._volume = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0, 100, 1)
         self._volume.set_inverted(True)                                   # oben laut
@@ -1022,7 +1023,7 @@ class MixView(Gtk.Box):
         else:
             icon = "audio-volume-high-symbolic"
         self._mute.set_visible(self._mute.get_active())
-        self.mini.show_volume_icon(icon)
+        self.mini.show_volume_icon(icon, self._mute.get_active())
 
     # ---------- Sync ----------
     def sync_possible(self, index):

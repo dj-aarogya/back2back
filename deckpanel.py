@@ -377,9 +377,9 @@ class DeckPanel(Gtk.Box):
         self._updating = False
         grid = self.deck.grid
         if loop:
-            self._loop_button.add_css_class("loop-active")
+            self._loop_button.add_css_class("suggested-action")
         else:
-            self._loop_button.remove_css_class("loop-active")
+            self._loop_button.remove_css_class("suggested-action")
         if loop:
             length = loop[1] - loop[0]
             period = beatgrid.period_at(grid, loop[0]) if grid else 0
@@ -449,13 +449,20 @@ class DeckPanel(Gtk.Box):
             auto = Gtk.ToggleButton(label="Auto", active=cue.auto,
                                     tooltip_text="Auto-Loop: Die Schleife startet von selbst, "
                                                  "sobald die Wiedergabe ihren Anfang erreicht")
-            auto.connect("toggled", lambda b, c=cue: self.deck.set_cue_auto(c, b.get_active()))
+            if cue.auto:
+                auto.add_css_class("suggested-action")
+            auto.connect("toggled", lambda b, c=cue: self._on_auto(b, c))
             row.append(auto)
             row.append(self._button("½", lambda c=cue: self.deck.scale_loop_cue(c, 0.5)))
             row.append(self._button("2×", lambda c=cue: self.deck.scale_loop_cue(c, 2.0)))
         row.append(self._icon_button("edit-delete-symbolic", "Löschen",
                                      lambda c=cue: self.deck.delete_cue(c)))
         return row
+
+    def _on_auto(self, button, cue):
+        on = button.get_active()
+        (button.add_css_class if on else button.remove_css_class)("suggested-action")
+        self.deck.set_cue_auto(cue, on)
 
     def _on_cue_name(self, cue, text):
         cue.name = text

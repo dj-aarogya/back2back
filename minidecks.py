@@ -142,8 +142,9 @@ class MiniDecks(Gtk.Box):
         button.set_tooltip_text(source.get_tooltip_text())
         (button.add_css_class if source.get_active() else button.remove_css_class)("suggested-action")
 
-    def show_volume_icon(self, icon):
+    def show_volume_icon(self, icon, muted):
         self.volume.set_icon_name(icon)
+        (self.volume.add_css_class if muted else self.volume.remove_css_class)("b2b-muted")
 
     def tick(self):
         for deck in self.decks:

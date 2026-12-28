@@ -78,9 +78,9 @@ class DeckControls(Gtk.Box):
         self._updating = True
         self._loop_button.set_active(self._player.loop is not None)
         if self._player.loop is not None:
-            self._loop_button.add_css_class("loop-active")
+            self._loop_button.add_css_class("suggested-action")
         else:
-            self._loop_button.remove_css_class("loop-active")
+            self._loop_button.remove_css_class("suggested-action")
         self._loop_label.set_label(loop_label(self._deck, self._player.loop))
         self._snap_button.set_active(self._deck.snap)
         if self._deck.snap:

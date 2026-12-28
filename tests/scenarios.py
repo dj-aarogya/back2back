@@ -309,9 +309,11 @@ def decks(app):
     yield lambda: mix.sync == 1 and sync.get_active() and mix.strips[1].sync.get_active()
 
     mix._mute.set_active(True)
+    assert mix.mini.volume.has_css_class("b2b-muted")
     assert all(bar.muted for bar in bars) and mix.mini.volume.get_icon_name() == "audio-volume-muted-symbolic"
     mix._volume.set_value(55)                                       # lauter/leiser: wieder hörbar
     assert not any(bar.muted for bar in bars) and not mix._mute.get_visible()
+    assert not mix.mini.volume.has_css_class("b2b-muted")
 
     results = []
     busy.run("Test", lambda progress, cancelled: _wait_for(cancelled), lambda result, error: results.append(result))
