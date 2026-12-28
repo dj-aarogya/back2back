@@ -18,6 +18,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 import analysisundo
 import artistnames
 import bulkanalysis
+import coverinput
 import covers
 import crashlog
 import busy
@@ -73,7 +74,7 @@ from checktree import CheckTree
 from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
 from trackbrowser import COPY_TAKEOVER, TrackBrowser
-from trackeditor import TrackEditor, _available_height, choose_image
+from trackeditor import TrackEditor, _available_height
 
 DATA_FILE = storage.default_path()
 NAVIDROME_DELAY = 60                    # Sekunden Ruhe nach einer Änderung bis zum Auto-Abgleich
@@ -2758,28 +2759,47 @@ def on_activate(app):
         else:
             inventorydialogs.DiscogsLinkDialog(win, units[0], lambda: units_touched(units)).present()
 
-    def on_inventory_cover(units, choose):
-        def assign(name):
-            for unit in units:
-                for copy in unit.copies:
-                    copy.cover = name
-            units_touched(units)
-            show_covers()
+    def set_inventory_cover(units, data):
+        """Bilddaten als Cover der Exemplare; leer = entfernen."""
+        try:
+            name = covers.store(data) if data else ""
+        except OSError as err:
+            cover_failed(str(err))
+            return
+        for unit in units:
+            for copy in unit.copies:
+                copy.cover = name
+        units_touched(units)
+        show_covers()
 
-        def chosen(path):
-            try:
-                assign(covers.store_file(path))
-            except OSError as err:
-                show_info("Cover konnte nicht gespeichert werden", str(err))
-        if choose:
-            choose_image(win, chosen)
+    def cover_failed(text):
+        show_info("Cover nicht übernommen", text)
+
+    def on_inventory_cover(units, action):
+        def assign(data):
+            set_inventory_cover(units, data)
+        if action == "choose":
+            coverinput.choose(win, assign, cover_failed)
+        elif action == "paste":
+            coverinput.paste(win, assign, cover_failed)
         else:
-            assign("")
+            assign(b"")
+
+    def on_inventory_drop(unit, value):
+        """Ein Bild wird zum Cover der Zeile; andere Dateien werden importiert wie überall im Fenster."""
+        paths = [f.get_path() for f in value.get_files() if f.get_path()] if isinstance(value, Gdk.FileList) else []
+        if paths and not all(coverinput.is_image(p) for p in paths):
+            do_import(paths)
+        elif unit is None:
+            cover_failed("Bitte das Bild auf eine Zeile ziehen.")
+        else:
+            coverinput.read_value(value, lambda data: set_inventory_cover([unit], data), cover_failed)
 
     inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
                                                  on_inventory_dispose, on_inventory_show,
                                                  on_inventory_add, on_inventory_locate,
-                                                 on_inventory_labels, on_inventory_discogs, on_inventory_cover)
+                                                 on_inventory_labels, on_inventory_discogs, on_inventory_cover,
+                                                 on_inventory_drop)
 
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die
@@ -3064,7 +3084,7 @@ def on_activate(app):
                         ("Mit Tidal abgleichen …", "sync_tidal"),
                         ("Mit Navidrome abgleichen …", "sync_navidrome"),
                         ("Discogs-Sammlung übernehmen …", "sync_discogs"),
-                        ("Plattendaten von Discogs holen …", "discogs_positions")],
+                        ("Titelpositionen von Discogs holen …", "discogs_positions")],
                        [("Im Netzwerk abgleichen …", "sync_network")],
                        [("Datei-Tags neu einlesen …", "read_tags"),
                         ("Fehlende Dateien suchen …", "find_missing")]]),

@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 import inventory
 import shortcuts
 import tips
+import coverinput
 import covers
 from coverstrip import CoverStrip, STRIP_WIDTH
 from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
@@ -88,10 +89,11 @@ class InventoryView(Gtk.Box):
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
     on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
     on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units),
-    on_discogs(units, ansehen?), on_cover(units, wählen?)."""
+    on_discogs(units, ansehen?), on_cover(units, "choose"|"paste"|"remove"),
+    on_drop(Exemplar unter dem Zeiger oder None, value) für hereingezogene Bilder und Dateien."""
 
     def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate,
-                 on_labels, on_discogs, on_cover):
+                 on_labels, on_discogs, on_cover, on_drop):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
         self._on_edit, self._on_dispose = on_edit, on_dispose
@@ -231,20 +233,21 @@ class InventoryView(Gtk.Box):
         self.append(Gtk.Separator(css_classes=["b2b-line"]))
         self.append(footer)
 
-        self._setup_actions()
+        self._setup_actions(on_drop)
         self._setup_column_menu()
         self._update_footer()
 
     # ---------- Aktionen und Menüs ----------
-    def _setup_actions(self):
+    def _setup_actions(self, on_drop):
         group = Gio.SimpleActionGroup()
         self._actions = {}
         for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
                                ("show", self._on_show), ("labels", self._on_labels),
                                ("discogs", lambda units: self._on_discogs(units, True)),
                                ("discogs-link", lambda units: self._on_discogs(units, False)),
-                               ("cover", lambda units: self._on_cover(units, True)),
-                               ("cover-remove", lambda units: self._on_cover(units, False))):
+                               ("cover", lambda units: self._on_cover(units, "choose")),
+                               ("cover-paste", lambda units: self._on_cover(units, "paste")),
+                               ("cover-remove", lambda units: self._on_cover(units, "remove"))):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
             group.add_action(action)
@@ -274,6 +277,7 @@ class InventoryView(Gtk.Box):
         menu.append_section(None, second)
         images = Gio.Menu()
         images.append("Cover wählen …", "inv.cover")
+        images.append("Cover einfügen", "inv.cover-paste")
         images.append("Cover entfernen", "inv.cover-remove")
         menu.append_section(None, images)
         online = Gio.Menu()
@@ -287,6 +291,18 @@ class InventoryView(Gtk.Box):
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click)
         self.view.add_controller(click)
+
+        def unit_at(x, y):
+            """Zeile unter dem Zeiger markieren (zeigt, wohin das Bild kommt) und ihr Exemplar liefern."""
+            list_item = self._row_at(x, y)
+            if list_item is None:
+                return None
+            if self.selection.get_selection().get_size() != 1 or not self.selection.is_selected(list_item.get_position()):
+                self.selection.select_item(list_item.get_position(), True)
+            return list_item.get_item().unit
+        coverinput.add_drop(self.view, lambda value, x, y: on_drop(unit_at(x, y), value), unit_at)
+        coverinput.add_paste_key(self.view, shortcuts.primary("v"),
+                                 lambda: self._act(lambda units: self._on_cover(units, "paste")))
 
     def set_locations(self, names):
         """Die Standorte für die Menüs „Standort ▸“."""
@@ -342,6 +358,7 @@ class InventoryView(Gtk.Box):
         if not units:
             return
         self._actions["discogs"].set_enabled(any(u.value("discogs_id") for u in units))
+        self._actions["cover-paste"].set_enabled(coverinput.can_paste(self))
         self._actions["cover-remove"].set_enabled(any(u.value("cover") for u in units))
         self._actions["discogs-link"].set_enabled(len(units) == 1 and units[0].format != "file")
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)

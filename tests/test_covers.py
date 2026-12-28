@@ -1,16 +1,22 @@
 """Ablage der Cover (covers.py): speichern, Reihenfolge der Anzeige, Netzwerk-Abgleich."""
+import http.server
 import io
 import os
 import tempfile
+import threading
+import time
 import unittest
+import unittest.mock
 
 import cairo
 
+import coverinput
 import covers
 import importer
 import inventory
 import netsync
 import storage
+from gi.repository import Gdk, Gio, GLib
 from models import Copy, Track
 
 
@@ -55,6 +61,34 @@ class Covers(unittest.TestCase):
                 covers.store(broken)
         self.assertEqual(len(os.listdir(covers.store_folder())), 2)
         self.assertEqual([covers.stored_path(n) for n in ("", "../" + name, "x.png")], [""] * 3)
+
+    def test_input(self):
+        """Dateien und Adressen aus dem Browser; was kein Bild ist, meldet einen Fehler."""
+        got, errors, loop = [], [], GLib.MainLoop()
+        page = self.file(b"<html>", "seite.html")
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(png(30) if self.path == "/bild" else b"<html>")
+
+            def log_message(self, *_args):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        address = f"http://127.0.0.1:{server.server_port}"
+        with unittest.mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1"}):
+            for uri in (self.file(png(40), "b.png"), page, address + "/bild", address + "/seite"):
+                file = Gio.File.new_for_uri(uri) if uri.startswith("http") else Gio.File.new_for_path(uri)
+                before = len(got) + len(errors)
+                coverinput.read_value(Gdk.FileList.new_from_list([file]), got.append, errors.append)
+                stop = time.monotonic() + 10
+                while len(got) + len(errors) == before and time.monotonic() < stop:
+                    loop.get_context().iteration(False)
+        self.assertEqual((got, len(errors)), ([png(40), png(30)], 2))
 
     def test_order(self):
         """Eigenes Bild, cover.png im Ordner, Bild eines Exemplars; im Inventar zuerst das der Platte."""

@@ -154,12 +154,6 @@ def store(data):
     return digest + ending
 
 
-def store_file(path):
-    """Wie store, mit einer Bilddatei."""
-    with open(path, "rb") as fh:
-        return store(fh.read())
-
-
 def sources(track):
     """Mögliche Bilder eines Tracks, das erste vorhandene gilt: sein eigenes, die cover.png neben der
     Audiodatei, das eines Exemplars (zuerst das maßgebliche). Liste von ("file"|"folder", Pfad)."""
@@ -245,30 +239,6 @@ def save_cover_bytes(data, folder):
             raise OSError(f"Bild nicht lesbar: {err.message}") from err
         if not texture.save_to_png(tmp):
             raise OSError("cover.png konnte nicht geschrieben werden.")
-    os.replace(tmp, dest)
-    _cache.pop(dest, None)
-    forget(os.path.dirname(dest))
-    return dest
-
-
-def save_cover(source_path, track_path):
-    """Schreibt das Bild source_path als cover.png in den Ordner der Audiodatei track_path.
-
-    Gibt den Pfad der cover.png zurück. Wirft OSError, wenn das Bild nicht gelesen oder die Datei
-    nicht geschrieben werden kann.
-    """
-    if not track_path:
-        raise OSError("Der Track hat keine Audiodatei.")
-    dest = os.path.join(os.path.dirname(track_path), COVER_NAME)
-    if os.path.abspath(source_path) == os.path.abspath(dest):
-        return dest
-    try:
-        texture = Gdk.Texture.new_from_filename(source_path)
-    except GLib.Error as err:
-        raise OSError(f"Bild nicht lesbar: {err.message}") from err
-    tmp = dest + ".tmp"
-    if not texture.save_to_png(tmp):
-        raise OSError("cover.png konnte nicht geschrieben werden.")
     os.replace(tmp, dest)
     _cache.pop(dest, None)
     forget(os.path.dirname(dest))

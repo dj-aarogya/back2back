@@ -59,7 +59,8 @@ verfügbar.
 - Metadaten der Dateien (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
 - Cover: Im Basis-Pfad liegen sie als `cover.png` neben den Dateien (auch Navidrome zeigt sie), alle anderen in
   einer eigenen Ablage; andere Musikordner bleiben unverändert. Im Inventar kann jede Platte, CD oder Kassette
-  ein eigenes Bild bekommen (Rechtsklick → „Cover wählen …“).
+  ein eigenes Bild bekommen: aus dem Browser oder Dateimanager auf die Zeile ziehen, kopieren und mit Strg+V einfügen
+  oder per Rechtsklick wählen. Im Track-Editor geht das genauso.
 
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.
@@ -158,8 +159,7 @@ verfügbar.
   die nur in Discogs oder nur hier stehen, werden aufgelistet; der Status ändert sich nicht.
   Danach lassen sich zu diesen Platten die Positionen der Titel (A1, B2 …) von Discogs holen (braucht dessen
   kostenlosen persönlichen Schlüssel): Sie stehen am Exemplar, in der Spalte „Position“ und auf Track-Etiketten;
-  die Track-Nr. der Datei bleibt. Auf Wunsch kommen die Stile der Platte („Deep House“) als Tags dazu oder als Genre,
-  wo keines steht. Rechtsklick im Inventar öffnet die Platte auf Discogs; passt die
+  die Track-Nr. der Datei bleibt. Rechtsklick im Inventar öffnet die Platte auf Discogs; passt die
   Zuordnung nicht, lässt sie sich im Inventar ändern („Discogs-Ausgabe zuordnen …“) und bleibt dann beim Abgleich.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern im Netzwerk abgleichen.
@@ -309,7 +309,10 @@ GStreamer, Python, NumPy, Mutagen) unter ihren eigenen Lizenzen. Deren Texte
 liegen im ZIP im Ordner `Lizenzen`.
 
 ## Marken
-Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Mixxx und iTunes sind
+Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Discogs, Mixxx und iTunes sind
 Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
 keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
 nur die Kompatibilität.
+
+This application uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs.
+‘Discogs’ is a trademark of Zink Media, LLC.

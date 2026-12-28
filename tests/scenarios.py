@@ -142,7 +142,7 @@ def discogs_positions(app):
 
     def opener(request, timeout):
         asked.append(request.full_url.rsplit("/", 1)[1])
-        return io.BytesIO(json.dumps({"styles": ["Dub Techno"], "tracklist": [{"position": p, "type_": "track", "title": t, "duration": ""}
+        return io.BytesIO(json.dumps({"tracklist": [{"position": p, "type_": "track", "title": t, "duration": ""}
                                                     for p, t in lists[asked[-1]]]}).encode())
     app.function("open_positions")()
     window = yield lambda: app.window("PositionsWindow")
@@ -156,7 +156,6 @@ def discogs_positions(app):
     assert not window._fetch_button.get_sensitive()                 # erst mit Schlüssel
     window._token.set_text("geheim")
     assert window._fetch_button.get_sensitive()
-    window._styles.set_selected(1)
     window._opener = opener
     window._fetch(None)
     yield lambda: hasattr(window, "_apply_button")
@@ -166,7 +165,6 @@ def discogs_positions(app):
     yield lambda: _saved(app)[1]["copies"][1].get("position") == "A1"
     assert _saved(app)[2]["copies"][1]["position"] == "A" and "position" not in _saved(app)[2]["copies"][0]
     track = app.library[1]
-    assert [app.library[i].tags for i in (1, 2, 3)] == ["Dub Techno", "Dub Techno", ""] and not track.genre
     assert track.copy_position == track.number == ""                # das erste Exemplar ist die Datei
     track.copies.reverse()
     track.update_summary()
@@ -345,7 +343,12 @@ def cover_views(app):
 
 def cover_store(app):
     """Cover wählen: ohne Basis-Pfad in die eigene Ablage fürs Album, im Inventar je Platte, im Basis-Pfad cover.png."""
+    import coverinput
     import covers
+
+    def picture(name):
+        with open(app.path(name), "rb") as file:
+            return file.read()
     track, mate = app.library[1], app.library[2]
     before = set(os.listdir(app.folder))
     mate.album, mate.artist = track.album, track.artist
@@ -357,7 +360,7 @@ def cover_store(app):
 
     window = yield edit()
     assert not window._cover_only.get_visible() and not window._cover_remove.get_visible()
-    window._cover_chosen(app.path("rot.png"))
+    window._cover_chosen(picture("rot.png"))
     assert "Albums" in window._cover_hint.get_label(), window._cover_hint.get_label()
     window._on_ok()
     yield lambda: track.cover and mate.cover == track.cover and app.window("TrackEditor") is None
@@ -365,7 +368,7 @@ def cover_store(app):
     yield lambda: any(c._texture is not None for c in app.objects("CoverStrip") if c.get_mapped())
 
     window = yield edit()
-    window._cover_chosen(app.path("blau.png"))
+    window._cover_chosen(picture("blau.png"))
     window._cover_only.set_active(True)
     window._on_ok()
     yield lambda: track.cover not in ("", red) and mate.cover == red
@@ -380,20 +383,29 @@ def cover_store(app):
     yield lambda: view.visible_units()
     vinyl = next(u for u in view.visible_units() if u.tracks[0].id == 3 and u.format == "vinyl")
     inventory_cover = app.function("on_inventory_cover")
-    inventory_cover.__globals__["choose_image"] = lambda _parent, done: done(app.path("blau.png"))
-    inventory_cover([vinyl], True)
+    window = app.window("ApplicationWindow")
     copy = app.library[3].copies[1]
-    assert copy.cover and copy.format == "vinyl" and not app.library[3].copies[0].cover
+    from gi.repository import Gdk, Gio, GLib
+    files = lambda *names: Gdk.FileList.new_from_list([Gio.File.new_for_path(app.path(n)) for n in names])
+    window.get_clipboard().set_content(Gdk.ContentProvider.new_for_bytes(     # kopiertes Bild
+        "image/png", GLib.Bytes.new(picture("rot.png"))))
+    yield lambda: coverinput.can_paste(view)
+    inventory_cover([vinyl], "paste")
+    yield lambda: copy.cover
+    pasted = copy.cover
+    app.function("on_inventory_drop")(vinyl, files("blau.png"))               # Datei auf die Zeile gezogen
+    assert copy.cover not in ("", pasted) and copy.format == "vinyl" and not app.library[3].copies[0].cover
     assert app.library[3].cover_path() == covers.stored_path(copy.cover)
     yield lambda: any(c._texture is not None and c._sources[0][1].endswith(copy.cover)
                       for c in app.objects("CoverStrip") if c._sources)
-    inventory_cover([vinyl], False)
+    inventory_cover([vinyl], "remove")
     assert not copy.cover
     assert set(os.listdir(app.folder)) == before, "in den Musikordner geschrieben"
 
     view._settings.update(copy_on_import=True, library_folder=app.folder, reorganize=False)   # jetzt verwaltet
     window = yield edit()
-    window._cover_chosen(app.path("rot.png"))
+    window._paste_cover()                                           # noch immer rot.png
+    yield lambda: window._new_cover
     assert "cover.png" in window._cover_hint.get_label()
     window._on_ok()
     yield lambda: os.path.exists(app.path("cover.png")) and track.cover == "" and mate.cover == red

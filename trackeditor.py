@@ -5,12 +5,14 @@ from collections import namedtuple
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gdk, Gio, GLib
+from gi.repository import Gtk, Gdk, GLib
 
 import beatgrid
+import coverinput
 import covers
 import importer
 import keys
+import shortcuts
 from autolists import normalize_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
                     STATUS_LABELS, color_choices, format_bpm, format_rating, normalize_genres,
@@ -83,7 +85,6 @@ HINTS = {
     "date_gone": "Wann verkauft oder abgegeben (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
 }
 
-IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff")
 
 
 def _money(value):
@@ -502,31 +503,6 @@ class CopyEditor(Gtk.Window):
         self._on_apply(changes)
 
 
-def choose_image(parent, on_done):
-    """Bilddatei auswählen; on_done(Pfad), wenn sie lesbar ist."""
-    dialog = Gtk.FileDialog(title="Cover wählen")
-    images = Gtk.FileFilter(name="Bilder")
-    for suffix in IMAGE_SUFFIXES:
-        images.add_suffix(suffix)
-    filters = Gio.ListStore(item_type=Gtk.FileFilter)
-    filters.append(images)
-    dialog.set_filters(filters)
-    dialog.set_default_filter(images)
-
-    def done(dlg, result):
-        try:
-            gfile = dlg.open_finish(result)
-        except GLib.Error:                  # abgebrochen
-            return
-        path = gfile.get_path()
-        if path and covers.load_texture(path) is not None:
-            on_done(path)
-        else:
-            _show_error(parent, "Bild nicht lesbar", path or "")
-
-    dialog.open(parent, None, done)
-
-
 class TrackEditor(Gtk.Window):
     """Bearbeitet einen oder mehrere Tracks.
 
@@ -556,7 +532,7 @@ class TrackEditor(Gtk.Window):
         self._on_apply = on_apply
         self.grid_checked = self.open_deck = self.analyzed = False
         self._grid_page = None
-        self._new_cover = None               # Quelle eines neu gewählten Covers ("" = eigenes entfernen)
+        self._new_cover = None               # Bilddaten eines neu gewählten Covers (b"" = eigenes entfernen)
         self._cover_base = cover_base
         self.cover_changed = self.cover_for_album = False
 
@@ -609,7 +585,12 @@ class TrackEditor(Gtk.Window):
         self._show_cover(covers.load_texture(track.cover_path()))
 
         choose = Gtk.Button(label="Cover wählen …")
-        choose.connect("clicked", lambda b: choose_image(self, self._cover_chosen))
+        choose.connect("clicked", lambda b: coverinput.choose(self, self._cover_chosen, self._cover_failed))
+        choose.set_tooltip_text(coverinput.DROP_HINT)
+        self._cover.set_tooltip_text(coverinput.DROP_HINT)
+        insert = Gtk.Button(label="Cover einfügen", tooltip_text="Ein kopiertes Bild aus der Zwischenablage")
+        insert.connect("clicked", lambda b: self._paste_cover())
+        coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
         self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=not track.album,
                                            halign=Gtk.Align.CENTER, visible=False)
         self._cover_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=26, visible=False)
@@ -621,7 +602,9 @@ class TrackEditor(Gtk.Window):
         self._cover_remove.connect("clicked", lambda _b: self._remove_cover())
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START)
-        for widget in (self._cover, choose, self._cover_only, self._cover_hint, self._cover_remove):
+        coverinput.add_drop(box, lambda value, _x, _y: coverinput.read_value(
+            value, self._cover_chosen, self._cover_failed))
+        for widget in (self._cover, choose, insert, self._cover_only, self._cover_hint, self._cover_remove):
             box.append(widget)
         return box
 
@@ -637,15 +620,21 @@ class TrackEditor(Gtk.Window):
             "gilt für alle Tracks des Albums; Deine Musikordner bleiben unverändert")
         self._cover_hint.set_visible(True)
 
-    def _cover_chosen(self, path):
-        self._new_cover = path
-        self._show_cover(covers.load_texture(path))
+    def _paste_cover(self):
+        coverinput.paste(self, self._cover_chosen, self._cover_failed)
+
+    def _cover_failed(self, text):
+        _show_error(self, "Cover nicht übernommen", text)
+
+    def _cover_chosen(self, data):
+        self._new_cover = data
+        self._show_cover(coverinput.texture_of(data))
         self._cover_only.set_visible(True)
         self._cover_remove.set_visible(False)
         self._update_cover_hint()
 
     def _remove_cover(self):
-        self._new_cover = ""
+        self._new_cover = b""
         self._show_cover(None)
         self._cover_remove.set_visible(False)
         self._cover_hint.set_label("wird beim Sichern entfernt")
@@ -657,9 +646,9 @@ class TrackEditor(Gtk.Window):
             return ""
         only = self._cover_only.get_active()
         if not only and self._cover_managed(path):
-            covers.save_cover(self._new_cover, path)
+            covers.save_cover_bytes(self._new_cover, os.path.dirname(path))
             return ""                                    # es gilt die cover.png
-        name = covers.store_file(self._new_cover)
+        name = covers.store(self._new_cover)
         self.cover_for_album = not only
         return name
 
