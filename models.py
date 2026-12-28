@@ -329,14 +329,15 @@ class Track(GObject.Object):
     date_released = GObject.Property(type=str, default="")     # Erscheinungsjahr, sonst vom ersten Exemplar
     copy_position = GObject.Property(type=str, default="")     # vom ersten Exemplar, sonst die Track-Nr.
     position = GObject.Property(type=int, default=0)           # Position in der angezeigten Liste
+    prepared = GObject.Property(type=int, default=0)           # vorbereitet: 1 = Beatgrid, 2 = Cues, 3 = beides
 
     def __init__(self, track_id, **props):
         super().__init__()
         self.id = track_id                              # Nummer in dieser Mediathek (Playlists verweisen darauf)
         self.uid = props.pop("uid", None) or uuid.uuid4().hex   # feste Kennung, gleich auf allen Geräten
         self.copies = list(props.pop("copies", []))
-        self.grid = props.pop("grid", None)            # Beat-Raster, siehe beatgrid.py
-        self.cues = list(props.pop("cues", []))        # Cue-Punkte und Loops
+        self._grid = props.pop("grid", None)           # Beat-Raster, siehe beatgrid.py
+        self._cues = list(props.pop("cues", []))       # Cue-Punkte und Loops
         self.seen = dict(props.pop("seen", None) or {})   # Stand mit den Hauptquellen, siehe fieldsources
         # Zwischenspeicher für abgeleitete Werte (Suchtext, Filterwerte); leert sich bei jeder
         # Änderung einer Eigenschaft und nach update_summary (Exemplare), siehe cached()
@@ -345,6 +346,7 @@ class Track(GObject.Object):
         # speichert, statt jede Eigenschaft über set_property zu setzen (beim Laden von
         # 10.000 Tracks sonst über eine Sekunde)
         store = self.__dict__
+        store["_property_helper_prepared"] = self._preparation()
         for name, value in props.items():
             kind = _PROP_KINDS.get(name)
             if kind is None:
@@ -356,6 +358,33 @@ class Track(GObject.Object):
                 setattr(self, name, value)              # GObject meldet den Fehler wie bisher
         self.update_summary(_quiet=True)
         self.connect("notify", Track._forget_derived)
+
+    # ---------- Vorbereitung ----------
+    @property
+    def grid(self):
+        return self._grid
+
+    @grid.setter
+    def grid(self, grid):
+        self._grid = grid
+        self.show_prepared()
+
+    @property
+    def cues(self):
+        return self._cues
+
+    @cues.setter
+    def cues(self, cues):
+        self._cues = cues
+        self.show_prepared()
+
+    def _preparation(self):
+        return bool(self._grid) + 2 * bool(self._cues)
+
+    def show_prepared(self):
+        """Nach Änderungen innerhalb der Cue-Liste aufrufen; beim Zuweisen geschieht es von selbst."""
+        if self.prepared != self._preparation():
+            self.prepared = self._preparation()
 
     # ---------- Genres und Cover ----------
     def genre_list(self):

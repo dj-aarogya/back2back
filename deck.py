@@ -160,6 +160,7 @@ class Deck:
         track = self.track
         if track.grid:
             track.bpm = round(track.grid["bpm"], 2)
+        track.show_prepared()
         self._fire(self._structure_listeners)
         self._fire(self._data_listeners)
 

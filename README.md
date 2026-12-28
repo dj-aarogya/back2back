@@ -52,7 +52,9 @@ verfügbar.
   (±6 %), mit Pitch und ohne Keylock mit der klingenden Tonart. Laufen beide Decks, bleibt der
   Bezug beim bisherigen, bis es stoppt. Rechtsklick: Tempo-Bereich, halbes/doppeltes Tempo,
   Tonart streng oder egal. Die Track-Tabelle hat frei wählbare
-  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags.
+  Spalten, darunter ISRC, Jahr, Tonart, BPM, Bewertung, Farbe, Kommentar und Tags. Vorn zeigen ▥ und ▼, ob
+  ein Track schon ein Beatgrid und Cues hat (Klick auf den Spaltenkopf: Unbearbeitete zuerst). Rechtsklick auf
+  die Spaltenköpfe wählt Spalten; „Zurücksetzen“ stellt Reihenfolge und Breiten wieder her.
 - Eigene Tags je Track, über das Kontextmenü oder den Editor. Die „My Tags“ aus
   Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
   übernommen und beim Export wieder in den Kommentar geschrieben.

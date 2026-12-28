@@ -89,8 +89,18 @@ def _fmt_color(key):
     return f'<span foreground="{value}">●</span>' if value else ""
 
 
+PREPARED_HINTS = ("Noch kein Beatgrid, keine Cues", "Beatgrid, noch keine Cues", "Cues, noch kein Beatgrid",
+                  "Beatgrid und Cues")
+
+
+def _fmt_prepared(state):
+    """Was der Track schon hat (Track.prepared): ▥ Beatgrid, ▼ Cues; Fehlendes ist blass."""
+    return " ".join(f'<span foreground="{color}">{sign}</span>' if state & bit else f'<span alpha="15%">{sign}</span>'
+                    for bit, sign, color in ((1, "▥", "#3584e4"), (2, "▼", "#e66100")))
+
+
 # Spalten, deren Formatierer Pango-Markup statt reinem Text liefert
-MARKUP_COLUMNS = {"color"}
+MARKUP_COLUMNS = {"color", "prepared"}
 
 
 def _color_id(key):
@@ -183,48 +193,51 @@ def filter_sort_key(attr, value):
     return (1, value.casefold())
 
 
-# Track-Tabelle: (Attribut, Titel, feste Breite oder None, Formatierer, Sortierart)
+# Track-Tabelle: (Attribut, Titel, Breite, Formatierer, Sortierart) in der Reihenfolge der Grundeinstellung
 # Sortierart: "text", "num" (Zahl), "natural" (Text mit Zahlen, z. B. "A2"), "bool" oder
 # "color" (Reihenfolge der Farben wie in rekordbox, ohne Farbe zuerst) oder "key" (Quintenzirkel).
-# "#" ist die Position in der angezeigten Liste (bei Playlists die Playlist-Reihenfolge),
-# "Track" die Track-Nr. auf dem Album. Label, Kat.-Nr. (Katalognummer), Gekauft, Erschienen
-# und Formate stammen vom (ersten) Exemplar des Tracks.
+# "#" ist die Position in der angezeigten Liste (bei Playlists die Playlist-Reihenfolge), "Nr." die Position
+# auf dem ersten Exemplar (A1, B2 …), sonst die Track-Nr. der Datei. Label, Kat.-Nr. (Katalognummer), Gekauft,
+# Erschienen und Format stammen vom (ersten) Exemplar des Tracks.
 TRACK_COLUMNS = [
     ("position",       "#",               45,   _fmt_number,   "num"),
+    ("prepared",       "▥ ▼",             50,   _fmt_prepared, "num"),
     ("cover",          "Cover",           STRIP_WIDTH, None, None),
     ("favorite",       "♥",               35,   _fmt_heart,    "bool"),
     ("color",          "Farbe",           50,   _fmt_color,    "color"),
+    ("genre",          "Genre",           120,  str,           "text"),
+    ("bpm",            "BPM",             60,   format_bpm,    "num"),
+    ("musical_key",    "Key",             50,   keys.convert,  "key"),
     ("rating",         "Bewertung",       90,   format_rating, "num"),
     ("disc",           "Disc",            50,   str,           "natural"),
-    ("number",         "Track-Nr.",       65,   str,           "natural"),
-    ("copy_position",  "Position",        70,   str,           "natural"),
-    ("title",          "Titel",           None, str,           "text"),
-    ("artist",         "Artist",          None, str,           "text"),
+    ("number",         "Track",           55,   str,           "natural"),
+    ("copy_position",  "Nr.",             45,   str,           "natural"),
+    ("title",          "Titel",           280,  str,           "text"),
+    ("duration",       "Dauer",           60,   _fmt_duration, "num"),
+    ("artist",         "Artist",          200,  str,           "text"),
+    ("album",          "Album",           220,  str,           "text"),
+    ("compilation",    "Comp.",           55,   _fmt_check,    "bool"),
     ("album_artist",   "Album-Interpret", 130,  str,           "text"),
-    ("album",          "Album",           None, str,           "text"),
-    ("genre",          "Genre",           120,  str,           "text"),
-    ("compilation",    "Komp.",           50,   _fmt_check,    "bool"),
-    ("label",          "Label",           110,  str,           "text"),
+    ("label",          "Label",           170,  str,           "text"),
     ("catalog_number", "Kat.-Nr.",        90,   str,           "text"),
-    ("formats",        "Formate",         100,  str,           "text"),
+    ("formats",        "Format",          90,   str,           "text"),
     ("date_purchased", "Gekauft",         95,   str,           "text"),
     ("date_released",  "Erschienen",      95,   str,           "text"),
-    ("date_added",     "Hinzugefügt",     95,   str,           "text"),
+    ("date_added",     "Hinzugefügt",     100,  str,           "text"),
     ("isrc",           "ISRC",            115,  str,           "text"),
     ("comment",        "Kommentar",       160,  _fmt_one_line, "text"),
     ("tags",           "Tags",            140,  str,           "text"),
-    ("bpm",            "BPM",             60,   format_bpm,    "num"),
-    ("musical_key",    "Tonart",          65,   keys.convert,  "key"),
-    ("duration",       "Dauer",           70,   _fmt_duration, "num"),
 ]
-
+FILL_COLUMN = "title"               # füllt den freien Platz, wenn das Fenster breiter ist als alle Spalten
 
 # Spalten, die erst eingeblendet werden, wenn man sie im Spaltenmenü wählt (auch bei gespeicherten
 # Tabellen-Einstellungen, die sie noch nicht kennen)
-HIDDEN_BY_DEFAULT = ("isrc", "comment", "tags", "copy_position")
+HIDDEN_BY_DEFAULT = ("disc", "number", "isrc", "comment", "tags")
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
-COLUMN_MENU_LABELS = {"position": "# (Stelle in der Liste)", "copy_position": "Position (A1, B2 …)", "favorite": "♥ Favorit", "number": "Track-Nr.",
+COLUMN_MENU_LABELS = {"position": "# (Stelle in der Liste)", "prepared": "▥ ▼ Beatgrid und Cues",
+                      "copy_position": "Nr. (Position A1, B2 …, sonst Track-Nr.)", "favorite": "♥ Favorit",
+                      "number": "Track-Nr. der Datei", "musical_key": "Key (Tonart)",
                       "compilation": "Compilation", "catalog_number": "Katalognummer"}
 ALWAYS_VISIBLE = {"title", "position"}
 
@@ -411,6 +424,7 @@ class TrackBrowser(Gtk.Paned):
         self._sort_kinds = {spec[0]: spec[4] for spec in TRACK_COLUMNS}
         self.selection = Gtk.MultiSelection(model=self.track_store)
         self.view.set_model(self.selection)
+        self._default_columns = None    # Grundeinstellung der Spalten (siehe apply_table_state)
         self._pos_column = None         # Spalte "#": Sortierung danach = Listenreihenfolge
         self._column_attrs = {}         # ColumnViewColumn -> Attribut (zum Speichern der Breiten)
         for spec in TRACK_COLUMNS:
@@ -421,7 +435,7 @@ class TrackBrowser(Gtk.Paned):
             elif spec[0] == "cover":
                 self._cover_column = column
             self.view.append_column(column)
-        enable_header_drag(self.view, next(c for c, a in self._column_attrs.items() if a == "title"))
+        enable_header_drag(self.view, next(c for c, a in self._column_attrs.items() if a == FILL_COLUMN))
         self._reset_sort()
         self.view.get_sorter().connect("changed", self._on_sort_changed)
         self.view.connect("activate", self._on_activate)
@@ -642,6 +656,8 @@ class TrackBrowser(Gtk.Paned):
         show_all = Gtk.Button(label="Alle einblenden")
         show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
                                                for attr in self._column_checks])
+        reset = Gtk.Button(label="Zurücksetzen", tooltip_text="Reihenfolge, Breiten und Auswahl der Spalten wie am Anfang")
+        reset.connect("clicked", lambda b: self.reset_columns())
         box.append(Gtk.Separator(margin_top=6, margin_bottom=4))
         self._status_check = Gtk.CheckButton(label="Anzahl und Dauer unter der Tabelle", active=True)
         self._status_check.connect("toggled", lambda c: self.set_status_visible(c.get_active()))
@@ -651,6 +667,7 @@ class TrackBrowser(Gtk.Paned):
             self.set_column_visible(attr, False)
         buttons = Gtk.Box(spacing=8, margin_top=8, homogeneous=True)
         buttons.append(show_all)
+        buttons.append(reset)
         buttons.append(done)
         box.append(buttons)
 
@@ -1013,16 +1030,22 @@ class TrackBrowser(Gtk.Paned):
 
     def apply_table_state(self, state):
         """Stellt mit table_state() gesicherte Breiten und Sortierung wieder her."""
+        if self._default_columns is None:
+            now = self.table_state()
+            self._default_columns = {key: now[key] for key in ("widths", "expand", "hidden", "order")}
         if not isinstance(state, dict):
             self._watch_table_changes()                    # erster Start: ab jetzt sichern
             return
         by_attr = {attr: column for column, attr in self._column_attrs.items()}
         order = state.get("order")
         if isinstance(order, list):
-            # gespeicherte Reihenfolge zuerst, Spalten ohne Eintrag (neue) hinten in Standardreihenfolge
             wanted = [a for a in order if a in by_attr and a != "position"]
-            wanted += [a for a in by_attr if a not in wanted and a != "position"]
             wanted.insert(0, "position")                  # "#" steht immer vorn
+            before = "position"
+            for attr in by_attr:                          # neue hinter ihre Nachbarin der Grundeinstellung
+                if attr not in wanted:
+                    wanted.insert(wanted.index(before) + 1, attr)
+                before = attr
             for index, attr in enumerate(wanted):
                 column = by_attr[attr]
                 self.view.remove_column(column)
@@ -1057,6 +1080,10 @@ class TrackBrowser(Gtk.Paned):
                          else Gtk.SortType.ASCENDING)
                 self.view.sort_by_column(by_attr[sort["column"]], order)
         self._watch_table_changes()
+
+    def reset_columns(self):
+        """Reihenfolge, Breiten und Auswahl der Spalten wie in der Grundeinstellung; die Sortierung bleibt."""
+        self.apply_table_state({**self.table_state(), **self._default_columns})
 
     def _watch_table_changes(self):
         """Meldet Änderungen von Sortierung und Spaltenbreiten (erst nach dem Wiederherstellen,
@@ -1121,10 +1148,8 @@ class TrackBrowser(Gtk.Paned):
                     _compare(key(getattr(a, attr)), key(getattr(b, attr))), None)
 
         col = Gtk.ColumnViewColumn(title=title, factory=factory, sorter=sorter, resizable=True)
-        if width:
-            col.set_fixed_width(width)
-        else:
-            col.set_expand(True)
+        col.set_fixed_width(width)
+        col.set_expand(attr == FILL_COLUMN)
         return col
 
     def _on_cover_setup(self, factory, list_item):
@@ -1209,6 +1234,8 @@ class TrackBrowser(Gtk.Paned):
         if attr == "color":
             value = track.color
             label.set_tooltip_text(color_label(value) if value else None)
+        elif attr == "prepared":
+            label.set_tooltip_text(PREPARED_HINTS[track.prepared])
 
     def select_tracks(self, tracks):
         """Markiert die Tracks in der Tabelle (ohne Suchbegriff) und scrollt zum ersten.

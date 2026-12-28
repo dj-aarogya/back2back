@@ -4,7 +4,7 @@ import unittest
 import merge3
 import navidromeapi
 import netsync
-from models import Copy, Track
+from models import Copy, Cue, Track
 
 
 def copy(fmt, date="", status="owned"):
@@ -81,6 +81,18 @@ class Network(unittest.TestCase):
         plan = lambda *more: navidromeapi.plan_ratings({1: (False, 4)}, {1: "s"}, states, {1: (False, 3)}, *more)[0]
         self.assertEqual(plan(), {})
         self.assertEqual(plan((False, True)), {1: (False, 2)})
+
+    def test_prepared(self):
+        """▥ ▼ in der Tabelle: meldet sich beim Zuweisen und auf Zuruf nach Änderungen in der Liste."""
+        track, seen = Track(1, cues=[Cue("cue", 0, 1.0)]), []
+        track.connect("notify::prepared", lambda t, _p: seen.append(t.prepared))
+        self.assertEqual(track.prepared, 2)
+        track.grid = {"bpm": 120.0, "offset": 0.0}
+        track.grid = {"bpm": 121.0, "offset": 0.0}
+        track.cues.clear()
+        track.show_prepared()
+        track.apply_changes({"grid": None})
+        self.assertEqual(seen, [3, 1, 0])
 
 
 if __name__ == "__main__":

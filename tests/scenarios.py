@@ -9,6 +9,7 @@ import busy
 import discogsdialog
 import inventory
 import syncdialog
+import trackbrowser
 from models import Cue
 
 
@@ -133,6 +134,27 @@ def sync_discogs(app):
     yield _until_apply(window)
     window._apply(None)
     assert applied and applied[0][0] == "discogs", applied
+
+
+def table_columns(app):
+    """Gespeicherte Tabelle ohne die neuen Spalten; Zurücksetzen; ▥ ▼ folgt dem Deck sofort."""
+    browser = app.objects("TrackBrowser")[0]
+    state = browser.table_state()
+    assert state["order"][:3] == ["position", "prepared", "title"] and state["order"].index("genre") < 9, state["order"]
+    assert "artist" in state["hidden"] and "prepared" not in state["hidden"] and state["widths"]["title"] == 111
+    browser.reset_columns()
+    state = browser.table_state()
+    assert state["order"] == [c[0] for c in trackbrowser.TRACK_COLUMNS]
+    assert set(state["hidden"]) == set(trackbrowser.HIDDEN_BY_DEFAULT) and state["expand"] == ["title"]
+    assert state["widths"] == {c[0]: c[2] for c in trackbrowser.TRACK_COLUMNS}, state["widths"]
+    assert state["sorts"][0] == {"column": "bpm", "descending": True}, state["sorts"]
+
+    track = app.library[1]
+    app.function("on_deck_requested")(None, [track], 0)
+    deck = yield lambda: next((d for d in app.objects("Deck") if d.track is track), None)
+    assert track.prepared == 1
+    deck.clear_grid()
+    assert track.prepared == 0
 
 
 def import_folder(app):
