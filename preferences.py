@@ -360,7 +360,9 @@ class PreferencesWindow(Gtk.Window):
                                    else format_keys.index("file"))
         self._format_keys = format_keys
         self._save_covers = Gtk.CheckButton(
-            label="Eingebettete Cover beim Import als cover.png neben die Datei speichern",
+            label="Eingebettete Cover beim Import übernehmen",
+            tooltip_text="Im Basis-Pfad als cover.png neben die Datei (auch andere Programme zeigen sie), sonst in "
+                         "die eigene Ablage. Deine übrigen Musikordner bleiben unverändert.",
             active=bool(settings.get("save_covers", True)))
         import_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         import_grid.attach(Gtk.Label(label="Standardformat", xalign=1), 0, 0, 1, 1)

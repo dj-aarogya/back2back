@@ -9,6 +9,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import beatgrid
 import covers
+import importer
 import keys
 from autolists import normalize_date
 from models import (Copy, COLOR_VALUES, FORMATS, FORMAT_LABELS, RATING_MAX, STATUSES,
@@ -501,6 +502,31 @@ class CopyEditor(Gtk.Window):
         self._on_apply(changes)
 
 
+def choose_image(parent, on_done):
+    """Bilddatei auswählen; on_done(Pfad), wenn sie lesbar ist."""
+    dialog = Gtk.FileDialog(title="Cover wählen")
+    images = Gtk.FileFilter(name="Bilder")
+    for suffix in IMAGE_SUFFIXES:
+        images.add_suffix(suffix)
+    filters = Gio.ListStore(item_type=Gtk.FileFilter)
+    filters.append(images)
+    dialog.set_filters(filters)
+    dialog.set_default_filter(images)
+
+    def done(dlg, result):
+        try:
+            gfile = dlg.open_finish(result)
+        except GLib.Error:                  # abgebrochen
+            return
+        path = gfile.get_path()
+        if path and covers.load_texture(path) is not None:
+            on_done(path)
+        else:
+            _show_error(parent, "Bild nicht lesbar", path or "")
+
+    dialog.open(parent, None, done)
+
+
 class TrackEditor(Gtk.Window):
     """Bearbeitet einen oder mehrere Tracks.
 
@@ -508,8 +534,9 @@ class TrackEditor(Gtk.Window):
     Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Exemplare"; Änderungen
     dort gelten für alle Exemplare des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
     (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "matching_copies"; bei neuen
-    Tracks auch leer). Ein neu gewähltes Cover wird beim Sichern als cover.png in den Ordner der
-    Audiodatei geschrieben.
+    Tracks auch leer). Ein neu gewähltes Cover gilt für das Album: Im verwalteten Basis-Pfad
+    `cover_base` wird es zur cover.png neben der Audiodatei, sonst kommt es in die eigene Ablage (Schlüssel
+    "cover") und cover_for_album ist gesetzt. „Nur für diesen Track“ legt es immer in die Ablage.
 
     sound (siehe gridpage.GridPage): Ein einzelner Track bekommt damit den Reiter "Raster und Cues"; mit
     needs_check steht er nach einem Wechsel der Audiodatei zur Prüfung an, show_grid öffnet ihn gleich.
@@ -517,7 +544,8 @@ class TrackEditor(Gtk.Window):
     analysiert?) und open_deck (danach im Deck öffnen?) fest.
     """
 
-    def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=False, show_grid=False):
+    def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=False, show_grid=False,
+                 cover_base=""):
         multi = len(tracks) > 1
         if title is None:
             title = f"{len(tracks)} Tracks bearbeiten" if multi else "Eigenschaften"
@@ -528,7 +556,9 @@ class TrackEditor(Gtk.Window):
         self._on_apply = on_apply
         self.grid_checked = self.open_deck = self.analyzed = False
         self._grid_page = None
-        self._new_cover = None               # Quelle eines neu gewählten Covers
+        self._new_cover = None               # Quelle eines neu gewählten Covers ("" = eigenes entfernen)
+        self._cover_base = cover_base
+        self.cover_changed = self.cover_for_album = False
 
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
         notebook = Gtk.Notebook()
@@ -579,49 +609,65 @@ class TrackEditor(Gtk.Window):
         self._show_cover(covers.load_texture(track.cover_path()))
 
         choose = Gtk.Button(label="Cover wählen …")
-        choose.connect("clicked", lambda b: self._choose_cover())
-        hint = Gtk.Label(label="wird als cover.png im Ordner\nder Audiodatei gespeichert",
-                         wrap=True, justify=Gtk.Justification.CENTER)
-        hint.add_css_class("dim-label")
-        if not track.path:
-            choose.set_sensitive(False)
-            choose.set_tooltip_text("Der Track hat keine Audiodatei")
+        choose.connect("clicked", lambda b: choose_image(self, self._cover_chosen))
+        self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=not track.album,
+                                           halign=Gtk.Align.CENTER, visible=False)
+        self._cover_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=26, visible=False)
+        self._cover_hint.add_css_class("dim-label")
+        self._cover_only.connect("toggled", lambda _b: self._update_cover_hint())
+        self._cover_remove = Gtk.Button(label="Eigenes Cover entfernen", visible=bool(track.cover),
+                                        tooltip_text="Dann gilt wieder die cover.png im Ordner der Datei "
+                                                     "oder das Bild eines Exemplars")
+        self._cover_remove.connect("clicked", lambda _b: self._remove_cover())
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START)
-        for widget in (self._cover, choose, hint):
+        for widget in (self._cover, choose, self._cover_only, self._cover_hint, self._cover_remove):
             box.append(widget)
         return box
+
+    def _cover_managed(self, path):
+        """Liegt die Audiodatei im verwalteten Basis-Pfad? Dort gehört das Bild als cover.png daneben."""
+        return bool(path and self._cover_base) and importer._inside(path, self._cover_base)
+
+    def _update_cover_hint(self):
+        managed = self._cover_managed(self._form.text("path"))
+        self._cover_hint.set_label(
+            "gilt nur für diesen Track" if self._cover_only.get_active() else
+            "wird als cover.png im Ordner der Audiodatei gespeichert und gilt für alle Tracks darin" if managed else
+            "gilt für alle Tracks des Albums; Deine Musikordner bleiben unverändert")
+        self._cover_hint.set_visible(True)
+
+    def _cover_chosen(self, path):
+        self._new_cover = path
+        self._show_cover(covers.load_texture(path))
+        self._cover_only.set_visible(True)
+        self._cover_remove.set_visible(False)
+        self._update_cover_hint()
+
+    def _remove_cover(self):
+        self._new_cover = ""
+        self._show_cover(None)
+        self._cover_remove.set_visible(False)
+        self._cover_hint.set_label("wird beim Sichern entfernt")
+        self._cover_hint.set_visible(True)
+
+    def _save_cover(self, path):
+        """Das gewählte Bild ablegen; gibt den neuen Wert für Track.cover zurück. Wirft OSError."""
+        if not self._new_cover:
+            return ""
+        only = self._cover_only.get_active()
+        if not only and self._cover_managed(path):
+            covers.save_cover(self._new_cover, path)
+            return ""                                    # es gilt die cover.png
+        name = covers.store_file(self._new_cover)
+        self.cover_for_album = not only
+        return name
 
     def _show_cover(self, texture):
         if texture is not None:
             self._cover.set_from_paintable(texture)
         else:
             self._cover.set_from_icon_name("audio-x-generic-symbolic")
-
-    def _choose_cover(self):
-        dialog = Gtk.FileDialog(title="Cover wählen")
-        images = Gtk.FileFilter(name="Bilder")
-        for suffix in IMAGE_SUFFIXES:
-            images.add_suffix(suffix)
-        filters = Gio.ListStore(item_type=Gtk.FileFilter)
-        filters.append(images)
-        dialog.set_filters(filters)
-        dialog.set_default_filter(images)
-
-        def done(dlg, result):
-            try:
-                gfile = dlg.open_finish(result)
-            except GLib.Error:                  # abgebrochen
-                return
-            path = gfile.get_path()
-            texture = covers.load_texture(path)
-            if path and texture is not None:
-                self._new_cover = path
-                self._show_cover(texture)
-            else:
-                _show_error(self, "Bild nicht lesbar", path or "")
-
-        dialog.open(self, None, done)
 
     # ---------- Exemplare mehrerer Tracks ----------
     def _build_multi_copies_page(self, parent, reserve):
@@ -792,13 +838,15 @@ class TrackEditor(Gtk.Window):
                 if moved.get("grid") and changes.get("bpm"):         # von Hand eingetragenes Tempo gilt auch hier
                     moved["grid"] = beatgrid.with_bpm(moved["grid"], changes["bpm"], moved["grid"]["offset"])
                 changes.update(moved)
-            if self._new_cover:
+            if self._new_cover is not None:
                 # Pfad der Audiodatei: ein im selben Dialog geänderter Pfad gilt schon
-                track_path = changes.get("path", self._tracks[0].path)
                 try:
-                    covers.save_cover(self._new_cover, track_path)
+                    name = self._save_cover(changes.get("path", self._tracks[0].path))
                 except OSError as err:
                     _show_error(self, "Cover konnte nicht gespeichert werden", str(err))
                     return
+                if name != self._tracks[0].cover:
+                    changes["cover"] = name
+                self.cover_changed = True
         self.close()
         self._on_apply(changes)

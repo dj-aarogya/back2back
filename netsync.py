@@ -1,4 +1,4 @@
-"""Abgleich mehrerer Geräte über einen Ordner im Netzwerk (ohne GTK; Fenster in netdialog.py).
+"""Abgleich mehrerer Geräte über einen Ordner im Netzwerk (Fenster in netdialog.py).
 
 Im Austauschordner (eine Freigabe auf dem NAS, ein Syncthing- oder Nextcloud-Ordner …) liegt der
 gemeinsame Stand back2back-netz.json: alle Tracks (über ihre feste Kennung uid), die Playlists und
@@ -12,6 +12,8 @@ jedes Gerät setzt seinen eigenen Basis-Pfad davor. Sonst bleibt der Pfad absolu
 Audiodateien: Der Audio-Ordner im Netzwerk spiegelt den Basis-Pfad. Fehlende Dateien werden in
 die jeweils andere Richtung kopiert, bei Unterschieden gewinnt die neuere; gelöscht wird nichts.
 
+Cover aus der eigenen Ablage (covers.py) liegen im Austauschordner unter cover/ und werden immer mit abgeglichen.
+
 Während ein Gerät abgleicht, liegt die Sperre sperre.json im Austauschordner.
 """
 import datetime
@@ -23,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 
 import beatgrid
+import covers
 import merge3
 import smooth
 from merge3 import MISSING, PULL, PUSH
@@ -36,8 +39,8 @@ FORMAT = 1
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration", "date_added", "bpm",
                 "musical_key", "album_artist", "artists", "disc", "compilation", "favorite",
                 "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags",
-                "copies", "grid", "cues", "seen", "loc")
-FIELD_LABELS = {"loc": "Datei", "copies": "Exemplare", "cues": "Cues", "grid": "Beatgrid",
+                "cover", "copies", "grid", "cues", "seen", "loc")
+FIELD_LABELS = {"loc": "Datei", "cover": "Cover", "copies": "Exemplare", "cues": "Cues", "grid": "Beatgrid",
                 "musical_key": "Tonart", "bpm": "BPM", "rating": "Bewertung", "color": "Farbe",
                 "title": "Titel", "artist": "Artist", "album": "Album", "genre": "Genre",
                 "year": "Erscheinungsjahr", "isrc": "ISRC", "comment": "Kommentar", "tags": "Tags",
@@ -344,7 +347,7 @@ def apply_record(track, changes, base, net_audio=""):
             track.copies = [Copy.from_dict(c) for c in value or []]
             for old, new in zip(before, track.copies):   # ältere Versionen kennen die Kennung nicht
                 if not new.uid and old.format == new.format:
-                    new.uid = old.uid
+                    new.uid, new.cover = old.uid, new.cover or old.cover
                     if not new.discogs_id and not new.discogs_fixed:
                         new.discogs_id, new.discogs_fixed = old.discogs_id, old.discogs_fixed
         elif name == "seen":
@@ -365,6 +368,7 @@ class AudioJob:
     target: str
     upload: bool
     size: int
+    cover: bool = False                                 # Bild der eigenen Ablage
 
 
 def audio_plan(records, base, net_audio):
@@ -387,6 +391,32 @@ def audio_plan(records, base, net_audio):
             if job is not None and (job.source, job.target) not in seen:
                 seen.add((job.source, job.target))
                 jobs.append(job)
+    return jobs
+
+
+def cover_plan(records, store, folder):
+    """Kopieraufträge für die Bilder der eigenen Ablage `store`, die auf einer Seite fehlen (folder:
+    Austauschordner). Eine Datei ändert sich nie, es zählt nur, ob es sie gibt."""
+    names = {n for record in records.values()
+             for n in (record.get("cover"), *(c.get("cover") for c in record.get("copies") or []))
+             if n and covers.STORED_NAME.fullmatch(n)}
+    if not names or not store:
+        return []
+
+    def listing(path):
+        try:
+            with os.scandir(path) as entries:
+                return {e.name: e.stat().st_size for e in entries if e.name in names}
+        except OSError:
+            return {}
+    shared = os.path.join(folder, covers.STORE_FOLDER)
+    here, there = listing(store), listing(shared)
+    jobs = []
+    for name in sorted(names):
+        if (name in here) != (name in there):
+            a, b = os.path.join(store, name), os.path.join(shared, name)
+            up = name in here
+            jobs.append(AudioJob(a if up else b, b if up else a, up, here[name] if up else there[name], cover=True))
     return jobs
 
 

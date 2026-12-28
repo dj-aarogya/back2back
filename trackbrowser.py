@@ -1097,7 +1097,7 @@ class TrackBrowser(Gtk.Paned):
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._on_cover_setup)
             factory.connect("bind", lambda f, li: li.get_child().show_track(li.get_item()))
-            factory.connect("unbind", lambda f, li: li.get_child().show_cover(""))
+            factory.connect("unbind", lambda f, li: li.get_child().show_sources([]))
             factory.connect("teardown", lambda f, li: self._cover_items.discard(li))
             col = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True)
             col.set_fixed_width(width)
@@ -1598,7 +1598,7 @@ class TrackBrowser(Gtk.Paned):
                 track.notify("color")           # gebundene Zellen zeichnen sich neu (Tooltip)
 
     def refresh_covers(self):
-        """Cover der sichtbaren Zeilen neu laden (z. B. wenn cover.png erst nachträglich kam)."""
+        """Cover der sichtbaren Zeilen neu laden (z. B. wenn ein Bild erst nachträglich kam)."""
         covers.forget()
         refresh_decks()
         for list_item in getattr(self, "_cover_items", []):

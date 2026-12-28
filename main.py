@@ -18,6 +18,7 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 import analysisundo
 import artistnames
 import bulkanalysis
+import covers
 import crashlog
 import busy
 import inventory
@@ -72,7 +73,7 @@ from checktree import CheckTree
 from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
 from trackbrowser import COPY_TAKEOVER, TrackBrowser
-from trackeditor import TrackEditor, _available_height
+from trackeditor import TrackEditor, _available_height, choose_image
 
 DATA_FILE = storage.default_path()
 NAVIDROME_DELAY = 60                    # Sekunden Ruhe nach einer Änderung bis zum Auto-Abgleich
@@ -135,6 +136,7 @@ def on_activate(app):
     tips.set_mode(settings.get(tips.SETTING, "full"))
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
     importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
+    covers.set_store(os.path.join(os.path.dirname(DATA_FILE), covers.STORE_FOLDER))
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
         geometry = {}
@@ -530,6 +532,23 @@ def on_activate(app):
                 edit_tracks([track], show_grid=True)
         dialog.choose(win, None, done)
 
+    def managed_base():
+        """Der Basis-Pfad, wenn Back2Back die Dateien dorthin kopiert und dort verwaltet, sonst ""."""
+        return settings.get("library_folder", "") if settings.get("copy_on_import") else ""
+
+    def show_covers():
+        """Ein Bild hat sich geändert oder ist dazugekommen: alle Ansichten neu."""
+        browser.refresh_covers()
+        refresh_inventory()
+        return GLib.SOURCE_REMOVE
+
+    def cover_album(track):
+        """Das eigene Bild von track für die übrigen Tracks seines Albums (im Basis-Pfad gilt dort cover.png)."""
+        base = managed_base()
+        for other in covers.album_mates(track, library.values()):
+            if not (base and other.path and importer._inside(other.path, base)):
+                other.cover = track.cover
+
     def edit_tracks(tracks, show_grid=False):
         single = tracks[0] if len(tracks) == 1 else None
         needs_check = single is not None and single.id in grid_checks()
@@ -540,11 +559,17 @@ def on_activate(app):
             if editor.open_deck:
                 GLib.idle_add(open_free_deck, single, priority=GLib.PRIORITY_DEFAULT)
             if not changes:
+                if editor.cover_changed:                        # nur die cover.png im Basis-Pfad
+                    show_covers()
                 return
             before = single.path if single is not None else None
+            if editor.cover_changed:
+                GLib.idle_add(show_covers, priority=GLib.PRIORITY_DEFAULT)
             analyzed_before = analysisundo.state(single) if editor.analyzed else None
             for track in tracks:
                 track.apply_changes(changes)
+            if editor.cover_for_album:
+                cover_album(single)
             if analyzed_before is not None:
                 analysisundo.remember(single, analyzed_before)
             new_file = "path" in changes and single.path and not same_file(before, single.path)
@@ -566,7 +591,7 @@ def on_activate(app):
             library_changed()                                   # Exemplare bestimmen die Gruppen
 
         editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
-                             show_grid=show_grid or needs_check)
+                             show_grid=show_grid or needs_check, cover_base=managed_base())
         editor.present()
 
     def open_free_deck(track):
@@ -591,11 +616,14 @@ def on_activate(app):
         def apply(changes):
             track.apply_changes(changes)
             library[track.id] = track
+            if editor.cover_for_album:
+                cover_album(track)
             if ctx is not None and ctx.kind == "playlist":      # in der Playlist gleich mit anlegen
                 ctx.track_ids.append(track.id)
             library_changed()
 
-        TrackEditor(win, [track], apply, title="Neuer Track").present()
+        editor = TrackEditor(win, [track], apply, title="Neuer Track", cover_base=managed_base())
+        editor.present()
 
     def do_import(paths):
         """Importiert Dateien (Ordner werden durchsucht), egal ob per Dialog oder Drag & Drop."""
@@ -654,7 +682,7 @@ def on_activate(app):
         if in_playlist:
             notes.append(f"{in_playlist} Track(s) in die Playlist „{ctx.title}“ aufgenommen.")
         if result.covers:
-            notes.append(f"{result.covers} Cover aus den Tags als cover.png gespeichert.")
+            notes.append(f"{result.covers} Cover aus den Tags übernommen.")
         if wants_copy and not folder:
             notes.append("Nicht kopiert: In den Einstellungen ist kein Basis-Pfad gesetzt.")
         elif folder and have_tags:
@@ -1028,8 +1056,8 @@ def on_activate(app):
         if not paths:
             execute_mixxx(plan, opts, base, [], auto, side)
             return
-        # Die Dateien bleiben, wo Mixxx bzw. Traktor sie kennt; verwaltet Back2Back einen Basis-Pfad, legt es
-        # außerhalb davon keine cover.png an
+        # Die Dateien bleiben, wo Mixxx bzw. Traktor sie kennt; verwaltet Back2Back einen Basis-Pfad, liegt
+        # nur dort eine cover.png daneben
         options = dict(default_format=settings.get("default_format", "file"),
                        artist_exceptions=artistnames.exceptions_from(settings),
                        cover_base=settings.get("library_folder", "") if settings.get("copy_on_import") else "",
@@ -1418,7 +1446,7 @@ def on_activate(app):
                         if dest != source:
                             track.origin, track.path = source, dest
                 if save_covers:
-                    importer.store_cover(source, track.path, base)
+                    importer.store_cover(source, track, base)
                 if wanted is not None:
                     wanted_tracks.remove(wanted)                # nicht zweimal erfüllen
                     steps.append(("fulfil", wanted, track, shop, date))
@@ -1558,7 +1586,7 @@ def on_activate(app):
                         if dest != source:
                             track.origin, track.path = source, dest
                 if save_covers:
-                    importer.store_cover(source, track.path, base)
+                    importer.store_cover(source, track, base)
                 if kind == "attach":
                     existing.remove(other)                      # nicht zweimal zuordnen
                     steps.append(("attach", other, track))
@@ -1823,6 +1851,11 @@ def on_activate(app):
         audio = settings.get("net_audio", "") or (os.path.join(folder, "Musik") if folder else "")
         return folder, audio, settings.get("library_folder", "") or ""
 
+    def net_jobs(plan, with_audio, folder, audio, base_path):
+        records = plan.merged["tracks"]
+        return (netsync.cover_plan(records, covers.store_folder(), folder)
+                + (netsync.audio_plan(records, base_path, audio) if with_audio else []))
+
     def start_net():
         folder, audio, base_path = net_paths()
         if not folder or not os.path.isdir(folder):
@@ -1843,13 +1876,13 @@ def on_activate(app):
                 return netsync.plan(local, remote, base, prefer)
             return work
 
-        def audio_jobs(plan):
-            return netsync.audio_plan(plan.merged["tracks"], base_path, audio)
+        def audio_jobs(plan, with_audio):
+            return net_jobs(plan, with_audio, folder, audio, base_path)
 
         show_preview(netdialog.NetWindow(
             win, folder, device, settings, make_plan,
             lambda plan, with_audio: apply_net(plan, with_audio, folder, audio, base_path, device),
-            audio_jobs, not base, on_copied=lambda: (library_changed(), browser.refresh_covers())),
+            audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers())),
             "Im Netzwerk abgleichen")
 
     def remove_from_playlists(item, ids):
@@ -1923,7 +1956,7 @@ def on_activate(app):
                    if plan.playlists else "")
                 + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
                 + f".\nSicherung vorher: {backup}")
-        jobs = netsync.audio_plan(plan.merged["tracks"], base_path, audio) if with_audio else []
+        jobs = net_jobs(plan, with_audio, folder, audio, base_path)
         return text, jobs
 
     def apply_shared_settings():
@@ -2725,10 +2758,28 @@ def on_activate(app):
         else:
             inventorydialogs.DiscogsLinkDialog(win, units[0], lambda: units_touched(units)).present()
 
+    def on_inventory_cover(units, choose):
+        def assign(name):
+            for unit in units:
+                for copy in unit.copies:
+                    copy.cover = name
+            units_touched(units)
+            show_covers()
+
+        def chosen(path):
+            try:
+                assign(covers.store_file(path))
+            except OSError as err:
+                show_info("Cover konnte nicht gespeichert werden", str(err))
+        if choose:
+            choose_image(win, chosen)
+        else:
+            assign("")
+
     inventory_view = inventoryview.InventoryView(settings, schedule_save, on_inventory_edit,
                                                  on_inventory_dispose, on_inventory_show,
                                                  on_inventory_add, on_inventory_locate,
-                                                 on_inventory_labels, on_inventory_discogs)
+                                                 on_inventory_labels, on_inventory_discogs, on_inventory_cover)
 
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die

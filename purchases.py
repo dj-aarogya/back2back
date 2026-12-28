@@ -165,7 +165,7 @@ def purchase_copy(track, shop, date):
 
 
 FILL_FIELDS = ("album", "album_artist", "artists", "genre", "number", "disc", "bpm", "musical_key",
-               "duration", "year", "isrc")
+               "duration", "year", "isrc", "cover")
 
 
 def fulfil(wanted, bought, shop, date):

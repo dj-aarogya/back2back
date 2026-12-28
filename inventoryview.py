@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 import inventory
 import shortcuts
 import tips
+import covers
 from coverstrip import CoverStrip, STRIP_WIDTH
 from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
@@ -87,16 +88,16 @@ class InventoryView(Gtk.Box):
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
     on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
     on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units),
-    on_discogs(units, ansehen?)."""
+    on_discogs(units, ansehen?), on_cover(units, wählen?)."""
 
     def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate,
-                 on_labels, on_discogs):
+                 on_labels, on_discogs, on_cover):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
         self._on_edit, self._on_dispose = on_edit, on_dispose
         self._on_show, self._on_add, self._on_locate = on_show, on_add, on_locate
         self._on_labels = on_labels
-        self._on_discogs = on_discogs
+        self._on_discogs, self._on_cover = on_discogs, on_cover
         self._location = None                # None = alle, "" = ohne Standort, sonst Name
         self.drag_units = []                 # die gerade gezogenen Zeilen (für main)
         self._drag_text = ""
@@ -241,7 +242,9 @@ class InventoryView(Gtk.Box):
         for name, callback in (("edit", self._on_edit), ("dispose", self._on_dispose),
                                ("show", self._on_show), ("labels", self._on_labels),
                                ("discogs", lambda units: self._on_discogs(units, True)),
-                               ("discogs-link", lambda units: self._on_discogs(units, False))):
+                               ("discogs-link", lambda units: self._on_discogs(units, False)),
+                               ("cover", lambda units: self._on_cover(units, True)),
+                               ("cover-remove", lambda units: self._on_cover(units, False))):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
             group.add_action(action)
@@ -269,6 +272,10 @@ class InventoryView(Gtk.Box):
         second.append_submenu("Exemplar hinzufügen", add_menu)
         second.append("Tracks zeigen", "inv.show")
         menu.append_section(None, second)
+        images = Gio.Menu()
+        images.append("Cover wählen …", "inv.cover")
+        images.append("Cover entfernen", "inv.cover-remove")
+        menu.append_section(None, images)
         online = Gio.Menu()
         online.append("Auf Discogs ansehen", "inv.discogs")
         online.append("Discogs-Ausgabe zuordnen …", "inv.discogs-link")
@@ -335,6 +342,7 @@ class InventoryView(Gtk.Box):
         if not units:
             return
         self._actions["discogs"].set_enabled(any(u.value("discogs_id") for u in units))
+        self._actions["cover-remove"].set_enabled(any(u.value("cover") for u in units))
         self._actions["discogs-link"].set_enabled(len(units) == 1 and units[0].format != "file")
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         rect = Gdk.Rectangle()
@@ -512,8 +520,8 @@ class InventoryView(Gtk.Box):
 
     def _bind_cell(self, _factory, list_item, key, text):
         unit = list_item.get_item().unit
-        if key == "cover":                       # liegt neben der Audiodatei, falls ein Track eine hat
-            list_item.get_child().show_track(next((t for t in unit.tracks if t.path), None))
+        if key == "cover":
+            list_item.get_child().show_sources(covers.unit_sources(unit))
             return
         mixed = key in MIXED_FIELDS and unit.mixed(key)
         list_item.get_child().set_text(text(unit) + (" *" if mixed else ""))

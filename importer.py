@@ -394,16 +394,43 @@ def save_embedded_cover(data, folder):
         return False
 
 
-def store_cover(source, path, base=""):
-    """Das Titelbild aus den Tags von `source` als cover.png neben die Datei `path` legen, falls dort noch
-    keines ist. base: Basis-Pfad, wenn Dateien dorthin kopiert und dort verwaltet werden; dann
-    entsteht außerhalb davon nichts (etwa im Download-Ordner, wenn das Kopieren scheiterte).
-    True, wenn ein Cover geschrieben wurde."""
-    folder = os.path.dirname(path)
-    if base and not _inside(path, base) or os.path.exists(os.path.join(folder, "cover.png")):
-        return False
+def store_cover(source, track, base=""):
+    """Das Titelbild aus den Tags von `source` für den (neuen) Track übernehmen. Liegt seine Datei im
+    verwalteten Basis-Pfad `base`, als cover.png neben sie, falls dort noch keine ist; sonst in die
+    eigene Ablage (siehe covers.py), der Ordner der Datei bleibt unberührt.
+    True, wenn ein Cover übernommen wurde."""
+    if base and _inside(track.path, base):
+        folder = os.path.dirname(track.path)
+        if os.path.exists(os.path.join(folder, "cover.png")):
+            return False
+        cover = read_cover(source)
+        return bool(cover) and save_embedded_cover(cover, folder)
     cover = read_cover(source)
-    return bool(cover) and save_embedded_cover(cover, folder)
+    if not cover:
+        return False
+    try:
+        import covers                 # braucht GTK
+        track.cover = covers.store(cover)
+        return True
+    except (ImportError, ValueError, OSError):
+        return False
+
+
+def _share_cover(track, folder, assign, written):
+    """Nach dem Kopieren in den Basis-Pfad: Das eigene Bild des Tracks wird zur cover.png, wenn dort keine
+    ist (für Navidrome); es gilt dann für den Ordner. written: Ordner -> dabei geschriebenes Bild."""
+    if not track.cover:
+        return
+    import covers
+    try:
+        if not os.path.exists(os.path.join(folder, "cover.png")):
+            with open(covers.stored_path(track.cover) or "", "rb") as fh:
+                if save_embedded_cover(fh.read(), folder):
+                    written[folder] = track.cover
+    except OSError:                                             # das Bild fehlt in der Ablage
+        return
+    if written.get(folder) == track.cover:
+        assign(track, "cover", "")
 
 
 # ---------- Kopieren in die Ordnerstruktur ----------
@@ -534,6 +561,7 @@ def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=N
     Gibt (Anzahl verschoben, Anzahl kopiert, Anzahl außerhalb von base oder fehlend,
     Liste von Fehlermeldungen) zurück."""
     moved, copied, outside, problems = 0, 0, 0, []
+    shared = {}                                                 # siehe _share_cover
     for number, track in enumerate(tracks):
         if cancelled is not None and cancelled():
             break
@@ -556,6 +584,7 @@ def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=N
                 if not track.origin:
                     assign(track, "origin", track.path)
                 assign(track, "path", dest)
+                _share_cover(track, os.path.dirname(dest), assign, shared)
                 copied += 1
             continue
         try:
@@ -584,12 +613,12 @@ def import_paths(paths, library, default_format="file", library_folder="",
     Titel (siehe artistnames; mehrdeutige Trenner wie "&" nur bei bereits bekannten Künstlern).
 
     Fehlt im Ordner der Datei (nach dem Kopieren: im Zielordner) eine cover.png, wird das in den
-    Tags eingebettete Titelbild dort als cover.png abgelegt; ist library_folder oder cover_base gesetzt, nur
-    darunter (siehe store_cover).
+    Tags eingebettete Titelbild dort als cover.png abgelegt, aber nur unter library_folder oder cover_base;
+    sonst kommt es in die eigene Ablage (siehe store_cover).
 
     Gibt ein ImportResult zurück: tracks (alle Tracks zu den Pfaden in Reihenfolge), new (davon neu
-    angelegte), have_tags (mutagen vorhanden), problems (Fehlermeldungen), covers (Anzahl neu
-    geschriebener Cover), cancelled (abgebrochen; dann nur die Dateien bis dahin).
+    angelegte), have_tags (mutagen vorhanden), problems (Fehlermeldungen), covers (Anzahl
+    übernommener Cover), cancelled (abgebrochen; dann nur die Dateien bis dahin).
 
     progress(Text, Anteil) vor jeder Datei; cancelled(): True = aufhören. Ändert nichts an
     `library` und an vorhandenen Tracks, darf also im Hintergrund-Thread laufen.
@@ -645,7 +674,7 @@ def import_paths(paths, library, default_format="file", library_folder="",
                 if dest != path:
                     track.origin = path
                     track.path = dest
-        if ok and save_covers and store_cover(path, track.path, library_folder or cover_base):
+        if ok and save_covers and store_cover(path, track, library_folder or cover_base):
             covers += 1
         new.append(track)
         tracks.append(track)

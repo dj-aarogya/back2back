@@ -20,7 +20,7 @@ from sourcelist import PLAYLISTS, SYNC
 TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
                 "album_artist", "artists", "disc", "compilation", "favorite", "origin",
-                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags")
+                "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags", "cover")
 
 
 def user_data_dir():

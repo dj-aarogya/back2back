@@ -538,7 +538,7 @@ class PlayerBar(Gtk.Box):
         text = f"{track.artist} – {track.title}" if track.artist else track.title
         self.title.set_label(text)
         self.title.set_tooltip_text(text or None)       # voller Name, falls gekürzt
-        texture = covers.load_texture(track.cover_path())      # cover.png neben der Audiodatei
+        texture = covers.load_texture(track.cover_path())      # siehe covers.sources
         if texture is not None:
             self.cover.set_from_paintable(texture)
         else:

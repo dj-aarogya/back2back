@@ -57,6 +57,9 @@ verfügbar.
   Rekordbox (`/* Tag1 / Tag2 */` im Kommentar) werden beim Import und Abgleich
   übernommen und beim Export wieder in den Kommentar geschrieben.
 - Metadaten der Dateien (ID3, MP4, FLAC, …) werden gelesen und geschrieben, Cover inklusive.
+- Cover: Im Basis-Pfad liegen sie als `cover.png` neben den Dateien (auch Navidrome zeigt sie), alle anderen in
+  einer eigenen Ablage; andere Musikordner bleiben unverändert. Im Inventar kann jede Platte, CD oder Kassette
+  ein eigenes Bild bekommen (Rechtsklick → „Cover wählen …“).
 
 **Analyse und Deck**
 - Wellenform, BPM, Beatgrid und Tonart.
@@ -246,8 +249,8 @@ Mediathek und Einstellungen liegen in `library.json`:
 
 Ein persönlicher Discogs-Schlüssel steht dort bei den Einstellungen im Klartext.
 Im selben Ordner liegen auch die Tidal- und Navidrome-Anmeldung (bei Navidrome
-nur ein Token, nicht das Passwort) und die Liste der schon
-übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.
+nur ein Token, nicht das Passwort), die Liste der schon
+übernommenen Käufe und unter `cover/` die eigenen Cover. Für ein Backup reicht es, diesen Ordner zu kopieren.
 
 ## Navidrome einrichten
 In den Einstellungen unter „Abgleich → Navidrome“ (auch über „Einstellungen …“ im

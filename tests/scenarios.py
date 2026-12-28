@@ -343,6 +343,63 @@ def cover_views(app):
                       for c in app.objects("CoverStrip"))
 
 
+def cover_store(app):
+    """Cover wählen: ohne Basis-Pfad in die eigene Ablage fürs Album, im Inventar je Platte, im Basis-Pfad cover.png."""
+    import covers
+    track, mate = app.library[1], app.library[2]
+    before = set(os.listdir(app.folder))
+    mate.album, mate.artist = track.album, track.artist
+    app.function("library_changed")()
+
+    def edit():
+        app.function("edit_tracks")([track])
+        return lambda: app.window("TrackEditor")
+
+    window = yield edit()
+    assert not window._cover_only.get_visible() and not window._cover_remove.get_visible()
+    window._cover_chosen(app.path("rot.png"))
+    assert "Albums" in window._cover_hint.get_label(), window._cover_hint.get_label()
+    window._on_ok()
+    yield lambda: track.cover and mate.cover == track.cover and app.window("TrackEditor") is None
+    red = track.cover
+    yield lambda: any(c._texture is not None for c in app.objects("CoverStrip") if c.get_mapped())
+
+    window = yield edit()
+    window._cover_chosen(app.path("blau.png"))
+    window._cover_only.set_active(True)
+    window._on_ok()
+    yield lambda: track.cover not in ("", red) and mate.cover == red
+    window = yield edit()
+    window._remove_cover()
+    window._on_ok()
+    yield lambda: track.cover == "" and mate.cover == red
+
+    view = app.objects("InventoryView")[0]                          # die Schallplatte von Track 3 (ohne Datei)
+    view.get_parent().set_visible_child(view)
+    app.function("refresh_inventory")()
+    yield lambda: view.visible_units()
+    vinyl = next(u for u in view.visible_units() if u.tracks[0].id == 3 and u.format == "vinyl")
+    inventory_cover = app.function("on_inventory_cover")
+    inventory_cover.__globals__["choose_image"] = lambda _parent, done: done(app.path("blau.png"))
+    inventory_cover([vinyl], True)
+    copy = app.library[3].copies[1]
+    assert copy.cover and copy.format == "vinyl" and not app.library[3].copies[0].cover
+    assert app.library[3].cover_path() == covers.stored_path(copy.cover)
+    yield lambda: any(c._texture is not None and c._sources[0][1].endswith(copy.cover)
+                      for c in app.objects("CoverStrip") if c._sources)
+    inventory_cover([vinyl], False)
+    assert not copy.cover
+    assert set(os.listdir(app.folder)) == before, "in den Musikordner geschrieben"
+
+    view._settings.update(copy_on_import=True, library_folder=app.folder, reorganize=False)   # jetzt verwaltet
+    window = yield edit()
+    window._cover_chosen(app.path("rot.png"))
+    assert "cover.png" in window._cover_hint.get_label()
+    window._on_ok()
+    yield lambda: os.path.exists(app.path("cover.png")) and track.cover == "" and mate.cover == red
+    assert track.cover_path() == app.path("cover.png")
+
+
 def sync_over_tempo_change(app):
     """Sync folgt einem Track von 142 auf 150 BPM (Raster aus Rekordbox), ohne dazwischen auszuschlagen."""
     import externalsync

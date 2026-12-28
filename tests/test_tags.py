@@ -5,11 +5,13 @@ import subprocess
 import tempfile
 import unittest
 
+import covers
 import externalsync as ex
 import fieldsources as fs
 import importer
 import tagsync
 from models import Copy
+from tests.test_covers import png
 
 try:
     import mutagen
@@ -17,7 +19,7 @@ try:
 except ImportError:
     mutagen = None
 
-PNG = importer.PNG_SIGNATURE + b"Test"
+PNG = png(4)
 PRIMARY = ("rating", "title", "genre", "artists", "physical.label", "musical_key")
 
 
@@ -72,7 +74,9 @@ class FileTags(unittest.TestCase):
         self.assertEqual((changes, notes["kept"], notes["other"], len(problems)), ([], [], {}, 1))
 
     def test_no_cover_outside_the_managed_folder(self):
-        """Verwaltet Back2Back einen Basis-Pfad, bleibt der Quellordner unberührt, auch wenn das Kopieren scheitert."""
+        """cover.png entsteht nur im Basis-Pfad; sonst kommt das Bild in die eigene Ablage."""
+        covers.set_store(os.path.join(self.folder, "ablage"))
+        self.addCleanup(covers.set_store, "")
         file = mutagen.File(self.files[1])
         picture = mutagen.flac.Picture()
         picture.data, picture.type, picture.mime = PNG, 3, "image/png"
@@ -80,17 +84,21 @@ class FileTags(unittest.TestCase):
         file.save()
         beside = os.path.join(self.folder, "cover.png")
         base = os.path.join(self.folder, "basis")
-        self.assertEqual(importer.import_paths([self.files[1]], {}, library_folder=base).covers, 1)
+        result = importer.import_paths([self.files[1]], {}, library_folder=base)
+        self.assertEqual((result.covers, result.new[0].cover), (1, ""))
+        self.assertTrue(result.new[0].cover_path().startswith(base))
         self.assertFalse(os.path.exists(beside))
         blocked = os.path.join(self.folder, "datei")
         with open(blocked, "w", encoding="utf-8"):
             pass
         result = importer.import_paths([self.files[1]], {}, library_folder=os.path.join(blocked, "x"))
-        self.assertEqual((result.covers, len(result.problems)), (0, 1))
-        self.assertEqual(importer.import_paths([self.files[1]], {}, cover_base=base).covers, 0)
+        self.assertEqual((result.covers, len(result.problems)), (1, 1))
+        for options in ({"cover_base": base}, {}):
+            track = importer.import_paths([self.files[1]], {}, **options).new[0]
+            with open(track.cover_path(), "rb") as file:
+                self.assertEqual(file.read(), PNG)
         self.assertFalse(os.path.exists(beside))
-        self.assertEqual(importer.import_paths([self.files[1]], {}).covers, 1)      # ohne Basis-Pfad: daneben
-        self.assertTrue(os.path.exists(beside))
+        self.assertEqual(os.listdir(covers.store_folder()), [track.cover])          # gleiche Bilder nur einmal
 
     def test_only_changed_files_are_read(self):
         stamps = self.read()[2]

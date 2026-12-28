@@ -1,16 +1,35 @@
-"""Cover: Als Cover eines Tracks gilt die Datei cover.png im Ordner seiner Audiodatei.
+"""Cover: woher das Bild eines Tracks oder einer Platte kommt.
 
-Beim Ändern wird das gewählte Bild (png, jpg, webp …) als cover.png in diesen Ordner geschrieben.
-Alle Tracks im selben Ordner teilen sich damit dasselbe Cover.
+Eigene Ablage: Ordner cover/ neben der Mediathek. Track.cover und Copy.cover nennen die Datei darin. Sie
+heißt nach der Prüfsumme des Bildes: gleiche Bilder liegen nur einmal dort, und eine Datei ändert sich nie.
+Ersetzte Bilder bleiben liegen, weil Sicherungen der Mediathek noch auf sie verweisen.
+
+cover.png: das Bild im Ordner der Audiodatei, gemeinsam für alle Tracks darin. Back2Back schreibt sie nur im
+Basis-Pfad (auch andere Programme wie Navidrome zeigen sie); anderswo wird sie nur gelesen.
+
+Angezeigt wird das erste vorhandene Bild aus sources(track) bzw. unit_sources(unit).
 """
+import hashlib
 import os
+import re
+import threading
 import time
 
 import gi
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib
 
+try:
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+except (ImportError, ValueError):
+    GdkPixbuf = None
+
 COVER_NAME = "cover.png"
+STORE_FOLDER = "cover"
+STORE_SIZE = 1000                # längste Kante in der Ablage (Pixel)
+STORE_BYTES = 600_000            # kleinere Bilder werden unverändert abgelegt
+STORED_NAME = re.compile(r"[0-9a-f]{40}\.(?:jpg|png)")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _cache = {}        # Pfad -> (Änderungszeit, Textur)
@@ -20,6 +39,7 @@ _cache = {}        # Pfad -> (Änderungszeit, Textur)
 CHECK_SECONDS = 30
 _folder_cover = {}     # Ordner -> (geprüft um, Pfad der cover.png oder "")
 _mtimes = {}           # Pfad -> (geprüft um, Änderungszeit oder None)
+_checks = 0            # erhöht sich mit forget(): Was der Hintergrund davor geprüft hat, gilt nicht mehr
 
 
 def cover_in(folder):
@@ -49,12 +69,145 @@ def _mtime(path):
 
 def forget(folder=None):
     """Zwischengespeicherte Prüfungen vergessen (eines Ordners oder alle), z. B. nach neuem Cover."""
+    global _checks
+    _checks += 1
     if folder is None:
         _folder_cover.clear()
         _mtimes.clear()
         return
     _folder_cover.pop(folder, None)
     _mtimes.pop(os.path.join(folder, COVER_NAME), None)
+
+
+# ---------- Eigene Ablage ----------
+_store = ""                      # Ordner der Ablage, siehe set_store
+
+
+def set_store(folder):
+    """Ordner der Ablage festlegen (beim Start); angelegt wird er mit dem ersten Bild."""
+    global _store
+    _store = folder
+
+
+def store_folder():
+    return _store
+
+
+def stored_path(name):
+    """Pfad eines Bildes der Ablage, "" ohne Namen oder bei einem ungültigen (er kann aus dem Netzwerk
+    kommen und darf nicht aus dem Ordner hinausführen)."""
+    return os.path.join(_store, name) if _store and name and STORED_NAME.fullmatch(name) else ""
+
+
+def _shrink(data):
+    """(Bilddaten, Endung) für die Ablage: höchstens STORE_SIZE Pixel, JPEG oder (mit Transparenz) PNG."""
+    if GdkPixbuf is None:
+        try:
+            return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)).save_to_png_bytes().get_data(), ".png"
+        except GLib.Error as err:
+            raise OSError(f"Bild nicht lesbar: {err.message}") from err
+    loader = GdkPixbuf.PixbufLoader()
+    try:
+        try:
+            loader.write(data)
+        finally:
+            loader.close()                                  # auch nach einem Fehler nötig
+        loaded = loader.get_pixbuf()
+        if loaded is None:
+            raise OSError("Bild nicht lesbar.")
+        turned = (loaded.get_option("orientation") or "1") != "1"
+        pixbuf = loaded.apply_embedded_orientation() or loaded
+        width, height = pixbuf.get_width(), pixbuf.get_height()
+        known = ".png" if data.startswith(PNG_SIGNATURE) else ".jpg" if data.startswith(b"\xff\xd8\xff") else ""
+        scale = STORE_SIZE / max(width, height)
+        if known and scale >= 1 and not turned and len(data) <= STORE_BYTES:
+            return data, known
+        if scale < 1:
+            pixbuf = pixbuf.scale_simple(max(1, round(width * scale)), max(1, round(height * scale)),
+                                         GdkPixbuf.InterpType.BILINEAR)
+        if pixbuf.get_has_alpha():
+            _ok, out = pixbuf.save_to_bufferv("png", [], [])
+            return bytes(out), ".png"
+        _ok, out = pixbuf.save_to_bufferv("jpeg", ["quality"], ["90"])
+        return bytes(out), ".jpg"
+    except GLib.Error as err:
+        raise OSError(f"Bild nicht lesbar: {err.message}") from err
+
+
+def store(data):
+    """Legt Bilddaten (png, jpg …) in der Ablage ab und gibt den Namen für Track.cover/Copy.cover zurück.
+    Wirft OSError, wenn das Bild nicht lesbar ist oder nicht geschrieben werden kann."""
+    if not _store:
+        raise OSError("Es ist keine Ablage für Cover eingerichtet.")
+    digest = hashlib.sha1(data).hexdigest()
+    for ending in (".jpg", ".png"):
+        if os.path.isfile(os.path.join(_store, digest + ending)):
+            return digest + ending
+    out, ending = _shrink(data)
+    os.makedirs(_store, exist_ok=True)
+    dest = os.path.join(_store, digest + ending)
+    tmp = f"{dest}.{threading.get_ident()}.tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(out)
+    os.replace(tmp, dest)
+    _mtimes.pop(dest, None)
+    return digest + ending
+
+
+def store_file(path):
+    """Wie store, mit einer Bilddatei."""
+    with open(path, "rb") as fh:
+        return store(fh.read())
+
+
+def sources(track):
+    """Mögliche Bilder eines Tracks, das erste vorhandene gilt: sein eigenes, die cover.png neben der
+    Audiodatei, das eines Exemplars (zuerst das maßgebliche). Liste von ("file"|"folder", Pfad)."""
+    found = [("file", stored_path(track.cover))]
+    if track.path:
+        found.append(("folder", os.path.dirname(track.path)))
+    primary = track.primary_copy()
+    found += [("file", stored_path(copy.cover))
+              for copy in sorted(track.copies, key=lambda c: (c is not primary, c.status != "owned"))]
+    return list(dict.fromkeys(entry for entry in found if entry[1]))
+
+
+def unit_sources(unit):
+    """Wie sources für ein Album-Exemplar (inventory.Unit): das Bild der Platte, sonst das eines Tracks."""
+    own = stored_path(unit.value("cover") or "")
+    track = next((t for t in unit.tracks if t.path), None) or unit.tracks[0]
+    return list(dict.fromkeys(([("file", own)] if own else []) + sources(track)))
+
+
+def album_mates(track, tracks):
+    """Die übrigen Tracks desselben Albums. Ohne Album-Interpret kann ein Titel wie „Untitled“ zu mehreren
+    Alben gehören: Dann zählen nur derselbe Artist, derselbe Ordner oder eine gemeinsame Compilation."""
+    import inventory
+    key = inventory.album_key(track)
+    if not track.album:
+        return []
+    return [t for t in tracks if t is not track and inventory.album_key(t) == key and (
+        track.album_artist or t.artist.casefold() == track.artist.casefold() or (t.compilation and track.compilation)
+        or (t.path and track.path and os.path.dirname(t.path) == os.path.dirname(track.path)))]
+
+
+def path_of(track):
+    """Pfad des Bildes, das für den Track gilt, oder ""."""
+    for kind, path in sources(track):
+        path = path if kind == "file" else cover_in(path)
+        if path and _mtime(path) is not None:
+            return path
+    return ""
+
+
+def request_first(found, callback):
+    """Vorschaubild der ersten Quelle (siehe sources), die eines hat: callback(textur_oder_None)."""
+    if not found:
+        callback(None)
+        return
+    kind, path = found[0]
+    ask = request_thumbnail if kind == "file" else request_folder_thumbnail
+    ask(path, lambda texture: callback(texture) if texture is not None else request_first(found[1:], callback))
 
 
 def load_texture(path):
@@ -128,12 +281,6 @@ def save_cover(source_path, track_path):
 import collections
 from concurrent.futures import ThreadPoolExecutor
 
-try:
-    gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import GdkPixbuf
-except (ImportError, ValueError):
-    GdkPixbuf = None
-
 THUMB_SIZE = 192                 # längste Kante in Pixeln
 THUMB_LIMIT = 500                # so viele Vorschaubilder bleiben im Speicher
 
@@ -171,7 +318,8 @@ def request_folder_thumbnail(folder, callback):
         path = cover_in(folder)
         request_thumbnail(path, callback) if path else callback(None)
         return
-    key = ("folder", folder)
+    started = _checks
+    key = ("folder", folder, started)
     if key in _pending:
         _pending[key].append(callback)
         return
@@ -198,10 +346,12 @@ def request_folder_thumbnail(folder, callback):
 
         def deliver():
             checked = time.monotonic()
-            _folder_cover[folder] = (checked, path)
+            if started == _checks:
+                _folder_cover[folder] = (checked, path)
+                if path:
+                    _mtimes[path] = (checked, mtime)
             texture = None
             if path:
-                _mtimes[path] = (checked, mtime)
                 if pixbuf is not None:
                     texture = Gdk.Texture.new_for_pixbuf(pixbuf)
                     _store_thumb(path, mtime, texture)

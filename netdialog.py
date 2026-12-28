@@ -28,7 +28,8 @@ def _size(n):
 
 class NetWindow(Gtk.Window):
     """make_plan(prefer) -> Rechnung für den Hintergrund, die einen netsync.Plan liefert; on_apply(plan, with_audio) -> (Text, Kopieraufträge) oder
-    None bei Abbruch (Text steht dann schon in einer Meldung); audio_jobs(plan) -> Aufträge."""
+    None bei Abbruch (Text steht dann schon in einer Meldung); audio_jobs(plan, with_audio) -> Aufträge (Cover der
+    eigenen Ablage immer dabei)."""
 
     def __init__(self, parent, folder, device, settings, make_plan, on_apply, audio_jobs, first,
                  on_copied=None):
@@ -153,28 +154,32 @@ class NetWindow(Gtk.Window):
                 "Kein Basis-Pfad gesetzt: Tracks aus dem Netzwerk benutzen die Audiodateien direkt "
                 "im Audio-Ordner im Netzwerk, kopiert wird nichts. Für Dateien auf diesem Gerät "
                 "in den Einstellungen einen Basis-Pfad wählen.")
-            self._update_button(0)
-            return
-        if not self._audio.get_active():
-            self._audio_label.set_label("")
-            self._update_button(0)
-            return
-        self._audio_label.set_label("Audiodateien werden verglichen …")
+        audio = self._audio.get_active() and not self._no_base
+        if not self._no_base:
+            self._audio_label.set_label("Audiodateien werden verglichen …" if audio else "")
+        self._update_button(0)
         plan = self._plan
 
         def work():
-            jobs = self._audio_jobs(plan)
+            jobs = self._audio_jobs(plan, audio)
             GLib.idle_add(done, jobs, priority=GLib.PRIORITY_DEFAULT)
 
         def done(jobs):
             if check != self._audio_check:
                 return False
-            up = [j for j in jobs if j.upload]
-            down = [j for j in jobs if not j.upload]
-            text = (f"Audiodateien: {len(down)} herunterladen ({_size(sum(j.size for j in down))}), "
-                    f"{len(up)} hochladen ({_size(sum(j.size for j in up))})") if jobs else \
-                "Audiodateien: alle auf beiden Seiten vorhanden."
-            self._audio_label.set_label(text)
+            def summary(what, files):
+                up = [j for j in files if j.upload]
+                down = [j for j in files if not j.upload]
+                return (f"{what}: {len(down)} herunterladen ({_size(sum(j.size for j in down))}), "
+                        f"{len(up)} hochladen ({_size(sum(j.size for j in up))})")
+            music, images = [j for j in jobs if not j.cover], [j for j in jobs if j.cover]
+            lines = [self._audio_label.get_label()] if self._no_base else []
+            if audio:
+                lines.append(summary("Audiodateien", music) if music else
+                             "Audiodateien: alle auf beiden Seiten vorhanden.")
+            if images:
+                lines.append(summary("Cover", images))
+            self._audio_label.set_label("\n".join(lines))
             self._update_button(len(jobs))
             return False
 
@@ -229,7 +234,7 @@ class NetWindow(Gtk.Window):
         lines = [text]
         if count:
             lines.append(("Kopieren abgebrochen." if self._cancel.is_set() else
-                          f"{count - len(problems)} Audiodatei(en) kopiert.") +
+                          f"{count - len(problems)} Datei(en) kopiert.") +
                          (f" {len(problems)} Fehler:" if problems else ""))
             lines.extend("  " + p for p in problems[:8])
         self._effects.set_label("\n".join(lines))

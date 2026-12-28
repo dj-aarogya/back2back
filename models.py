@@ -9,7 +9,6 @@ Copy   = ein Exemplar dieser Aufnahme (Format, Kaufdatum, Preis, Zustand, Label 
 import re
 import dataclasses
 import datetime
-import os
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional
@@ -219,6 +218,7 @@ class Copy:
     date_released: str = ""              # Erscheinungsdatum dieser Ausgabe
     location: str = ""                   # Standort (Regal, Kiste …)
     note: str = ""
+    cover: str = ""                      # Bild dieser Ausgabe in der Ablage, siehe covers.py
     position: str = ""                   # Stelle des Tracks auf dieser Ausgabe: „A1“, „2-05“
     # Kennung innerhalb des Tracks (erst vergeben, wenn ein Abgleich sie braucht: Track.copy_uid)
     uid: str = field(default="", compare=False)
@@ -244,7 +244,7 @@ class Copy:
             setattr(self.__class__, "_field_names", names)
         values = self.__dict__
         return {name: values[name] for name in names
-                if name not in ("uid", "discogs_id", "discogs_fixed", "position") or values[name]}
+                if name not in ("uid", "discogs_id", "discogs_fixed", "position", "cover") or values[name]}
 
     def matches(self, fmt=None, status=None):
         """Passt das Exemplar zur Auswahl (None = egal)?"""
@@ -319,6 +319,7 @@ class Track(GObject.Object):
     musical_key = GObject.Property(type=str, default="")       # Tonart
     itunes_id = GObject.Property(type=str, default="")         # Kennung in iTunes (Persistent ID)
     rekordbox_id = GObject.Property(type=str, default="")      # Kennung in Rekordbox (TrackID)
+    cover = GObject.Property(type=str, default="")             # eigenes Bild in der Ablage, siehe covers.py
 
     # abgeleitet, nicht gespeichert (für Tabelle und Browser; update_summary() füllt sie)
     formats = GObject.Property(type=str, default="")           # Formate der Exemplare im Besitz
@@ -372,11 +373,9 @@ class Track(GObject.Object):
         return parse_genres(self.artists)
 
     def cover_path(self):
-        """cover.png im Ordner der Audiodatei, sonst ""."""
-        if not self.path:
-            return ""
-        import covers                                   # zwischengespeichert je Ordner
-        return covers.cover_in(os.path.dirname(self.path))
+        """Pfad des Bildes, das für den Track gilt (siehe covers.sources), sonst ""."""
+        import covers
+        return covers.path_of(self)
 
     def copy_date(self, copy):
         """Datum eines Exemplars für die Listen je Format: das Kaufdatum. Bei Dateien ersatzweise das

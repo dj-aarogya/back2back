@@ -191,6 +191,15 @@ class Scenarios(unittest.TestCase):
         cover.write_to_png(self.path("cover.png"))
         self.play("cover_views")
 
+    def test_cover_store(self):
+        for name, colour in (("rot.png", (1, 0, 0)), ("blau.png", (0, 0, 1))):
+            image = cairo.ImageSurface(cairo.FORMAT_RGB24, 60, 60)
+            context = cairo.Context(image)
+            context.set_source_rgb(*colour)
+            context.paint()
+            image.write_to_png(self.path(name))
+        self.play("cover_store")
+
     def test_sync_over_tempo_change(self):
         self.play("sync_over_tempo_change")
 
