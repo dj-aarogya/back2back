@@ -1208,6 +1208,10 @@ class Channel:
             self._settle()
         self._unblock()
         if pipeline is not None:
+            # Das Leeren hält die Ausgabe an, wenn dieser Zweig der einzige aktive war; GStreamer fährt sie in
+            # einem eigenen Thread wieder an, samt allen Zweigen. Träfe es dabei diesen, halb abgebaut, bräche
+            # es ab, und die ganze Ausgabe stünde. Gesperrt lässt es ihn aus
+            self.bin.set_locked_state(True)
             self.bin.set_state(Gst.State.NULL)
             # Den Mixer-Eingang wieder öffnen, bevor er wegfällt: War dieser Zweig der einzige aktive
             # Eingang, hat der Mixer das Leeren bis zum Ausgang durchgereicht. Ohne das Ende dazu
