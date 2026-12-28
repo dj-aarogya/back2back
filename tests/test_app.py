@@ -124,6 +124,9 @@ class Scenarios(unittest.TestCase):
     def test_edit_cues(self):
         self.play("edit_cues")
 
+    def test_slow_drawing(self):
+        self.play("slow_drawing")
+
     def test_cue_while_playing(self):
         self.play("cue_while_playing")
 

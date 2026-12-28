@@ -63,6 +63,7 @@ def main(name, folder):
         return sink
     player.make_sink = make_sink
 
+    getattr(getattr(scenarios, name), "before", lambda: None)()      # vor dem Programmstart
     state = {"steps": None, "until": None, "deadline": 0.0}
 
     def fail(text):

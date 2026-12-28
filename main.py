@@ -3245,16 +3245,18 @@ def on_activate(app):
         return GLib.SOURCE_REMOVE
 
     # Speicherbereinigung so, dass sie den Ton nicht unterbricht (siehe smooth)
-    GLib.idle_add(lambda: smooth.setup() and False)
+    # Als timeout_add, nicht idle_add: Das liegt unter dem Zeichnen und kam nie dran, wenn ein Bild länger dauert als
+    # der Bildschirm bis zum nächsten (Zeichnen ohne Grafikkarte)
+    GLib.timeout_add(100, lambda: smooth.setup() and False)
     GLib.timeout_add_seconds(20, lambda: smooth.tidy(any(p.mode == "playing" for p in players)) or True)
-    GLib.idle_add(select_first)                                 # erst nach dem ersten Zeichnen
+    GLib.timeout_add(50, select_first)                            # erst nach dem ersten Zeichnen
     if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
         GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung
     if settings.get("mixxx_autosync"):
         GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
-    GLib.idle_add(notice_sources)                               # Quellen mit Widersprüchen?
+    GLib.timeout_add(200, notice_sources)                          # Quellen mit Widersprüchen?
     GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
     GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
     GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?

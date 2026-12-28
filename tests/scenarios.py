@@ -984,3 +984,19 @@ def cue_while_playing(app):
         assert deck.player.mode == "paused"
         deck.player.toggle()
         yield lambda: deck.player.position() > 1.05
+
+
+def slow_drawing(app):
+    """Jedes Bild dauert länger als der Bildschirm bis zum nächsten: Der Schutz des Tons (smooth.setup) kommt trotzdem."""
+    import sys
+    import smooth
+    yield lambda: abs(sys.getswitchinterval() - smooth.SWITCH) < 1e-5
+
+
+def _slow_ticks():
+    import mixview
+    tick = mixview.MixView._tick
+    mixview.MixView._tick = lambda self: time.sleep(0.04) or tick(self)
+
+
+slow_drawing.before = _slow_ticks
