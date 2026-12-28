@@ -853,6 +853,83 @@ def settings_file(app):
     yield lambda: app.window("PreferencesWindow") is None
 
 
+def setup_assistant(app):
+    """Einrichtungs-Assistent: Datei übernehmen (fertig oder erst prüfen), dann die Seiten mit Vorrang und Liste."""
+    import json
+    from gi.repository import Gio, Gtk
+    import fieldsources
+    import settingsfile
+    start, chooser = app.function("open_setup"), app.path("wahl.json")
+    Gtk.FileDialog.open = lambda dialog, _parent, _cancel, done: done(dialog, None)
+    Gtk.FileDialog.open_finish = lambda _dialog, _result: Gio.File.new_for_path(chooser)
+
+    start()
+    window = yield lambda: app.window("SetupWindow")
+    settings = window._settings
+    assert not window._bar.get_visible()
+    with open(chooser, "w", encoding="utf-8") as fh:
+        fh.write("{}")
+    window.choices["file"].emit("clicked")
+    assert "keine Einstellungsdatei" in window._error.get_label()           # und der Assistent bleibt offen
+    settingsfile.write(chooser, {"text_scale": 110, "used_parts": ["traktor", "itunes"], "key_format": "camelot"},
+                       ["display"])
+    window.choices["file"].emit("clicked")
+    (yield lambda: app.window("SettingsFileWindow")).ok.emit("clicked")
+    yield lambda: app.window("SetupWindow") is None                         # übernommen und fertig
+    assert settings["text_scale"] == 110 and settings["used_parts"] == ["traktor", "itunes"] and settings["setup_done"]
+
+    with open(chooser, encoding="utf-8") as fh:
+        data = json.load(fh)
+    data["settings"]["display"].update(used_parts=["rekordbox", "traktor", "itunes"], hidden_sources=["cassette"])
+    with open(chooser, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    start()
+    window = yield lambda: app.window("SetupWindow")
+    window.choices["file"].emit("clicked")
+    (yield lambda: app.window("SettingsFileWindow")).review.emit("clicked")
+    yield lambda: window._stack.get_visible_child_name() == "medium"        # übernommen, Seiten zum Prüfen
+    window._next.emit("clicked")
+    assert window._step.get_label() == "Schritt 2 von 3"
+    assert window.parts() == ["rekordbox", "traktor", "itunes"] and window._source_box.get_visible()
+    assert window._details["traktor"].get_visible() and not window._details["mixxx"].get_visible()
+    window._source_drop.set_selected(window._source_keys.index("traktor"))
+    window._parts["traktor"].set_active(False)                              # abgewählt: kein Vorrang mehr
+    assert window._source != "traktor" and "traktor" not in window._source_keys
+    window._parts["traktor"].set_active(True)
+    assert window._source == "traktor"
+    entry = next(e for part, _k, e, _f in window._path_entries if part == "traktor")
+    entry.set_text(app.path("wahl.json"))
+    window.source_link.emit("clicked")                                      # Direktlink: sichert und öffnet „Quellen“
+    preferences = yield lambda: app.window("PreferencesWindow")
+    assert preferences._stack.get_visible_child_name() == "sources"
+    page = next(iter(app.objects("SourcesPage")))
+    assert page._table["title"] == page._table["dj"] == "traktor", page._table
+    drop, known = page._choices["title"]
+    drop.set_selected(known.index("itunes"))
+    preferences._on_ok()
+    yield lambda: app.window("PreferencesWindow") is None
+    assert window._source is None and window._source_drop.get_selected() == 0           # jetzt je Feld verschieden
+    window._next.emit("clicked")
+    tasks = {part: (state, label) for part, _t, state, label, _a in window.tasks()}
+    assert tasks["traktor"] == ("bereit", "Abgleichen …") and tasks["itunes"][1] == "Wählen …", tasks
+    window._next.emit("clicked")
+    yield lambda: app.window("SetupWindow") is None
+    table = fieldsources.load(settings)[0]
+    assert table["title"] == "itunes" and table["genre"] == "traktor"
+    assert settings["hidden_sources"] == ["cassette"] and settings["default_format"] == "cd"        # Medium blieb
+    assert settings["traktor_auto"] == "auto" and settings["traktor_nml"] == app.path("wahl.json")
+
+    start()
+    window = yield lambda: app.window("SetupWindow")
+    window._go(1)
+    window._media["vinyl"].set_active(True)
+    window._go(1)
+    window._go(1)
+    window._next.emit("clicked")
+    yield lambda: app.window("SetupWindow") is None
+    assert settings["hidden_sources"] == ["cd", "cassette"] and settings["default_format"] == "vinyl"
+
+
 def edit_cues(app):
     """Cues und Loops im Reiter „Raster und Cues“ setzen, umbenennen, versetzen und löschen (Beats: 0,1 + n · 0,5 s)."""
     from models import Cue

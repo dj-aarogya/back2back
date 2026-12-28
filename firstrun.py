@@ -1,4 +1,4 @@
-"""Einrichtung beim ersten Start: Medium, genutzte Programme, Tonart-Schreibweise.
+"""Einrichtung beim ersten Start: Medium, genutzte Programme mit ihren Dateien, Hauptquelle, erster Abgleich.
 
 Was der Nutzer nicht braucht, wird ausgeblendet (Menüeinträge, Seiten der Einstellungen, Zeilen
 der Pfad-Übersicht). In den Einstellungen (Anzeige → Experteneinstellungen) lassen sich einzelne
@@ -10,9 +10,13 @@ Einstellungen:
     "medium"      "vinyl", "digital" oder "both"
     "setup_done"  der Assistent wurde gezeigt (auch wenn er übersprungen wurde)
 """
+import os
+
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, GObject, Gtk
+
+import fieldsources
 
 SETTING = "used_parts"
 MEDIUM_SETTING = "medium"
@@ -48,7 +52,7 @@ HIDDEN_BY_MEDIUM = {"vinyl": ["cd", "cassette"], "digital": ["vinyl", "cd", "cas
 FORMAT_BY_MEDIUM = {"vinyl": "vinyl", "digital": "file", "both": "file"}
 
 
-# Schritt „Ordner und Dateien“: (Programmteil, Einstellung, Beschriftung, "file"/"folder", Suche)
+# Zeilen unter den Programmen: (Programmteil, Einstellung, Beschriftung, "file"/"folder", Suche)
 PATH_ROWS = (
     ("mixxx", "mixxx_db", "Mixxx-Datenbank", "file", "mixxx"),
     ("rekordbox", "rekordbox_xml", "rekordbox.xml", "file", None),
@@ -66,16 +70,15 @@ AUTO_ROWS = {
     "purchases": ("purchase_auto", True, False, "Neues im Import-Ordner beim Start übernehmen"),
 }
 AUTO_DEFAULT_ON = {"rekordbox": True}           # wie bisher: rekordbox prüft standardmäßig
-# Erster Abgleich auf der letzten Seite: Programmteil -> Beschriftung des Knopfs
-FIRST_SYNC = (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Von Traktor übernehmen"),
-              ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"),
-              ("purchases", "Import-Ordner"))
+# Reihenfolge auf der letzten Seite
+FIRST_SYNC = ("mixxx", "rekordbox", "traktor", "itunes", "tidal", "navidrome", "purchases")
+# Programme, die Titel, Genre usw. liefern: sind mehrere genutzt, fragt der Assistent nach dem Vorrang
+MAIN_SOURCES = ("mixxx", "rekordbox", "traktor", "itunes")
 SERVICES = (("tidal", "Tidal"), ("navidrome", "Navidrome"))     # Anmeldung in den Einstellungen
 
 
 def find_path(kind):
     """Datei am üblichen Ort oder ""."""
-    import os
     try:
         if kind == "mixxx":
             import mixxxdb
@@ -101,7 +104,6 @@ def setting_value(settings, key):
 
 def path_values(entries):
     """Einstellungen aus den Pfad-Zeilen: entries [(Einstellung, Text)]."""
-    import os
     return {key: os.path.expanduser(text.strip()) for key, text in entries}
 
 
@@ -121,11 +123,21 @@ def default_parts(medium, detected=()):
     return [p for p in PARTS if p in parts]
 
 
-def values(medium, parts, key_format=None):
-    """Die Einstellungen, die der Assistent setzt."""
-    result = {MEDIUM_SETTING: medium, SETTING: [p for p in PARTS if p in parts], DONE_SETTING: True,
-              "default_format": FORMAT_BY_MEDIUM.get(medium, "file"),
-              "hidden_sources": list(HIDDEN_BY_MEDIUM.get(medium, []))}
+def main_source(settings):
+    """Das Programm mit Vorrang bei allem, was es liefert (OURS = keines); None = je Feld verschieden."""
+    table = fieldsources.load(settings)[0]
+    return next((source for source in (fieldsources.OURS, *MAIN_SOURCES) if fieldsources.only(source) == table), None)
+
+
+def values(medium, parts, key_format=None, settings=None):
+    """Die Einstellungen, die der Assistent setzt. Standardformat und ausgeblendete Bereiche folgen dem Medium nur,
+    wenn es neu gewählt ist oder noch nichts davon feststeht; sonst bleibt die eigene Auswahl (settings)."""
+    settings = settings or {}
+    result = {MEDIUM_SETTING: medium, SETTING: [p for p in PARTS if p in parts], DONE_SETTING: True}
+    known = any(key in settings for key in (MEDIUM_SETTING, "default_format", "hidden_sources"))
+    if not known or medium != settings.get(MEDIUM_SETTING, "both"):
+        result["default_format"] = FORMAT_BY_MEDIUM.get(medium, "file")
+        result["hidden_sources"] = list(HIDDEN_BY_MEDIUM.get(medium, []))
     if key_format:
         result["key_format"] = key_format
     return result
@@ -151,63 +163,68 @@ def detect():
             found.append("traktor")
     except Exception:
         pass
+    if find_path("itunes"):
+        found.append("itunes")
     return found
 
 
 class SetupWindow(Gtk.Window):
-    """Vier Schritte: Medium und Tonart, Programme, Ordner und Dateien, Zusammenfassung.
+    """Startseite (neu einrichten, Einstellungen aus einer Datei, ohne Einrichtung), dann drei Schritte: Medium und
+    Mediathek, Programme mit ihren Dateien und der Hauptquelle, Liste für den ersten Abgleich.
 
     on_done(values) bekommt die neuen Einstellungen; beim Überspringen nur {DONE_SETTING: True}."""
 
     def __init__(self, parent, settings, on_done, detected=None, start_sync=None, open_settings=None,
-                 service_ready=None):
+                 service_ready=None, take_file=None):
         """start_sync(teil): nach dem Sichern gleich den ersten Abgleich starten (Knöpfe am Ende).
         open_settings(fenster, seite, danach): Einstellungen über dem Assistenten öffnen; danach()
-        nach dem Sichern dort. service_ready(teil): Tidal bzw. Navidrome ist eingerichtet."""
-        super().__init__(title="Einrichtung", transient_for=parent, modal=True, default_width=620,
+        nach dem Sichern dort. service_ready(teil): Tidal bzw. Navidrome ist eingerichtet.
+        take_file(gruppen, gewählte): Einstellungen aus einer Datei übernehmen (settingsfile.plan),
+        gibt einen Fehlertext zurück oder None."""
+        super().__init__(title="Einrichtung", transient_for=parent, modal=True, default_width=660,
                          default_height=640)
         self._on_done = on_done
         self._settings = settings
         self._start_sync = start_sync
-        self._synced = set()                    # schon vom Assistenten aus abgeglichen
+        self._synced = set()                    # Abgleich schon vom Assistenten aus geöffnet
         self._open_settings = open_settings
         self._service_ready = service_ready or (lambda _part: False)
+        self._take_file = take_file
         self._finished = False
         self._detected = detect() if detected is None else list(detected)
         self._touched = False                  # Programme von Hand geändert: Medium ändert sie nicht mehr
+        self._loading = False                  # _load füllt die Felder
+        self._wish = self._source = None       # Hauptquelle, gewünscht und möglich; None = je Feld verschieden
+        self._source_keys = []
 
         self._stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
-        self._stack.add_named(self._medium_page(settings), "medium")
-        self._stack.add_named(self._parts_page(settings), "parts")
-        self._stack.add_named(self._paths_page(settings), "paths")
-        self._summary = Gtk.Label(xalign=0, yalign=0, wrap=True)
-        self._sync_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
-                                     column_spacing=6, row_spacing=6)
-        self._sync_title = self._bold("Gleich loslegen: Einrichtung sichern und zum ersten Mal abgleichen")
-        self._service_box = Gtk.Box(spacing=6)
-        self._service_title = self._bold("Anmeldung")
-        self._stack.add_named(self._page("Fertig", self._summary, self._service_title, self._service_box,
-                                         self._sync_title, self._sync_box), "summary")
-        self._steps = ["medium", "parts", "paths", "summary"]
+        self._stack.add_named(self._start_page(), "start")
+        self._stack.add_named(self._medium_page(), "medium")
+        self._stack.add_named(self._parts_page(), "parts")
+        self._stack.add_named(self._last_page(), "summary")
+        self._steps = ["start", "medium", "parts", "summary"]
 
+        self._step = Gtk.Label(hexpand=True)
+        self._step.add_css_class("dim-label")
         self._back = Gtk.Button(label="Zurück")
         self._back.connect("clicked", lambda _b: self._go(-1))
         self._next = Gtk.Button(label="Weiter", css_classes=["suggested-action"])
         self._next.connect("clicked", lambda _b: self._go(1))
-        skip = Gtk.Button(label="Überspringen",
-                          tooltip_text="Nichts ändern; alles bleibt eingeblendet. Später: Einstellungen → Anzeige")
+        skip = Gtk.Button(label="Überspringen", tooltip_text="Assistent schließen, ohne diese Seiten zu übernehmen. "
+                                                             "Später: Hilfe → Einrichtungs-Assistent")
         skip.connect("clicked", lambda _b: self._finish(skip=True))
         buttons = Gtk.Box(spacing=8, margin_top=8, margin_bottom=12, margin_start=12, margin_end=12)
-        buttons.append(skip)
-        buttons.append(Gtk.Box(hexpand=True))
-        buttons.append(self._back)
-        buttons.append(self._next)
+        for widget in (skip, self._step, self._back, self._next):
+            buttons.append(widget)
+        self._bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._bar.append(Gtk.Separator())
+        self._bar.append(buttons)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(self._stack)
-        box.append(Gtk.Separator())
-        box.append(buttons)
+        box.append(self._bar)
         self.set_child(box)
         self.connect("close-request", lambda _w: self._finish(skip=True) or False)
+        self._load()
         self._update_buttons()
 
     # ---------- Seiten ----------
@@ -223,36 +240,10 @@ class SetupWindow(Gtk.Window):
         return Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER)
 
     @staticmethod
-    def _dim(text):
+    def _dim(text=""):
         label = Gtk.Label(label=text, xalign=0, wrap=True)
         label.add_css_class("dim-label")
         return label
-
-    def _medium_page(self, settings):
-        import keys
-        intro = Gtk.Label(xalign=0, wrap=True, label=(
-            "Willkommen bei Back2Back! Ein paar Fragen, damit das Programm von Anfang an nur zeigt, "
-            "was du brauchst. Alles lässt sich später in den Einstellungen ändern."))
-        self._media = {}
-        group = None
-        media_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=6)
-        current = settings.get(MEDIUM_SETTING, "both")
-        for key, label in MEDIA:
-            check = Gtk.CheckButton(label=label, group=group, active=key == current)
-            group = group or check
-            check.connect("toggled", self._on_medium)
-            self._media[key] = check
-            media_box.append(check)
-        self._key_format = Gtk.DropDown.new_from_strings([label for _k, label in keys.FORMATS])
-        current = settings.get("key_format", keys.DEFAULT_FORMAT)
-        self._key_format.set_selected(keys.FORMAT_KEYS.index(current) if current in keys.FORMAT_KEYS else 0)
-        key_row = Gtk.Box(spacing=8, margin_start=6)
-        key_row.append(Gtk.Label(label="Tonart anzeigen als"))
-        key_row.append(self._key_format)
-        return self._page("Einrichtung", intro, self._bold("Womit legst du hauptsächlich auf?"), media_box,
-                          self._dim("Bestimmt das Format neuer Tracks und welche Bereiche (Vinyl, CD, Tape, "
-                                    "Inventar …) die Seitenleiste zeigt."),
-                          self._bold("Tonarten"), key_row)
 
     @staticmethod
     def _bold(text):
@@ -260,14 +251,71 @@ class SetupWindow(Gtk.Window):
         label.set_markup(f"<b>{text}</b>")
         return label
 
-    def _parts_page(self, settings):
-        chosen = settings.get(SETTING)
-        if not isinstance(chosen, list):
-            chosen = default_parts(self.medium(), self._detected)
-        else:
-            chosen = [p for p in PARTS if used(settings, p)]
-        self._parts = {}
-        children = [self._dim("Nicht angehakte Programme verschwinden aus den Menüs und den Einstellungen.")]
+    def _start_page(self):
+        again = bool(self._settings.get(DONE_SETTING))
+        intro = Gtk.Label(xalign=0, wrap=True, label=(
+            "Ein paar Fragen, damit Back2Back nur zeigt, was du brauchst. Alles lässt sich später in den "
+            "Einstellungen ändern."))
+        self._error = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self._error.add_css_class("error")
+        self.choices = {}
+        children = [intro]
+        for key, title, text, action in (
+                ("new", "Einrichtung durchgehen" if again else "Neu einrichten",
+                 "Medium, Mediathek, Programme und erster Abgleich", lambda: self._go(1)),
+                ("file", "Einstellungen aus einer Datei …",
+                 "Zuvor exportierte Einstellungen übernehmen und fertig, oder vorher prüfen", self._choose_file),
+                ("skip", "Nichts ändern" if again else "Ohne Einrichtung starten",
+                 "Alles bleibt, wie es ist" if again else
+                 "Alles ist eingeblendet; die Einrichtung geht später über Hilfe → Einrichtungs-Assistent",
+                 lambda: self._finish(skip=True))):
+            if key == "file" and self._take_file is None:
+                continue
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=8, margin_bottom=8,
+                          margin_start=6, margin_end=6)
+            box.append(Gtk.Label(label=title, xalign=0, css_classes=["heading"]))
+            small = Gtk.Label(label=text, xalign=0, wrap=True)
+            if key != "new":
+                small.add_css_class("dim-label")
+            box.append(small)
+            button = Gtk.Button(child=box, css_classes=["suggested-action"] if key == "new" else [])
+            button.connect("clicked", lambda _b, action=action: action())
+            self.choices[key] = button
+            children.append(button)
+        return self._page("Einrichtung" if again else "Willkommen bei Back2Back!", *children, self._error)
+
+    def _medium_page(self):
+        import keys
+        self._media = {}
+        group = None
+        media_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=6)
+        for key, label in MEDIA:
+            check = Gtk.CheckButton(label=label, group=group)
+            group = group or check
+            check.connect("toggled", self._on_medium)
+            self._media[key] = check
+            media_box.append(check)
+        self._managed = Gtk.CheckButton(label="Dateien beim Import in einen eigenen Ordner kopieren und dort "
+                                              "nach Artist und Album ordnen", margin_start=6)
+        self._library = Gtk.Entry(hexpand=True, placeholder_text="z. B. ~/Musik/Back2Back")
+        library_row = self._path_row(self._library, "folder")
+        library_row.set_margin_start(30)
+        self._managed.bind_property("active", library_row, "visible", GObject.BindingFlags.SYNC_CREATE)
+        self._key_format = Gtk.DropDown.new_from_strings([label for _k, label in keys.FORMATS])
+        key_row = Gtk.Box(spacing=8, margin_start=6)
+        key_row.append(Gtk.Label(label="Tonart anzeigen als"))
+        key_row.append(self._key_format)
+        return self._page("Medium und Mediathek", self._bold("Womit legst du hauptsächlich auf?"), media_box,
+                          self._dim("Bestimmt das Format neuer Tracks und welche Bereiche (Vinyl, CD, Tape, "
+                                    "Inventar …) die Seitenleiste zeigt."),
+                          self._bold("Audiodateien"), self._managed, library_row,
+                          self._bold("Tonarten"), key_row)
+
+    def _parts_page(self):
+        """Programme zum Anhaken; unter jedem genutzten seine Datei und „beim Start …“."""
+        self._parts, self._details, self._path_entries, self._autos = {}, {}, [], {}
+        children = [self._dim("Was nicht angehakt ist, verschwindet aus den Menüs und den Einstellungen. Dateien und "
+                              "Ordner können leer bleiben; dann fragt Back2Back beim ersten Abgleich.")]
         for group, items in GROUPS:
             children.append(self._bold(group))
             for key, title, text in items:
@@ -275,53 +323,153 @@ class SetupWindow(Gtk.Window):
                 caption = Gtk.Label(xalign=0, wrap=True)
                 caption.set_markup(f"{GLib.markup_escape_text(label)}  <span alpha=\"60%\" size=\"small\">"
                                    f"{GLib.markup_escape_text(text)}</span>")
-                check = Gtk.CheckButton(child=caption, active=key in chosen, margin_start=6)
-                check.connect("toggled", lambda _c: setattr(self, "_touched", True))
+                check = Gtk.CheckButton(child=caption, margin_start=6)
+                check.connect("toggled", self._on_part)
                 self._parts[key] = check
                 children.append(check)
+                details = self._part_details(key)
+                if details is not None:
+                    self._details[key] = details
+                    check.bind_property("active", details, "visible", GObject.BindingFlags.SYNC_CREATE)
+                    children.append(details)
+            if group == GROUPS[0][0]:
+                self._source_box = self._source_question()
+                children.append(self._source_box)
         return self._page("Welche Programme nutzt du?", *children)
 
-    def _paths_page(self, settings):
-        """Mediathek-Ordner und je genutztem Programm Datei bzw. Ordner und „beim Start“."""
-        folder = settings.get("library_folder") or ""
-        self._managed = Gtk.CheckButton(label="Dateien beim Import in einen eigenen Ordner kopieren und dort "
-                                              "nach Artist und Album ordnen",
-                                        active=bool(folder))
-        self._library = Gtk.Entry(hexpand=True, text=folder, placeholder_text="z. B. ~/Musik/Back2Back")
-        library_row = self._path_row(self._library, "folder")
-        self._managed.bind_property("active", library_row, "sensitive", GObject.BindingFlags.SYNC_CREATE)
-        children = [self._dim("Alles kann leer bleiben: Was fehlt, fragt Back2Back beim ersten Abgleich ab. "
-                              "✓ = am üblichen Ort gefunden."),
-                    self._bold("Mediathek"), self._managed, library_row]
-        self._path_widgets = {}                 # Teil -> [Widgets] (sichtbar, wenn der Teil genutzt wird)
-        self._path_entries = []                 # (Einstellung, Entry)
-        self._autos = {}                        # Teil -> CheckButton
-        grid = Gtk.Grid(row_spacing=6, column_spacing=8)
-        row = 0
-        for index, (part, key, label, kind, find) in enumerate(PATH_ROWS):
-            text = setting_value(settings, key)
-            found = find_path(find) if find and not text else ""
-            entry = Gtk.Entry(hexpand=True, text=text or found)
-            caption = Gtk.Label(label=label + ("  ✓" if found else ""), xalign=1)
-            widgets = [caption, self._path_row(entry, kind)]
-            grid.attach(widgets[0], 0, row, 1, 1)
-            grid.attach(widgets[1], 1, row, 1, 1)
-            row += 1
-            self._path_entries.append((key, entry))
-            last_of_part = index + 1 == len(PATH_ROWS) or PATH_ROWS[index + 1][0] != part
-            auto = AUTO_ROWS.get(part)
-            if auto and last_of_part:                   # „Beim Start …“ direkt unter die Zeilen
-                setting, on, _off, text = auto
-                current = settings.get(setting)
-                active = (current == on) if current is not None else AUTO_DEFAULT_ON.get(part, False)
-                check = Gtk.CheckButton(label=text, active=active, margin_bottom=6)
-                self._autos[part] = check
-                widgets.append(check)
-                grid.attach(check, 1, row, 1, 1)
-                row += 1
-            self._path_widgets.setdefault(part, []).extend(widgets)
-        children += [self._bold("Programme"), grid]
-        return self._page("Ordner und Dateien", *children)
+    def _part_details(self, part):
+        """Zeilen unter einem Programm: Datei bzw. Ordner und „beim Start …“; None, wenn es nichts gibt."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=30, margin_bottom=6)
+        for row_part, key, label, kind, find in PATH_ROWS:
+            if row_part == part:
+                entry = Gtk.Entry(hexpand=True, placeholder_text=label)
+                entry.update_property([Gtk.AccessibleProperty.LABEL], [label])
+                self._path_entries.append((part, key, entry, find))
+                box.append(self._path_row(entry, kind))
+        if part in AUTO_ROWS:
+            self._autos[part] = Gtk.CheckButton(label=AUTO_ROWS[part][3])
+            box.append(self._autos[part])
+        return box if box.get_first_child() is not None else None
+
+    def _source_question(self):
+        """„Wer hat Vorrang?“, nur bei mehreren Programmen, die dieselben Angaben liefern."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=6)
+        row = Gtk.Box(spacing=8)
+        caption = Gtk.Label(label="Vorrang bei Titel, Genre, Bewertung …")
+        self._source_drop = Gtk.DropDown.new_from_strings([])
+        self._source_drop.update_property([Gtk.AccessibleProperty.LABEL], [caption.get_label()])
+        self._source_drop.connect("notify::selected", self._on_source)
+        row.append(caption)
+        row.append(self._source_drop)
+        self.source_link = Gtk.Button(label="Je Feld festlegen …", css_classes=["flat"],
+                                      visible=self._open_settings is not None,
+                                      tooltip_text="Einstellungen → Quellen öffnen; danach geht es hier weiter")
+        self.source_link.connect("clicked", lambda _b: self._configure("sources"))
+        row.append(self.source_link)
+        box.append(self._bold("Welches Programm hat Vorrang?"))
+        box.append(row)
+        self._source_note = self._dim()
+        box.append(self._source_note)
+        return box
+
+    def _last_page(self):
+        self._tasks = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        self._tasks_note = self._dim("Jeder Abgleich zeigt vorher, was er ändern würde. Du kannst ihn auch später "
+                                     "über das Menü Abgleich starten.")
+        self._summary = self._dim()
+        self._summary.set_margin_top(8)
+        self.task_buttons = {}
+        return self._page("Erster Abgleich", self._tasks_note, self._tasks, self._summary)
+
+    # ---------- Werte ----------
+    def _load(self):
+        """Füllt alle Felder aus den Einstellungen (am Anfang, nach einer Datei und nach den Einstellungen)."""
+        import keys
+        settings = self._settings
+        self._loading = True
+        medium = settings.get(MEDIUM_SETTING)
+        self._media[medium if medium in self._media else "both"].set_active(True)
+        current = settings.get("key_format", keys.DEFAULT_FORMAT)
+        self._key_format.set_selected(keys.FORMAT_KEYS.index(current) if current in keys.FORMAT_KEYS else 0)
+        folder = setting_value(settings, "library_folder")
+        self._managed.set_active(bool(folder))
+        self._library.set_text(folder)
+        for part, key, entry, find in self._path_entries:
+            entry.set_text(setting_value(settings, key) or (find_path(find) if find else ""))
+        if isinstance(settings.get(SETTING), list):
+            chosen = [p for p in PARTS if used(settings, p)]
+        else:                                   # noch nie gewählt: Gefundenes und schon Eingetragenes
+            chosen = default_parts(self.medium(), self._detected + [
+                part for part, key, _e, _f in self._path_entries if setting_value(settings, key)])
+        for key, check in self._parts.items():
+            check.set_active(key in chosen)
+        for part, check in self._autos.items():
+            setting, _on, off, _text = AUTO_ROWS[part]
+            current = settings.get(setting)
+            check.set_active(current != off if current is not None else AUTO_DEFAULT_ON.get(part, False))
+        self._wish = main_source(settings)
+        self._loading = False
+        self._show_sources()
+
+    def medium(self):
+        return next((key for key, check in self._media.items() if check.get_active()), "both")
+
+    def parts(self):
+        return [key for key, check in self._parts.items() if check.get_active()]
+
+    def result(self):
+        import keys
+        parts = set(self.parts())
+        result = values(self.medium(), parts, keys.FORMAT_KEYS[self._key_format.get_selected()], self._settings)
+        folder = os.path.expanduser(self._library.get_text().strip())
+        managed = self._managed.get_active() and bool(folder)
+        result.update({"library_folder": folder if managed else "", "copy_on_import": managed})
+        result.update(path_values([(key, entry.get_text()) for part, key, entry, _f in self._path_entries
+                                   if part in parts]))
+        for part, check in self._autos.items():
+            if part in parts:
+                setting, on, off, _text = AUTO_ROWS[part]
+                current = self._settings.get(setting)
+                kept = current if current not in (None, off) else on        # z. B. „ohne Fenster abgleichen“
+                result[setting] = kept if check.get_active() else off
+        if self._source is not None and len(self._source_programs()) > 1 \
+                and self._source != main_source(self._settings):
+            _table, ignore, _conflicts = fieldsources.load(self._settings)
+            result.update(fieldsources.dump(fieldsources.only(self._source), ignore))
+        return result
+
+    # ---------- Hauptquelle ----------
+    def _source_programs(self):
+        return [part for part in self.parts() if part in MAIN_SOURCES]
+
+    def _show_sources(self):
+        """Auswahl nach den angehakten Programmen; ein abgewähltes Programm kann nicht Hauptquelle sein."""
+        programs = self._source_programs()
+        self._source_box.set_visible(len(programs) > 1)
+        mixed = main_source(self._settings) is None                 # nur dann gibt es „je Feld verschieden“
+        self._source_keys = [*([None] if mixed else []), *programs, fieldsources.OURS]
+        self._source = self._wish if self._wish in self._source_keys else None if mixed else fieldsources.OURS
+        titles = {None: "je Feld verschieden", fieldsources.OURS: "keines, Back2Back behält seine Werte", **PART_TITLES}
+        self._loading = True
+        self._source_drop.set_model(Gtk.StringList.new([titles[key] for key in self._source_keys]))
+        self._source_drop.set_selected(self._source_keys.index(self._source))
+        self._loading = False
+        self._explain_source()
+
+    def _on_source(self, *_a):
+        index = self._source_drop.get_selected()
+        if not self._loading and index < len(self._source_keys):
+            self._wish = self._source = self._source_keys[index]
+            self._explain_source()
+
+    def _explain_source(self):
+        if self._source is None:
+            text = "Es gilt, was unter Einstellungen → Quellen steht (am Anfang eine Vorgabe je Feld)."
+        elif self._source == fieldsources.OURS:
+            text = "Die Programme füllen nur Lücken und überschreiben nichts."
+        else:
+            text = f"{PART_TITLES[self._source]} überschreibt beim Abgleich, was es kennt. Die anderen füllen Lücken."
+        self._source_note.set_label(text)
 
     def _path_row(self, entry, kind):
         box = Gtk.Box(spacing=6)
@@ -343,61 +491,91 @@ class SetupWindow(Gtk.Window):
                 entry.set_text(gfile.get_path())
         (dialog.select_folder if kind == "folder" else dialog.open)(self, None, done)
 
-    def _show_paths(self):
-        """Nur die Zeilen der angehakten Programme zeigen."""
-        parts = set(self.parts())
-        for part, widgets in self._path_widgets.items():
-            for widget in widgets:
-                widget.set_visible(part in parts)
+    # ---------- Einstellungen aus einer Datei ----------
+    def _choose_file(self):
+        import settingsdialog
+        self._report("")
+        settingsdialog.load(self, self._settings, lambda *a: self._take(*a, review=False), self._report,
+                            on_review=lambda *a: self._take(*a, review=True))
 
-    def _fill_service_buttons(self):
-        while self._service_box.get_first_child() is not None:
-            self._service_box.remove(self._service_box.get_first_child())
-        parts = set(self.parts())
-        shown = 0
-        if self._open_settings is not None:
-            for part, title in SERVICES:
-                if part not in parts:
-                    continue
-                ready = self._service_ready(part)
-                button = Gtk.Button(label=f"{title} einrichten " + ("✓" if ready else "…"))
-                button.connect("clicked", lambda _b, p=part: self._configure(p))
-                self._service_box.append(button)
-                shown += 1
-        self._service_title.set_visible(shown > 0)
+    def _report(self, text):
+        self._error.set_label(text)
+        self._error.set_visible(bool(text))
 
-    def _configure(self, part):
-        """Einrichtung sichern (Assistent bleibt offen), Einstellungen auf der Seite des Dienstes
-        öffnen; nach dem Sichern dort die letzte Seite auffrischen."""
-        self._on_done(self.result())
-        self._open_settings(self, part, self._refresh_summary)
+    def _take(self, groups, chosen, review):
+        error = self._take_file(groups, chosen)
+        if error:
+            self._report(error)
+        elif review:                            # die Seiten zeigen jetzt die Werte aus der Datei
+            self._load()
+            self._go(1)
+        else:
+            self._finish(skip=True)
 
-    def _refresh_summary(self):
-        self._summary.set_label(self.summary())
-        self._fill_service_buttons()
-        self._fill_sync_buttons()
-
-    def _fill_sync_buttons(self):
-        while self._sync_box.get_first_child() is not None:
-            self._sync_box.remove(self._sync_box.get_first_child())
-        if self._start_sync is None:
-            self._sync_title.set_visible(False)
-            return
+    # ---------- Letzte Seite ----------
+    def tasks(self):
+        """[(Programmteil, Titel, Stand, Knopf, Aktion)] für den ersten Abgleich, die Hauptquelle zuerst."""
         parts, values_ = set(self.parts()), self.result()
-        shown = 0
-        for part, label in FIRST_SYNC:
+        paths = {part: values_.get(key, "") for part, key, _e, _f in self._path_entries}
+        rows = []
+        for part in sorted(FIRST_SYNC, key=lambda p: p != self._source):
             if part not in parts:
                 continue
-            key = next((k for p, k, *_r in PATH_ROWS if p == part), None)
-            has_path = (part == "mixxx" and find_path("mixxx")) or self._service_ready(part) or (
-                key and setting_value(values_, key))
-            if not has_path:
-                continue
-            button = Gtk.Button(label=label + (" ✓" if part in self._synced else " …"))
-            button.connect("clicked", lambda _b, p=part: self._run_sync(p))
-            self._sync_box.append(button)
-            shown += 1
-        self._sync_title.set_visible(shown > 0)
+            title = PART_TITLES[part]
+            if part in dict(SERVICES):
+                ready, state, button, action = self._service_ready(part), "Anmeldung fehlt", "Einrichten …", self._configure
+                if self._open_settings is None and not ready:
+                    continue
+            else:
+                path = paths.get(part, "")
+                ready = os.path.exists(path)
+                state = f"nicht gefunden: {path}" if path else (
+                    "noch kein Ordner gewählt" if part == "purchases" else "noch keine Datei gewählt")
+                button, action = "Wählen …", lambda _part: self._go(-1)
+            if ready:
+                if self._start_sync is None:
+                    continue
+                state = "Abgleich war schon offen" if part in self._synced else "bereit"
+                button = "Übernehmen …" if part == "purchases" else "Abgleichen …"
+                action = self._run_sync
+            rows.append((part, title, state, button, action))
+        return rows
+
+    def _refresh_summary(self):
+        while self._tasks.get_first_child() is not None:
+            self._tasks.remove(self._tasks.get_first_child())
+        self.task_buttons = {}
+        for part, title, state, label, action in self.tasks():
+            row = Gtk.Box(spacing=12, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            text.append(Gtk.Label(label=title + ("  (Vorrang)" if part == self._source else ""), xalign=0))
+            text.append(self._dim(state))
+            row.append(text)
+            button = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
+            button.connect("clicked", lambda _b, action=action, part=part: action(part))
+            row.append(button)
+            self.task_buttons[part] = button
+            self._tasks.append(Gtk.ListBoxRow(child=row, activatable=False))
+        shown = bool(self.task_buttons)
+        self._tasks.set_visible(shown)
+        self._tasks_note.set_label("Jeder Abgleich zeigt vorher, was er ändern würde. Du kannst ihn auch später "
+                                   "über das Menü Abgleich starten." if shown else
+                                   "Hier ist nichts mehr zu tun. Tracks kommen über das Menü oder durch Hineinziehen "
+                                   "in die Mediathek.")
+        hidden = [PART_TITLES[p] for p in PARTS if p not in self.parts()]
+        self._summary.set_label(
+            f"Ausgeblendet: {', '.join(hidden)}. Wieder einblenden: Einstellungen → Anzeige → Experteneinstellungen "
+            "oder dieser Assistent (Menü Hilfe)." if hidden else "")
+
+    def _configure(self, page):
+        """Einrichtung sichern (Assistent bleibt offen) und die Einstellungen auf dieser Seite öffnen;
+        nach dem Sichern dort zeigt der Assistent den neuen Stand."""
+        self._on_done(self.result())
+        self._open_settings(self, page, self._reload)
+
+    def _reload(self):
+        self._load()
+        self._refresh_summary()
 
     def _run_sync(self, part):
         """Einrichtung sichern, Assistent ausblenden und den Abgleich starten; sobald dessen
@@ -437,19 +615,20 @@ class SetupWindow(Gtk.Window):
         GLib.timeout_add(500, check)
 
     # ---------- Ablauf ----------
-    def medium(self):
-        return next((key for key, check in self._media.items() if check.get_active()), "both")
-
-    def parts(self):
-        return [key for key, check in self._parts.items() if check.get_active()]
-
     def _on_medium(self, check):
-        if not check.get_active() or self._touched or not hasattr(self, "_parts"):
+        if self._loading or not check.get_active() or self._touched:
             return
         wanted = default_parts(self.medium(), self._detected)
+        self._loading = True                    # das sind keine Änderungen von Hand
         for key, box in self._parts.items():
             box.set_active(key in wanted)
-        self._touched = False                  # das waren keine Änderungen von Hand
+        self._loading = False
+        self._show_sources()
+
+    def _on_part(self, _check):
+        if not self._loading:
+            self._touched = True
+            self._show_sources()
 
     def _go(self, step):
         index = self._steps.index(self._stack.get_visible_child_name()) + step
@@ -457,48 +636,16 @@ class SetupWindow(Gtk.Window):
             self._finish()
             return
         name = self._steps[max(0, index)]
-        if name == "paths":
-            self._show_paths()
         if name == "summary":
             self._refresh_summary()
         self._stack.set_visible_child_name(name)
         self._update_buttons()
 
     def _update_buttons(self):
-        name = self._stack.get_visible_child_name()
-        self._back.set_sensitive(name != self._steps[0])
-        self._next.set_label("Fertig" if name == self._steps[-1] else "Weiter")
-
-    def summary(self):
-        parts = self.parts()
-        medium = dict(MEDIA)[self.medium()]
-        hidden = [PART_TITLES[p] for p in PARTS if p not in parts]
-        lines = [f"Medium: {medium}",
-                 "Genutzt: " + (", ".join(PART_TITLES[p] for p in parts) or "keine weiteren Programme")]
-        if hidden:
-            lines.append("Ausgeblendet: " + ", ".join(hidden))
-        lines.append("")
-        lines.append("Ausgeblendete Teile lassen sich in den Einstellungen unter Anzeige → "
-                     "Experteneinstellungen einzeln wieder einblenden. Dort startet auch dieser "
-                     "Assistent erneut.")
-        return "\n".join(lines)
-
-    def result(self):
-        import os
-        import keys
-        parts = set(self.parts())
-        result = values(self.medium(), parts, keys.FORMAT_KEYS[self._key_format.get_selected()])
-        folder = os.path.expanduser(self._library.get_text().strip())
-        managed = self._managed.get_active() and bool(folder)
-        result.update({"library_folder": folder if managed else "", "copy_on_import": managed})
-        entries = [(key, entry.get_text()) for (key, entry), (part, *_r) in zip(self._path_entries, PATH_ROWS)
-                   if part in parts]
-        result.update(path_values(entries))
-        for part, check in self._autos.items():
-            if part in parts:
-                setting, on, off, _text = AUTO_ROWS[part]
-                result[setting] = on if check.get_active() else off
-        return result
+        index = self._steps.index(self._stack.get_visible_child_name())
+        self._bar.set_visible(index > 0)        # die Startseite hat eigene Knöpfe
+        self._step.set_label(f"Schritt {index} von {len(self._steps) - 1}")
+        self._next.set_label("Fertig" if index == len(self._steps) - 1 else "Weiter")
 
     def _finish(self, skip=False):
         if self._finished:

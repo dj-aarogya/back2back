@@ -2197,17 +2197,18 @@ def on_activate(app):
                           on_setup=open_setup, on_import=take_file, notice=notice).present()
 
     def open_setup():
-        """Einrichtungs-Assistent (firstrun): Medium, genutzte Programme, Tonart."""
+        """Einrichtungs-Assistent (firstrun): Einstellungen aus einer Datei oder Schritt für Schritt."""
         def done(values):
+            before = dict(settings)
             settings.update(values)
-            if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
-                keys.set_format(settings.get("key_format"))
-                browser.refresh_keys()
-                notify_decks()
-            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
-            browser.set_organize_enabled(bool(settings.get("library_folder")))
-            fill_menus()
+            show_settings(before)
             schedule_save()
+
+        def take_file(groups, chosen):
+            try:
+                import_settings(groups, chosen)
+            except OSError as err:                              # Sicherung ging nicht: nichts geändert
+                return f"Nicht übernommen, die Sicherung des jetzigen Stands ist fehlgeschlagen: {err}"
 
         first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
                       "itunes": "sync_itunes", "tidal": "sync_tidal", "navidrome": "sync_navidrome",
@@ -2225,7 +2226,7 @@ def on_activate(app):
         firstrun.SetupWindow(
             win, settings, done, start_sync=first_sync_of,
             open_settings=lambda window, tab, after: open_preferences(tab=tab, parent=window, after=after),
-            service_ready=lambda part: part in ready and ready[part]()).present()
+            service_ready=lambda part: part in ready and ready[part](), take_file=take_file).present()
 
     def import_files(_button=None):
         dialog = Gtk.FileDialog(title="Audiodateien importieren")

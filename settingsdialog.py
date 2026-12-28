@@ -8,13 +8,13 @@ import settingsfile
 
 class SettingsFileWindow(Gtk.Window):
     """groups: [settingsfile.Group] beim Übernehmen, None beim Exportieren (alle Gruppen).
-    on_ok(Schlüssel der gewählten Gruppen) nach dem Bestätigen."""
+    on_ok(Schlüssel der gewählten Gruppen) nach dem Bestätigen; on_review(ebenso): zweiter Knopf im
+    Einrichtungs-Assistenten, danach die Seiten prüfen."""
 
-    def __init__(self, parent, on_ok, groups=None, name="", warning=""):
+    def __init__(self, parent, on_ok, groups=None, name="", warning="", on_review=None):
         importing = groups is not None
         super().__init__(title="Einstellungen importieren" if importing else "Einstellungen exportieren",
                          transient_for=parent, modal=True, default_width=560)
-        self._on_ok = on_ok
         self.checks = {}
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16,
                       margin_start=16, margin_end=16)
@@ -45,10 +45,14 @@ class SettingsFileWindow(Gtk.Window):
             box.append(self._text(warning))
         cancel = Gtk.Button(label="Abbrechen")
         cancel.connect("clicked", lambda _b: self.close())
-        self.ok = Gtk.Button(label="Übernehmen" if importing else "Exportieren …", css_classes=["suggested-action"])
-        self.ok.connect("clicked", self._confirm)
+        self.ok = Gtk.Button(label="Exportieren …" if not importing else
+                             "Übernehmen und fertig" if on_review else "Übernehmen", css_classes=["suggested-action"])
+        self.ok.connect("clicked", self._confirm, on_ok)
+        self.review = Gtk.Button(label="Übernehmen und prüfen", visible=on_review is not None)
+        self.review.connect("clicked", self._confirm, on_review)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         buttons.append(cancel)
+        buttons.append(self.review)
         buttons.append(self.ok)
         box.append(buttons)
         self.set_child(box)
@@ -70,12 +74,13 @@ class SettingsFileWindow(Gtk.Window):
         return [key for key, check in self.checks.items() if check.get_active()]
 
     def _update(self, *_a):
-        self.ok.set_sensitive(bool(self.chosen()))
+        for button in (self.ok, self.review):
+            button.set_sensitive(bool(self.chosen()))
 
-    def _confirm(self, _button):
+    def _confirm(self, _button, then):
         chosen = self.chosen()
         self.close()
-        self._on_ok(chosen)
+        then(chosen)
 
 
 def _dialog(title):
@@ -107,8 +112,8 @@ def export(parent, settings, report):
     SettingsFileWindow(parent, save).present()
 
 
-def load(parent, settings, take, report, warning=""):
-    """Datei wählen, Gruppen wählen; take([Group], gewählte Schlüssel) übernimmt."""
+def load(parent, settings, take, report, warning="", on_review=None):
+    """Datei wählen, Gruppen wählen; take([Group], gewählte Schlüssel) übernimmt, on_review ebenso (siehe oben)."""
     def done(dlg, result):
         try:
             gfile = dlg.open_finish(result)
@@ -119,6 +124,7 @@ def load(parent, settings, take, report, warning=""):
         except settingsfile.SettingsError as err:
             report(str(err))
             return
+        review = on_review and (lambda chosen: on_review(groups, chosen))
         SettingsFileWindow(parent, lambda chosen: take(groups, chosen), groups, gfile.get_basename(),
-                           warning).present()
+                           warning, review).present()
     _dialog("Einstellungen importieren").open(parent, None, done)

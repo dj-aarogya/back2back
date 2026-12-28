@@ -118,6 +118,9 @@ class Scenarios(unittest.TestCase):
         self.play("settings_file", navidrome_url="https://a", navidrome_auth={"salt": "s", "token": "geheim"},
                   discogs_token="geheim")
 
+    def test_setup_assistant(self):
+        self.play("setup_assistant", hidden_sources=["cd"], default_format="cd", traktor_auto="auto")
+
     def test_edit_cues(self):
         self.play("edit_cues")
 

@@ -217,6 +217,11 @@ def derive(settings):
     return table, ignore, conflicts
 
 
+def only(source):
+    """Die Tabelle mit einer Hauptquelle für alles, was sie liefert (OURS: keine)."""
+    return {f: source if provides(source, f) else OURS for f in ALL_FIELDS}
+
+
 class Policy:
     """Die Regeln einer Quelle für einen Abgleich (für externalsync.plan_…)."""
 
