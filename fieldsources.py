@@ -51,10 +51,16 @@ TRACK_GROUPS = (
     ("DJ-Daten", (
         ("dj", "BPM, Raster und Cues"), ("musical_key", "Tonart"))),
 )
-COPY_ROWS = (("label", "Label"), ("catalog_number", "Katalognummer"), ("date_released", "Erschienen (Ausgabe)"),
-             ("date_purchased", "Kaufdatum"), ("merchant", "Händler"),
-             ("media_condition", "Zustand Tonträger"), ("sleeve_condition", "Zustand Hülle"),
-             ("location", "Standort"), ("note", "Notiz"))
+COPY_ROW_GROUPS = (
+    ("Ausgabe", (
+        ("label", "Label"), ("catalog_number", "Katalognummer"), ("date_released", "Erschienen (Ausgabe)"))),
+    ("Kauf", (
+        ("date_purchased", "Kaufdatum"), ("merchant", "Händler"))),
+    ("Zustand und Standort", (
+        ("media_condition", "Zustand Tonträger"), ("sleeve_condition", "Zustand Hülle"),
+        ("location", "Standort"), ("note", "Notiz"))),
+)
+COPY_ROWS = tuple(row for _t, rows in COPY_ROW_GROUPS for row in rows)
 COPY_FIELDS = tuple(name for name, _l in COPY_ROWS)
 TRACK_FIELDS = tuple(name for _t, rows in TRACK_GROUPS for name, _l in rows)
 ALL_FIELDS = TRACK_FIELDS + tuple(f"{group}.{name}" for group, _t in COPY_GROUPS for name in COPY_FIELDS)

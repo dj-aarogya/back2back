@@ -726,6 +726,48 @@ def cue_lists_grow(app):
     yield lambda: memory.get_height() < heights[-1] / 2 or memory.get_height() == heights[1]
 
 
+def sources_page(app):
+    """Einstellungen → Quellen → Exemplare: je Gruppe eine Quelle für Tonträger und eine für Dateien. Danach der
+    Dateidialog im Track-Editor: Er beginnt bei der eingetragenen Datei."""
+    app.function("open_preferences")(tab="sources")
+    page = yield lambda: next(iter(app.objects("SourcesPage")), None)
+    page.tabs["copies"].set_active(True)
+
+    def group(field):
+        return next(g for g in page._groups if field in g["fields"])
+
+    def choose(chosen, source):
+        chosen["drop"].set_selected(chosen["sources"].index(source))
+
+    vinyl, files = group("physical.label"), group("file.label")
+    assert not vinyl["expander"].get_expanded() and "discogs" not in files["sources"], files["sources"]
+    choose(vinyl, "discogs")
+    assert all(page._table[f"physical.{n}"] == "discogs" for n in ("label", "catalog_number", "date_released"))
+    assert page._table["file.label"] == "ours" and page._table["physical.merchant"] == "ours"
+    drop, known = page._choices["physical.label"]                   # einzeln anders: gemischt
+    drop.set_selected(known.index("itunes"))
+    assert page._state(vinyl) is None and vinyl["drop"].get_selected() == len(vinyl["sources"])
+    choose(vinyl, "ours")
+    assert set(page._table.values()) == {"ours"}, page._table
+    page.get_root().close()
+
+    from gi.repository import Gtk
+    asked = []
+    Gtk.FileDialog.open = lambda dialog, *_a: asked.append(dialog)
+    track = app.library[1]
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    entry = next(w for f, w, _i in window._form._fields if f.name == "path")
+    for path in (track.path, app.path("weg/fehlt.wav"), ""):
+        entry.set_text(path)
+        window._form._on_browse(None, entry)
+    assert asked[0].get_initial_folder().get_path() == app.folder        # GTK merkt sich Ordner und Namen getrennt
+    assert asked[0].get_initial_name() == os.path.basename(track.path)
+    assert asked[1].get_initial_folder().get_path() == app.folder and asked[2].get_initial_folder() is None
+    window.close()
+    yield lambda: app.window("TrackEditor") is None
+
+
 def edit_cues(app):
     """Cues und Loops im Reiter „Raster und Cues“ setzen, umbenennen, versetzen und löschen (Beats: 0,1 + n · 0,5 s)."""
     from models import Cue

@@ -5,7 +5,7 @@ from collections import namedtuple
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gtk, Gdk, Gio, GLib
 
 import beatgrid
 import coverinput
@@ -440,6 +440,14 @@ class FieldForm(Gtk.Grid):
 
     def _on_browse(self, button, entry):
         dialog = Gtk.FileDialog(title="Audiodatei wählen")
+        path = entry.get_text().strip()
+        if os.path.isfile(path):
+            dialog.set_initial_file(Gio.File.new_for_path(path))
+        elif os.path.isabs(path):                       # Datei fehlt: der nächste Ordner, den es noch gibt
+            while not os.path.isdir(path) and os.path.dirname(path) != path:
+                path = os.path.dirname(path)
+            if os.path.isdir(path):                     # unter Windows kann das ganze Laufwerk fehlen
+                dialog.set_initial_folder(Gio.File.new_for_path(path))
 
         def done(dlg, result):
             try:

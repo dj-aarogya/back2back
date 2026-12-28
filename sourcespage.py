@@ -1,7 +1,7 @@
 """Einstellungsseite „Quellen“: je Attribut die Hauptquelle, dazu Ausnahmen (Regeln in fieldsources.py).
 
-Gegliedert wie der Track-Editor: Reiter „Track“ (in Gruppen) und „Exemplare“ (getrennt nach
-Tonträgern und Dateien). Zur Wahl stehen nur genutzte Quellen, die das Attribut kennen."""
+Gegliedert wie der Track-Editor: Reiter „Track“ und „Exemplare“ (getrennt nach Tonträgern und Dateien), beide
+in Gruppen, die sich auf einmal oder einzeln einstellen lassen. Zur Wahl stehen nur genutzte Quellen, die das Attribut kennen."""
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GObject, Gtk
@@ -191,27 +191,54 @@ class SourcesPage(Gtk.Box):
 
     def _copies_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=6)
-        grid = Gtk.Grid(row_spacing=4, column_spacing=12)
+        # Spalten der Gruppen und der aufgeklappten Zeilen stehen genau untereinander
+        widths = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _group in fs.COPY_GROUPS]
+
+        def add(row, column, widget):
+            widths[column].add_widget(widget)
+            row.append(widget)
+
+        heads = Gtk.Box(spacing=12)
+        heads.append(Gtk.Box(hexpand=True))
         for column, (_group, title) in enumerate(fs.COPY_GROUPS):
-            grid.attach(_label(title, css_classes=["heading"]), 2 + column, 0, 1, 1)
-        for row, (name, text) in enumerate(fs.COPY_ROWS, 1):
-            if all(len(self._sources_for(f"{group}.{name}")) < 2 for group, _title in fs.COPY_GROUPS):
-                continue                                 # keine genutzte Quelle kennt das Attribut
-            grid.attach(_label(text, hexpand=True), 0, row, 1, 1)
-            extra = self._exceptions([(name, "")])
-            if extra is not None:
-                grid.attach(extra, 1, row, 1, 1)
-            for column, (group, _title) in enumerate(fs.COPY_GROUPS):
-                field = f"{group}.{name}"
-                if len(self._sources_for(field)) > 1:
-                    grid.attach(self._choice(field), 2 + column, row, 1, 1)
+            add(heads, column, Gtk.Label(label=title, xalign=0, css_classes=["dim-label"]))
+        box.append(heads)
+        for title, rows in fs.COPY_ROW_GROUPS:
+            fields = [[f"{group}.{name}" for name, _l in rows if len(self._sources_for(f"{group}.{name}")) > 1]
+                      for group, _title in fs.COPY_GROUPS]
+            if not any(fields):
+                continue                                 # keine genutzte Quelle kennt etwas davon
+            single = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=18, margin_top=4)
+            for name, text in rows:
+                if not any(f"{group}.{name}" in known for (group, _t), known in zip(fs.COPY_GROUPS, fields)):
+                    continue
+                row = Gtk.Box(spacing=12)
+                row.append(_label(text, hexpand=True))
+                extra = self._exceptions([(name, "")])
+                if extra is not None:
+                    row.append(extra)
+                for column, (group, _title) in enumerate(fs.COPY_GROUPS):
+                    field = f"{group}.{name}"
+                    add(row, column, self._choice(field) if field in fields[column] else Gtk.Box())
+                single.append(row)
+            head = Gtk.Box(spacing=12)
+            head.append(_label(title, hexpand=True, css_classes=["heading"]))
+            expander, first = Gtk.Expander(label="Einzeln", child=single), len(self._groups)
+            for column, (_group, kind) in enumerate(fs.COPY_GROUPS):
+                add(head, column, self._group_choice(f"{title} ({kind})", fields[column]) if fields[column]
+                    else Gtk.Box())
+            for group in self._groups[first:]:
+                group["expander"] = expander
+            expander.set_expanded(any(self._state(group) is None for group in self._groups[first:]))
+            box.append(head)
+            box.append(expander)
         extra = self._exceptions([("copies", "")])
         if extra is not None:
-            text = _label("Fehlende Exemplare anlegen (Composer)", hexpand=True)
-            grid.attach(text, 0, len(fs.COPY_ROWS) + 1, 1, 1)
-            grid.attach(extra, 1, len(fs.COPY_ROWS) + 1, 1, 1)
-            extra.bind_property("visible", text, "visible", GObject.BindingFlags.SYNC_CREATE)
-        box.append(grid)
+            row = Gtk.Box(spacing=12)
+            row.append(_label("Fehlende Exemplare anlegen (Composer)", hexpand=True))
+            row.append(extra)
+            extra.bind_property("visible", row, "visible", GObject.BindingFlags.SYNC_CREATE)
+            box.append(row)
         box.append(_label("Hat ein Track mehrere Pressungen und ist unklar, welche die Quelle meint, bleiben sie, "
                           "wie sie sind; die Vorschau nennt sie. Den Status eines Exemplars ändert kein "
                           "Abgleich.", css_classes=["dim-label"]))

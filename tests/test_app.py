@@ -111,6 +111,9 @@ class Scenarios(unittest.TestCase):
     def test_cue_lists_grow(self):
         self.play("cue_lists_grow")
 
+    def test_sources_page(self):
+        self.play("sources_page")
+
     def test_edit_cues(self):
         self.play("edit_cues")
 

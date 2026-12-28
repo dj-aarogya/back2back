@@ -143,8 +143,8 @@ verfügbar.
   eine gleiche Kopie liegt; Übersprungenes und schon Vorhandenes bleibt liegen. Endgültig gelöscht wird nichts.
 
 **Abgleich**
-- **Quellen**: je Attribut (Bewertung, Tonart, Label …) eine Hauptquelle wählen, bei Exemplaren getrennt
-  nach Tonträgern und Dateien. Die Hauptquelle überschreibt, die anderen füllen nur Lücken. Von Hand
+- **Quellen**: je Attribut (Bewertung, Tonart, Label …) eine Hauptquelle wählen, ganze Gruppen auf einmal
+  oder einzeln, bei Exemplaren getrennt nach Tonträgern und Dateien. Die Hauptquelle überschreibt, die anderen füllen nur Lücken. Von Hand
   Geändertes bleibt, bis die Hauptquelle ihren Wert selbst ändert; die Vorschau zeigt solche Abweichungen.
 - **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
 - Zuordnung bei Rekordbox, Traktor und iTunes: nach Pfad, gemerkter Kennung, Album, Titel, Artist und Dauer. Je Track gilt
