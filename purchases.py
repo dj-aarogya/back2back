@@ -1,8 +1,7 @@
-"""Käufe aus Download-Ordnern übernehmen (Beatport, Bandcamp, Tidal).
+"""Käufe übernehmen: neue Dateien aus dem Import-Ordner (siehe importfolder.py) ohne Tonträger.
 
-Für jeden Shop kann in den Einstellungen ein Download-Ordner stehen. Neue Audiodateien dort
-werden als Kauf übernommen: ein Exemplar „File“ im Besitz mit dem Shop als Händler und dem
-Dateidatum als Kaufdatum. Steht derselbe Track gesucht auf der Wunschliste (gleiche ISRC, sonst
+Aus jeder wird ein Exemplar „File“ im Besitz mit dem Dateidatum als Kaufdatum und, wenn bekannt, dem Shop
+als Händler. Steht derselbe Track gesucht auf der Wunschliste (gleiche ISRC, sonst
 gleicher Artist und Titel), wird dessen Exemplar „Gesucht“ zum Kauf, statt einen neuen Track
 anzulegen. Liegt er schon in der Mediathek (gleiche ISRC oder Artist, Titel und Dauer), wird nur
 das Exemplar um Händler und Kaufdatum ergänzt, wenn diese fehlen.
@@ -19,12 +18,11 @@ import os
 import re
 import zipfile
 
-from importer import AUDIO_SUFFIXES, collect_audio_files
+from importer import AUDIO_SUFFIXES
 from models import Copy
 
 SHOPS = (("beatport", "Beatport"), ("bandcamp", "Bandcamp"), ("tidal", "Tidal"))
-SHOP_NAMES = dict(SHOPS)
-SETTING = "purchase_folders"          # {Shop: Ordner}
+SETTING = "purchase_folders"          # {Shop: Ordner}, aus früheren Fassungen
 AUTO_SETTING = "purchase_auto"        # beim Start übernehmen
 IMAGE_SUFFIXES = ("jpg", "jpeg", "png")
 DURATION_TOLERANCE = 3                # Sekunden: gleicher Track schon in der Mediathek
@@ -48,19 +46,7 @@ def save_seen(path, seen):
     os.replace(tmp, path)
 
 
-def folders_from(settings):
-    """[(Shop, Ordner)] der eingetragenen und vorhandenen Download-Ordner."""
-    raw = settings.get(SETTING)
-    raw = raw if isinstance(raw, dict) else {}
-    out = []
-    for key, _name in SHOPS:
-        folder = raw.get(key)
-        if isinstance(folder, str) and folder.strip() and os.path.isdir(os.path.expanduser(folder)):
-            out.append((key, os.path.expanduser(folder.strip())))
-    return out
-
-
-# ---------- Suchen ----------
+# ---------- Entpacken ----------
 def _safe_members(archive, target):
     """Einträge eines ZIP, die nach target entpackt werden dürfen (keine Pfade nach außen)."""
     root = os.path.realpath(target)
@@ -89,24 +75,6 @@ def extract_zip(path):
     except (OSError, zipfile.BadZipFile, RuntimeError):     # RuntimeError: verschlüsselt
         return None
     return target
-
-
-def find_new(folders, seen):
-    """Neue Dateien: [(Shop, Pfad)] und noch nicht entpackte ZIPs [(Shop, Pfad)]."""
-    files, zips = [], []
-    for shop, folder in folders:
-        for current, dirs, names in os.walk(folder):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-            for name in sorted(names):
-                path = os.path.join(current, name)
-                if path in seen or name.startswith("."):
-                    continue
-                if name.lower().endswith(".zip"):
-                    zips.append((shop, path))
-        for path in collect_audio_files([folder]):
-            if path not in seen:
-                files.append((shop, path))
-    return files, zips
 
 
 # ---------- Zuordnen ----------
@@ -159,7 +127,7 @@ def purchase_date(path):
 def purchase_copy(track, shop, date):
     """Exemplar „File“ im Besitz aus dem Kauf (Label und Katalognummer aus den Tags)."""
     tagged = track.copies[0] if track.copies else Copy()
-    return Copy(format="file", status="owned", merchant=SHOP_NAMES.get(shop, shop),
+    return Copy(format="file", status="owned", merchant=shop,
                 date_purchased=date, label=tagged.label, catalog_number=tagged.catalog_number,
                 date_released=tagged.date_released)
 
@@ -188,7 +156,7 @@ def complete(existing, shop, date):
         if copy.format == "file" and copy.status == "owned":
             if copy.merchant or copy.date_purchased:
                 return False
-            copy.merchant = SHOP_NAMES.get(shop, shop)
+            copy.merchant = shop
             copy.date_purchased = date
             existing.update_summary()
             return True

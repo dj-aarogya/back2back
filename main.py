@@ -27,6 +27,7 @@ import inventorydialogs
 import inventoryview
 import autolists
 import importer
+import importfolder
 import shortcuts
 import matching
 import storage
@@ -1348,44 +1349,56 @@ def on_activate(app):
 
         threading.Thread(target=work, daemon=True).start()
 
-    # ---- Käufe aus den Download-Ordnern (Beatport, Bandcamp, Tidal) ----
-    purchases_file = os.path.join(os.path.dirname(DATA_FILE), "kaeufe.json")
+    # ---- Import-Ordner: Käufe und Aufnahmen (importfolder.py) ----
+    data_folder = os.path.dirname(DATA_FILE)
+    taking = {"busy": False}
 
     def take_purchases(ask=True):
-        """Neue Dateien in den Download-Ordnern als Käufe übernehmen. ask: erst nachfragen und
-        auch melden, wenn nichts Neues da ist (sonst nur melden, was übernommen wurde)."""
-        folders = purchases.folders_from(settings)
-        if not folders:
+        """Neue Dateien im Import-Ordner übernehmen. ask: erst nachfragen und auch melden, wenn nichts
+        Neues da ist (sonst nur melden, was übernommen wurde)."""
+        title = "Import-Ordner übernehmen"
+        if taking["busy"]:
             if ask:
-                show_info("Neue Käufe übernehmen",
-                          "Bitte zuerst in den Einstellungen („Abgleich → Download-Ordner“) mindestens einen "
-                          "Download-Ordner wählen.")
+                show_info(title, "Die Übernahme läuft gerade.")
+            return GLib.SOURCE_REMOVE
+        places = importfolder.sources(settings)
+        if not places:
+            if ask:
+                show_info(title, "Bitte zuerst in den Einstellungen („Abgleich → Import-Ordner“) den Ordner wählen.")
                 open_preferences(tab="purchases")
             return GLib.SOURCE_REMOVE
-        seen = purchases.load_seen(purchases_file)
-        files, zips = purchases.find_new(folders, seen)
+        base = settings.get("library_folder", "")
+        seen = importfolder.load_seen(data_folder)
+        files, zips = importfolder.find_new(places, seen, base)
         if zips:
-            for _shop, path in zips:
+            for _rule, path in zips:
                 purchases.extract_zip(path)
                 seen.add(path)
-            files, _zips = purchases.find_new(folders, seen)
+            files, _zips = importfolder.find_new(importfolder.sources(settings), seen, base)
         if not files:
             remember_seen(seen)
             if ask:
-                show_info("Neue Käufe übernehmen", "In den Download-Ordnern ist nichts Neues.")
+                show_info(title, "Im Import-Ordner ist nichts Neues.")
             return GLib.SOURCE_REMOVE
         if not ask:
-            process_purchases(files, seen, announce=False)
+            process_import(files, seen, announce=False)
             return GLib.SOURCE_REMOVE
-        counts = {}
-        for shop, _path in files:
-            counts[shop] = counts.get(shop, 0) + 1
+        lines = [" · ".join(f"{label}: {n}" for label, n in importfolder.counts(files))]
+        unknown = importfolder.unknown_names(files, settings)
+        if unknown:
+            lines.append("Ohne Zuordnung (gelten als File ohne Händler): " + ", ".join(unknown[:8])
+                         + (" …" if len(unknown) > 8 else "")
+                         + ". Festlegen: Einstellungen → Import-Ordner.")
+        lines.append("„Übernehmen“ erfüllt passende Tracks der Wunschliste, gibt Tracks ohne Datei ihre Aufnahme "
+                     "und legt die übrigen neu an. „Als bekannt merken“ übernimmt nichts, z. B. für ältere "
+                     "Käufe, die schon anders in der Mediathek sind.")
+        if any(rule in importfolder.RECORDED for rule, _path in files):
+            lines.append(recordings.TAG_HINT)
+        if cleans_up():
+            lines.append("Übernommene Dateien kommen danach in den Papierkorb.")
         dialog = Gtk.AlertDialog()
-        dialog.set_message(f"{len(files)} neue Datei(en) in den Download-Ordnern")
-        dialog.set_detail(" · ".join(f"{purchases.SHOP_NAMES[k]}: {n}" for k, n in counts.items())
-                          + "\n\n„Übernehmen“ legt Käufe an (Händler = Shop, Kaufdatum = Dateidatum) "
-                          "und erfüllt passende Tracks der Wunschliste. „Als bekannt merken“ übernimmt "
-                          "nichts, z. B. für ältere Käufe, die schon anders in der Mediathek sind.")
+        dialog.set_message(f"{len(files)} neue Datei(en) im Import-Ordner")
+        dialog.set_detail("\n\n".join(lines))
         dialog.set_buttons(["Abbrechen", "Als bekannt merken", "Übernehmen"])
         dialog.set_cancel_button(0)
         dialog.set_default_button(2)
@@ -1396,48 +1409,60 @@ def on_activate(app):
             except GLib.Error:
                 return
             if choice == 1:
-                seen.update(path for _shop, path in files)
+                seen.update(path for _rule, path in files)
                 remember_seen(seen)
             elif choice == 2:
-                process_purchases(files, seen, announce=True)
+                process_import(files, seen, announce=True)
         dialog.choose(win, None, done)
         return GLib.SOURCE_REMOVE
+
+    def cleans_up():
+        return bool(settings.get(importfolder.CLEANUP_SETTING) and settings.get("copy_on_import")
+                    and settings.get("library_folder"))
 
     def remember_seen(seen):
         try:
-            purchases.save_seen(purchases_file, seen)
+            purchases.save_seen(importfolder.seen_file(data_folder), seen)
         except OSError as err:
-            print("Liste der übernommenen Käufe nicht gespeichert:", err)
+            print("Liste der übernommenen Dateien nicht gespeichert:", err)
 
-    taking = {"purchases": False}                               # Käufe laufen gerade (Aufnahmen warten)
-
-    def process_purchases(files, seen, announce):
+    def process_import(files, seen, announce):
         """Dateien lesen, zuordnen und kopieren im Hintergrund; danach im Hauptthread übernehmen."""
-        taking["purchases"] = True
-        shop_of = dict((path, shop) for shop, path in files)
+        if taking["busy"]:
+            return
+        taking["busy"] = True
+        rule_of = {path: rule for rule, path in files}
         base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
         exceptions = artistnames.exceptions_from(settings)
         save_covers = settings.get("save_covers", True)
-        wanted_tracks = [t for t in library.values() if t.has_wanted_copy()]
-        owned_tracks = [t for t in library.values() if not t.is_wanted()]
+        everything = list(library.values())
+        wanted_tracks = [t for t in everything if t.has_wanted_copy()]
+        owned_tracks = [t for t in everything if not t.is_wanted()]
 
         def work(progress, cancelled):
             result = importer.import_paths(
-                [path for _shop, path in files], library, default_format="file",
+                [path for _rule, path in files], library, default_format="file",
                 artist_exceptions=exceptions, save_covers=False, progress=progress, cancelled=cancelled)
-            steps, problems, new_tracks = [], list(result.problems), []
+            steps, problems, new_tracks, taken = [], list(result.problems), [], []
             for number, track in enumerate(result.new):
                 progress(f"Übernehme {number + 1} von {len(result.new)}: {track.artist} – {track.title}",
                          number / max(len(result.new), 1))
                 source = track.path
-                shop = shop_of.get(source, "")
+                kind, shop = importfolder.split(rule_of.get(source, "file"))
                 date = purchases.purchase_date(source)
-                wanted = purchases.find_wanted(track, wanted_tracks)
-                existing = None if wanted is not None else purchases.find_existing(
-                    track, owned_tracks + new_tracks)
-                if existing is not None:                        # schon da (z. B. früher von Hand importiert)
-                    steps.append(("complete", existing, track, shop, date))
-                    continue
+                if kind in importfolder.RECORDED:
+                    step, other = recordings.decide(track, everything + new_tracks, kind, taken)
+                    if step == "skip":
+                        steps.append(("skip", other, track, kind, shop, date))
+                        continue
+                else:
+                    other = purchases.find_wanted(track, wanted_tracks)
+                    step = "fulfil" if other is not None else "add"
+                    existing = None if other is not None else purchases.find_existing(
+                        track, owned_tracks + new_tracks)
+                    if existing is not None:                    # schon da (z. B. früher von Hand importiert)
+                        steps.append(("complete", existing, track, kind, shop, date))
+                        continue
                 if base:                                        # wie beim Import: in den Basis-Pfad
                     try:
                         dest = importer.copy_into_library(source, track, base)
@@ -1448,179 +1473,54 @@ def on_activate(app):
                             track.origin, track.path = source, dest
                 if save_covers:
                     importer.store_cover(source, track, base)
-                if wanted is not None:
-                    wanted_tracks.remove(wanted)                # nicht zweimal erfüllen
-                    steps.append(("fulfil", wanted, track, shop, date))
-                else:
+                if other is None:
                     new_tracks.append(track)
-                    steps.append(("add", None, track, shop, date))
+                else:                                           # nicht zweimal erfüllen bzw. zuordnen
+                    taken.append(other)
+                    if other in wanted_tracks:
+                        wanted_tracks.remove(other)
+                steps.append((step, other, track, kind, shop, date))
             return result, steps, problems
 
         def done(outcome, error):
-            taking["purchases"] = False
+            taking["busy"] = False
             if error is not None:
-                show_info("Käufe übernehmen fehlgeschlagen", str(error))
+                show_info("Import-Ordner übernehmen fehlgeschlagen", str(error))
                 return
-            finish_purchases(files, seen, announce, *outcome)
+            finish_import_folder(files, seen, announce, *outcome)
 
-        busy.run("Neue Käufe übernehmen", work, done)
+        busy.run("Import-Ordner übernehmen", work, done)
 
-    def finish_purchases(files, seen, announce, result, steps, problems):
-        added, fulfilled = [], []
-        duplicates, completed = 0, 0
-        for kind, other, track, shop, date in steps:
-            if kind == "complete":
+    def finish_import_folder(files, seen, announce, result, steps, problems):
+        added, fulfilled, attached, skipped, unclear, copied = [], [], [], [], [], []
+        duplicates, completed, recorded = 0, 0, 0
+        for step, other, track, kind, shop, date in steps:
+            if step == "complete":
                 duplicates += 1
                 completed += purchases.complete(other, shop, date)
-            elif kind == "fulfil":
+                continue
+            if step == "skip":
+                skipped.append((track, other))
+                continue
+            if step == "fulfil":
                 purchases.fulfil(other, track, shop, date)
                 fulfilled.append(other)
-            else:
-                track.copies = [purchases.purchase_copy(track, shop, date)]
-                track.update_summary()
-                if track.id in library:                         # inzwischen vergeben
-                    track.id = max(library) + 1
-                library[track.id] = track
-                added.append(track)
-        if result.cancelled:                                    # nicht gelesene Dateien bleiben „neu“
-            done_paths = {p for t in result.tracks for p in (t.path, t.origin) if p}
-            files = [(shop, path) for shop, path in files if path in done_paths]
-        seen.update(path for _shop, path in files)
-        remember_seen(seen)
-        if added or fulfilled or completed:
-            library_changed()
-        if not announce and not (added or fulfilled):
-            return
-        lines = [f"Neu in der Mediathek: {len(added)}",
-                 f"Von der Wunschliste gekauft: {len(fulfilled)}"]
-        lines += [f"  {t.artist} – {t.title}" for t in fulfilled[:10]]
-        if duplicates:
-            lines.append(f"Gleicher Track schon in der Mediathek (nicht doppelt angelegt): {duplicates}"
-                         + (f", davon {completed} um Händler und Kaufdatum ergänzt" if completed else ""))
-        known = len(files) - len(result.new)
-        if known:
-            lines.append(f"Schon in der Mediathek: {known}")
-        lines += problems[:5]
-        show_info("Neue Käufe übernommen" if announce else "Neue Käufe automatisch übernommen",
-                  "\n".join(lines))
-
-    # ---- Vinyl-Aufnahmen (recordings.py) ----
-    recordings_file = os.path.join(os.path.dirname(DATA_FILE), "vinyl-aufnahmen.json")
-
-    def take_recordings(ask=True):
-        """Neue Dateien im Vinyl-Aufnahmeordner übernehmen. ask: erst nachfragen und auch melden,
-        wenn nichts Neues da ist (sonst nur melden, was übernommen wurde)."""
-        if taking["purchases"]:                                  # erst die Käufe fertig werden lassen
-            GLib.timeout_add(1000, lambda: take_recordings(ask))
-            return GLib.SOURCE_REMOVE
-        folder = recordings.folder_from(settings)
-        if not folder:
-            if ask:
-                show_info("Vinyl-Aufnahmen übernehmen",
-                          "Bitte zuerst in den Einstellungen („Abgleich → Download-Ordner“) den "
-                          "Vinyl-Aufnahmeordner wählen.")
-                open_preferences(tab="purchases")
-            return GLib.SOURCE_REMOVE
-        seen = purchases.load_seen(recordings_file)
-        files = recordings.find_new(folder, seen)
-        if not files:
-            if ask:
-                show_info("Vinyl-Aufnahmen übernehmen", "Im Vinyl-Aufnahmeordner ist nichts Neues.")
-            return GLib.SOURCE_REMOVE
-        if not ask:
-            process_recordings(files, seen, announce=False)
-            return GLib.SOURCE_REMOVE
-        dialog = Gtk.AlertDialog()
-        dialog.set_message(f"{len(files)} neue Aufnahme(n) im Vinyl-Aufnahmeordner")
-        dialog.set_detail("„Übernehmen“ gibt passenden Vinyl-Tracks ohne Datei die Aufnahme und legt "
-                          "für die übrigen neue Vinyl-Tracks an. „Als bekannt merken“ übernimmt "
-                          "nichts.\n\n" + recordings.TAG_HINT)
-        dialog.set_buttons(["Abbrechen", "Als bekannt merken", "Übernehmen"])
-        dialog.set_cancel_button(0)
-        dialog.set_default_button(2)
-
-        def done(dlg, result):
-            try:
-                choice = dlg.choose_finish(result)
-            except GLib.Error:
-                return
-            if choice == 1:
-                seen.update(files)
-                remember_recordings(seen)
-            elif choice == 2:
-                process_recordings(files, seen, announce=True)
-        dialog.choose(win, None, done)
-        return GLib.SOURCE_REMOVE
-
-    def remember_recordings(seen):
-        try:
-            purchases.save_seen(recordings_file, seen)
-        except OSError as err:
-            print("Liste der übernommenen Vinyl-Aufnahmen nicht gespeichert:", err)
-
-    def process_recordings(files, seen, announce):
-        """Dateien lesen, zuordnen und kopieren im Hintergrund; danach im Hauptthread übernehmen."""
-        base = settings.get("library_folder", "") if settings.get("copy_on_import") else ""
-        exceptions = artistnames.exceptions_from(settings)
-        save_covers = settings.get("save_covers", True)
-        existing = list(library.values())
-
-        def work(progress, cancelled):
-            result = importer.import_paths(
-                files, library, default_format="vinyl", artist_exceptions=exceptions,
-                save_covers=False, progress=progress, cancelled=cancelled)
-            steps, problems, new_tracks = [], list(result.problems), []
-            for number, track in enumerate(result.new):
-                progress(f"Übernehme {number + 1} von {len(result.new)}: {track.artist} – {track.title}",
-                         number / max(len(result.new), 1))
-                kind, other = recordings.decide(track, existing + new_tracks)
-                if kind == "skip":
-                    steps.append(("skip", other, track))
-                    continue
-                source = track.path
-                if base:                                        # wie beim Import: in den Basis-Pfad
-                    try:
-                        dest = importer.copy_into_library(source, track, base)
-                    except OSError as err:
-                        problems.append(f"{os.path.basename(source)}: {err}")
-                    else:
-                        if dest != source:
-                            track.origin, track.path = source, dest
-                if save_covers:
-                    importer.store_cover(source, track, base)
-                if kind == "attach":
-                    existing.remove(other)                      # nicht zweimal zuordnen
-                    steps.append(("attach", other, track))
-                else:
-                    new_tracks.append(track)
-                    steps.append(("new", None, track))
-            return result, steps, problems
-
-        def done(outcome, error):
-            if error is not None:
-                show_info("Vinyl-Aufnahmen übernehmen fehlgeschlagen", str(error))
-                return
-            finish_recordings(files, seen, announce, *outcome)
-
-        busy.run("Vinyl-Aufnahmen übernehmen", work, done)
-
-    def finish_recordings(files, seen, announce, result, steps, problems):
-        attached, added, skipped, unclear = [], [], [], []
-        for kind, other, track in steps:
-            if kind == "attach":
-                recordings.attach(other, track)
+            elif step == "attach":
+                recordings.attach(other, track, kind)
                 attached.append(other)
-            elif kind == "new":
-                track.copies = [recordings.vinyl_copy(track)]
+            else:                                               # "add" (Kauf) oder "new" (Aufnahme)
+                track.copies = [recordings.recorded_copy(track, kind) if step == "new"
+                                else purchases.purchase_copy(track, shop, date)]
+                recorded += step == "new"
                 track.update_summary()
                 if track.id in library:                         # inzwischen vergeben
                     track.id = max(library) + 1
                 library[track.id] = track
                 added.append(track)
-        for kind, others, track in steps:                       # nach dem Anlegen: Ids stehen fest
-            if kind == "skip":
-                skipped.append(track)
-                unclear += [t.id for t in others if t.id in library and t.id not in unclear]
+            if track.origin:
+                copied.append((other or track, track.origin, track.path))
+        for _track, others in skipped:                          # nach dem Anlegen: Ids stehen fest
+            unclear += [t.id for t in others if t.id in library and t.id not in unclear]
         if unclear:
             folder = sl.import_folder(recordings.SYNC_KIND)
             before = sl.sync_lists(folder).get("ambiguous", []) if folder is not None else []
@@ -1628,29 +1528,79 @@ def on_activate(app):
                               {"ambiguous": before + [i for i in unclear if i not in before]})
         if result.cancelled:                                    # nicht gelesene Dateien bleiben „neu“
             done_paths = {p for t in result.tracks for p in (t.path, t.origin) if p}
-            files = [path for path in files if path in done_paths]
-        seen.update(files)
-        remember_recordings(seen)
-        if attached or added or unclear:
+            files = [(rule, path) for rule, path in files if path in done_paths]
+        seen.update(path for _rule, path in files)
+        remember_seen(seen)
+        if added or fulfilled or attached or completed or unclear:
             library_changed()
-        if not announce and not (attached or added or skipped):
-            return
-        lines = [f"Datei für vorhandene Vinyl-Tracks: {len(attached)}"]
-        lines += [f"  {t.artist} – {t.title}" for t in attached[:10]]
-        lines.append(f"Neu als Vinyl-Track: {len(added)}")
+        quiet = not announce and not (added or fulfilled or attached or skipped)
+
+        lines = [f"Neu in der Mediathek: {len(added)}" + (f", davon {recorded} aus Aufnahmen" if recorded else "")]
+        for text, tracks in (("Von der Wunschliste gekauft", fulfilled),
+                             ("Aufnahme für vorhandene Tracks", attached)):
+            if tracks:
+                lines.append(f"{text}: {len(tracks)}")
+                lines += [f"  {t.artist} – {t.title}" for t in tracks[:10]]
+        if duplicates:
+            lines.append(f"Gleicher Track schon in der Mediathek (nicht doppelt angelegt): {duplicates}"
+                         + (f", davon {completed} um Händler und Kaufdatum ergänzt" if completed else ""))
         if skipped:
-            lines.append(f"Übersprungen (Track hat schon eine Datei oder Zuordnung unklar): {len(skipped)} "
-                         "– siehe „Abgleich → Vinyl-Aufnahmen → Unklar zugeordnet“")
-            lines += [f"  {os.path.basename(t.path)}" for t in skipped[:10]]
+            lines.append(f"Aufnahmen übersprungen (Track hat schon eine Datei oder Zuordnung unklar): {len(skipped)} "
+                         "– siehe „Abgleich → Aufnahmen → Unklar zugeordnet“")
+            lines += [f"  {os.path.basename(track.path)}" for track, _others in skipped[:10]]
         known = len(files) - len(result.new)
-        if known:
+        if known > 0:
             lines.append(f"Schon in der Mediathek: {known}")
-        bare = sum(1 for t in result.new if recordings.untagged(t))
+        bare = sum(1 for _s, _o, track, kind, _shop, _d in steps
+                   if kind in importfolder.RECORDED and recordings.untagged(track))
         if bare:
-            lines.append(f"Ohne Artist-Tag: {bare}. " + recordings.TAG_HINT)
+            lines.append(f"Aufnahmen ohne Artist-Tag: {bare}. " + recordings.TAG_HINT)
         lines += problems[:5]
-        show_info("Vinyl-Aufnahmen übernommen" if announce else "Vinyl-Aufnahmen automatisch übernommen",
-                  "\n".join(lines))
+
+        def report():
+            if not quiet:
+                show_info("Import-Ordner übernommen" if announce else "Import-Ordner automatisch übernommen",
+                          "\n".join(lines))
+        if copied and cleans_up():
+            clean_import_folder(copied, seen, lines, report)
+        else:
+            report()
+
+    def clean_import_folder(copied, seen, lines, report):
+        """Übernommene Dateien in den Papierkorb legen; vorher ist die Mediathek mit den Kopien gesichert."""
+        try:
+            save_now()
+        except OSError as err:
+            lines.append(f"Nicht aufgeräumt, weil das Sichern der Mediathek fehlschlug: {err}")
+            report()
+            return
+        places = importfolder.sources(settings)
+        taking["busy"] = True
+
+        def work(progress, _cancelled):
+            progress("Lege übernommene Dateien in den Papierkorb …", None)
+            return importfolder.clean_up([(source, dest) for _t, source, dest in copied], places)
+
+        def done(outcome, error):
+            taking["busy"] = False
+            if error is not None:
+                lines.append(f"Aufräumen fehlgeschlagen: {error}")
+                report()
+                return
+            gone, problems = outcome
+            for track, source, _dest in copied:
+                if source in gone and track.origin == source:
+                    track.origin = ""                           # dort kann später eine andere Datei liegen
+            seen.difference_update(gone)
+            remember_seen(seen)
+            schedule_save()
+            if gone:
+                lines.append(f"In den Papierkorb gelegt: {len(gone)}")
+            if problems:
+                lines.append(f"Im Import-Ordner geblieben: {len(problems)}")
+                lines.extend(f"  {problem}" for problem in problems[:5])
+            report()
+        busy.run("Import-Ordner aufräumen", work, done, cancellable=False)
 
     # ---- Abgleich mit Tidal ----
     tidal_token_file = os.path.join(os.path.dirname(DATA_FILE), "tidal-anmeldung.json")
@@ -2151,8 +2101,7 @@ def on_activate(app):
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
             navi_auto_before = settings.get(na.AUTO_SETTING, "off")
-            shops_before = {shop for shop, _f in purchases.folders_from(settings)}
-            recordings_before = recordings.folder_from(settings)
+            import_before = importfolder.sources(settings)
             before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
                       settings.get("deck_analyze_key"))
             table_before = fieldsources.load(settings)[0]
@@ -2181,10 +2130,8 @@ def on_activate(app):
             for p in players:
                 p.set_output_device(settings.get(DEVICE_SETTING, ""))
             schedule_save()
-            if {shop for shop, _f in purchases.folders_from(settings)} - shops_before:
-                GLib.idle_add(take_purchases)                   # neuer Download-Ordner: gleich ansehen
-            if recordings.folder_from(settings) and recordings.folder_from(settings) != recordings_before:
-                GLib.idle_add(take_recordings)                  # neuer Aufnahmeordner: gleich ansehen
+            if any(rule != "ignore" for _f, rule in set(importfolder.sources(settings)) - set(import_before)):
+                GLib.idle_add(take_purchases)                   # neuer Import-Ordner oder neue Regel: gleich ansehen
             if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
             if settings.get(na.AUTO_SETTING, "off") != "off" and navi_auto_before == "off" \
@@ -2212,7 +2159,7 @@ def on_activate(app):
 
         first_sync = {"mixxx": "sync_mixxx", "rekordbox": "sync_rekordbox", "traktor": "sync_traktor",
                       "itunes": "sync_itunes", "tidal": "sync_tidal", "navidrome": "sync_navidrome",
-                      "purchases": "take_purchases", "recordings": "take_recordings"}
+                      "purchases": "take_purchases"}
         def first_sync_of(part):
             """Erster Abgleich aus dem Assistenten: mit dem dort eingetragenen Pfad, ohne Dateiwahl."""
             path = syncdialog.saved_xml(settings, part) if part in syncdialog.XML_KEYS else None
@@ -2985,7 +2932,7 @@ def on_activate(app):
     # Aktionen der Menüs der Kopfleiste (auch als Tastenkürzel, siehe shortcuts.MENU)
     menu_functions = {
         "import_files": import_files, "import_folders": import_folders,
-        "take_purchases": take_purchases, "take_recordings": take_recordings, "new_track": new_track,
+        "take_purchases": take_purchases, "new_track": new_track,
         "sync_rekordbox": lambda: start_sync("rekordbox"), "sync_traktor": start_traktor,
         "sync_itunes": lambda: start_sync("itunes"),
         "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
@@ -3073,8 +3020,7 @@ def on_activate(app):
     # Menüleiste: (Titel, Abschnitte mit (Beschriftung, Aktion)); die Einträge füllt fill_menus
     menus = [
         ("_Datei", [[("Dateien importieren …", "import_files"), ("Ordner importieren …", "import_folders"),
-                     ("Neue Käufe übernehmen …", "take_purchases"),
-                     ("Vinyl-Aufnahmen übernehmen …", "take_recordings")],
+                     ("Import-Ordner übernehmen …", "take_purchases")],
                     [("Neuer Track …", "new_track")],
                     [("Einstellungen …", "preferences")], [("Beenden", "quit")]]),
         ("_Abgleich", [[("Mit Rekordbox abgleichen …", "sync_rekordbox"),
@@ -3230,7 +3176,6 @@ def on_activate(app):
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
-        GLib.timeout_add(2500, lambda: take_recordings(ask=False))
 
 def on_startup(_app):
     """Einmal je Programm (nicht, wenn nur das laufende nach vorn geholt wird)."""

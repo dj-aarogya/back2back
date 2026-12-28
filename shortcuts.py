@@ -63,8 +63,7 @@ SHORTCUTS = [
     # Menüs der Kopfleiste (Experteneinstellung; die Kürzel stehen auch in den Menüs)
     ("Dateien importieren", ["<Control>o"], "import_files"),
     ("Ordner importieren", ["<Control><Shift>o"], "import_folders"),
-    ("Neue Käufe übernehmen", [], "take_purchases"),
-    ("Vinyl-Aufnahmen übernehmen", [], "take_recordings"),
+    ("Import-Ordner übernehmen", [], "take_purchases"),
     ("Neuer Track", ["<Control>n"], "new_track"),
     ("Mit Rekordbox abgleichen", [], "sync_rekordbox"),
     ("Mit Traktor abgleichen", [], "sync_traktor"),
@@ -94,7 +93,7 @@ def primary(key):
 
 # Aktionen der Menüs -> Programmteil (firstrun.PARTS) oder None; ungenutzte Teile: Kürzel ohne Wirkung
 MENU = {"import_files": None, "import_folders": None, "take_purchases": "purchases",
-        "take_recordings": "recordings", "new_track": None, "sync_rekordbox": "rekordbox",
+        "new_track": None, "sync_rekordbox": "rekordbox",
         "sync_traktor": "traktor", "sync_itunes": "itunes",
         "sync_mixxx": "mixxx", "sync_tidal": "tidal", "sync_navidrome": "navidrome",
         "sync_network": "network", "find_missing": None, "read_tags": None, "sync_discogs": None,

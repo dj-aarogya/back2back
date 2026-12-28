@@ -146,6 +146,13 @@ class Scenarios(unittest.TestCase):
                    'Date Added\nNT001,Artist 1,Album 1,Nachttakt,"12"" EP",,2003,101,Kiste,2020-01-01 10:00:00\n')
         self.play("sync_discogs")
 
+    def test_import_folder(self):
+        for number, name in enumerate(("Vinyl/platte.wav", "Beatport/kauf.wav", "Neu/lose.wav", "Alt/nicht.wav")):
+            os.makedirs(os.path.dirname(self.path(f"rein/{name}")))
+            tone(self.path(f"rein/{name}"), 300 + 50 * number, seconds=1)
+        self.play("import_folder", import_folder=self.path("rein"), import_rules={"alt": "ignore"},
+                  library_folder=self.path("basis"), copy_on_import=True, import_cleanup=True)
+
     def test_discogs_positions(self):
         self.play("discogs_positions")
 

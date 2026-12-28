@@ -28,17 +28,16 @@ GROUPS = (
         ("itunes", "iTunes / Musik", "Bewertungen und Playlists aus der iTunes-Mediathek"))),
     ("Dienste", (
         ("tidal", "Tidal", "Favoriten und Playlists, Wunschliste"),
-        ("navidrome", "Navidrome", "eigener Musikserver (Subsonic)"),
-        ("purchases", "Download-Shops", "Käufe aus Beatport, Bandcamp & Co. übernehmen"))),
-    ("Ausgabe und mehr", (
+        ("navidrome", "Navidrome", "eigener Musikserver (Subsonic)"))),
+    ("Import, Ausgabe und mehr", (
+        ("purchases", "Import-Ordner", "Käufe und eigene Aufnahmen aus einem Ordner übernehmen"),
         ("usb", "USB-Stick für Pioneer-CDJs", "Export im Rekordbox-Format"),
         ("labels", "Etiketten drucken", "Aufkleber für Platten und Hüllen"),
-        ("recordings", "Vinyl-Aufnahmen", "digitalisierte Platten übernehmen"),
         ("network", "Mehrere Rechner", "Mediathek im Netzwerk abgleichen"))),
 )
 PARTS = [key for _group, items in GROUPS for key, _title, _text in items]
 PART_TITLES = {key: title for _group, items in GROUPS for key, title, _text in items}
-VINYL_PARTS = ("labels", "recordings")          # sinnvoll, wenn Platten im Spiel sind
+VINYL_PARTS = ("labels", "purchases")          # sinnvoll, wenn Platten im Spiel sind
 
 MEDIA = (("vinyl", "Hauptsächlich Vinyl"), ("digital", "Hauptsächlich digital (Dateien)"),
          ("both", "Beides"))
@@ -50,16 +49,12 @@ FORMAT_BY_MEDIUM = {"vinyl": "vinyl", "digital": "file", "both": "file"}
 
 
 # Schritt „Ordner und Dateien“: (Programmteil, Einstellung, Beschriftung, "file"/"folder", Suche)
-# Einstellung als Tupel (Schlüssel, Unterschlüssel) = Eintrag in einem dict (Download-Ordner je Shop)
 PATH_ROWS = (
     ("mixxx", "mixxx_db", "Mixxx-Datenbank", "file", "mixxx"),
     ("rekordbox", "rekordbox_xml", "rekordbox.xml", "file", None),
     ("traktor", "traktor_nml", "Traktor collection.nml", "file", "traktor"),
     ("itunes", "itunes_xml", "iTunes-Mediathek (XML)", "file", "itunes"),
-    ("purchases", ("purchase_folders", "beatport"), "Download-Ordner Beatport", "folder", None),
-    ("purchases", ("purchase_folders", "bandcamp"), "Download-Ordner Bandcamp", "folder", None),
-    ("purchases", ("purchase_folders", "tidal"), "Download-Ordner Tidal", "folder", None),
-    ("recordings", "vinyl_recordings_folder", "Ordner mit Vinyl-Aufnahmen", "folder", None),
+    ("purchases", "import_folder", "Import-Ordner", "folder", None),
     ("network", "net_folder", "Austauschordner im Netzwerk", "folder", None),
 )
 # „Beim Start abgleichen“ je Programm: (Einstellung, Wert an, Wert aus, Beschriftung)
@@ -68,13 +63,13 @@ AUTO_ROWS = {
     "rekordbox": ("rekordbox_auto", "ask", "off", "Beim Start auf eine neuere rekordbox.xml prüfen"),
     "traktor": ("traktor_auto", "ask", "off", "Beim Start auf eine neuere collection.nml prüfen"),
     "itunes": ("itunes_auto", "ask", "off", "Beim Start auf eine neuere iTunes-Mediathek prüfen"),
-    "purchases": ("purchase_auto", True, False, "Neue Käufe und Aufnahmen beim Start übernehmen"),
+    "purchases": ("purchase_auto", True, False, "Neues im Import-Ordner beim Start übernehmen"),
 }
 AUTO_DEFAULT_ON = {"rekordbox": True}           # wie bisher: rekordbox prüft standardmäßig
 # Erster Abgleich auf der letzten Seite: Programmteil -> Beschriftung des Knopfs
 FIRST_SYNC = (("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Von Traktor übernehmen"),
               ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"),
-              ("purchases", "Neue Käufe"), ("recordings", "Vinyl-Aufnahmen"))
+              ("purchases", "Import-Ordner"))
 SERVICES = (("tidal", "Tidal"), ("navidrome", "Navidrome"))     # Anmeldung in den Einstellungen
 
 
@@ -100,35 +95,22 @@ def find_path(kind):
 
 
 def setting_value(settings, key):
-    if isinstance(key, tuple):
-        group = settings.get(key[0])
-        return (group.get(key[1]) or "") if isinstance(group, dict) else ""
     value = settings.get(key)
     return value if isinstance(value, str) else ""
 
 
-def path_values(settings, entries):
-    """Einstellungen aus den Pfad-Zeilen: entries [(Einstellung, Text)]. Leere Felder ändern nichts
-    an vorhandenen Werten anderer Einträge desselben dict."""
+def path_values(entries):
+    """Einstellungen aus den Pfad-Zeilen: entries [(Einstellung, Text)]."""
     import os
-    out = {}
-    for key, text in entries:
-        text = os.path.expanduser(text.strip())
-        if isinstance(key, tuple):
-            group = out.get(key[0])
-            if group is None:
-                old = settings.get(key[0])
-                group = out[key[0]] = dict(old) if isinstance(old, dict) else {}
-            group[key[1]] = text
-        else:
-            out[key] = text
-    return out
+    return {key: os.path.expanduser(text.strip()) for key, text in entries}
 
 
 def used(settings, part):
     """Wird der Teil genutzt? (ohne Einstellung: ja)"""
     parts = settings.get(SETTING)
-    return not isinstance(parts, list) or part in parts
+    if not isinstance(parts, list) or part in parts:
+        return True
+    return part == "purchases" and "recordings" in parts        # frühere Fassungen: eigener Teil für Aufnahmen
 
 
 def default_parts(medium, detected=()):
@@ -282,6 +264,8 @@ class SetupWindow(Gtk.Window):
         chosen = settings.get(SETTING)
         if not isinstance(chosen, list):
             chosen = default_parts(self.medium(), self._detected)
+        else:
+            chosen = [p for p in PARTS if used(settings, p)]
         self._parts = {}
         children = [self._dim("Nicht angehakte Programme verschwinden aus den Menüs und den Einstellungen.")]
         for group, items in GROUPS:
@@ -365,8 +349,6 @@ class SetupWindow(Gtk.Window):
         for part, widgets in self._path_widgets.items():
             for widget in widgets:
                 widget.set_visible(part in parts)
-        if "purchases" not in parts and "recordings" in parts and "purchases" in self._autos:
-            self._autos["purchases"].set_visible(True)          # gilt auch für die Aufnahmen
 
     def _fill_service_buttons(self):
         while self._service_box.get_first_child() is not None:
@@ -408,8 +390,7 @@ class SetupWindow(Gtk.Window):
                 continue
             key = next((k for p, k, *_r in PATH_ROWS if p == part), None)
             has_path = (part == "mixxx" and find_path("mixxx")) or self._service_ready(part) or (
-                key and (setting_value(values_, key) if not isinstance(key, tuple)
-                         else any((values_.get(key[0]) or {}).values())))
+                key and setting_value(values_, key))
             if not has_path:
                 continue
             button = Gtk.Button(label=label + (" ✓" if part in self._synced else " …"))
@@ -512,9 +493,9 @@ class SetupWindow(Gtk.Window):
         result.update({"library_folder": folder if managed else "", "copy_on_import": managed})
         entries = [(key, entry.get_text()) for (key, entry), (part, *_r) in zip(self._path_entries, PATH_ROWS)
                    if part in parts]
-        result.update(path_values(self._settings, entries))
+        result.update(path_values(entries))
         for part, check in self._autos.items():
-            if part in parts or (part == "purchases" and "recordings" in parts):
+            if part in parts:
                 setting, on, off, _text = AUTO_ROWS[part]
                 result[setting] = on if check.get_active() else off
         return result

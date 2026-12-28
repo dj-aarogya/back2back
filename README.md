@@ -111,23 +111,30 @@ verfügbar.
 - Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
   dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 
-**Käufe**
-- Aus dedizierten Download-Ordnern für Beatport, Bandcamp und Tidal können gekaufte Dateien importiert werden.
-- „Datei → Neue Käufe übernehmen …“ übernimmt neue Dateien und entpackt dabei
-  ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
-  an der ISRC oder an Interpret und Titel. (wahlweise automatisch beim Start)
+**Import-Ordner**
+- Ein Ordner für alles Neue (Einstellungen → Import-Ordner). Die Namen seiner Unterordner bestimmen, was
+  aus den Dateien wird:
 
-**Vinyl-Aufnahmen**
-- Wie die Käufe können Audio-Aufnahmen von Tonträgern aus einem festzulegenden Ordner importiert werden.
-- „Datei → Vinyl-Aufnahmen übernehmen …“ (oder automatisch beim Start): Eine neue
-  Aufnahme wird die Quelldatei des passenden Vinyl-Tracks ohne Datei (gleicher Interpret
-  und Titel, etwa aus „Vinyl → Nicht digitalisiert“). Passt keiner, wird sie ein
-  neuer Track mit Vinyl-Exemplar, ohne Kaufdatum.
-- Hat ein passender Track schon eine Datei oder ist die Zuordnung unklar, wird die
-  Aufnahme übersprungen; die Tracks stehen unter „Abgleich → Vinyl-Aufnahmen →
-  Unklar zugeordnet“. Die Datei lässt sich dann im Trackeditor von Hand zuweisen.
-- Aufnahmen sollten vorher mit Tags versehen sein (z.B. mit MusikBrainz Picard) (mindestens Interpret und Titel): Der Dateiname wird
-  nicht ausgewertet.
+  | Unterordner | wird zu |
+  |---|---|
+  | `Beatport`, `Bandcamp`, `Tidal` | File, gekauft bei diesem Händler |
+  | `Vinyl`, `CD`, `Tape` | Aufnahme von diesem Tonträger |
+  | andere, oder direkt im Import-Ordner | File ohne Händler |
+
+  Für jeden Unterordner lässt sich dort etwas anderes wählen: ein anderer Händler, ein Tonträger oder
+  „nicht übernehmen“.
+- „Datei → Import-Ordner übernehmen …“ (oder automatisch beim Start) übernimmt neue Dateien und entpackt dabei
+  ZIP-Archive. Gesuchte Tracks werden automatisch als gekauft markiert, erkannt
+  an der ISRC oder an Interpret und Titel.
+- Aufnahmen werden die Quelldatei des passenden Tracks ohne Datei mit diesem Tonträger (gleicher Interpret
+  und Titel, etwa aus „Vinyl → Nicht digitalisiert“). Passt keiner, entsteht ein neuer Track ohne Kaufdatum.
+  Hat ein passender Track schon eine Datei oder ist die Zuordnung unklar, wird die Aufnahme übersprungen; die
+  Tracks stehen unter „Abgleich → Aufnahmen → Unklar zugeordnet“. Die Datei lässt sich dann im Trackeditor
+  von Hand zuweisen.
+- Aufnahmen sollten vorher mit Tags versehen sein (z. B. mit MusicBrainz Picard; mindestens Interpret und
+  Titel): Der Dateiname wird nicht ausgewertet.
+- Auf Wunsch kommen übernommene Dateien danach in den Papierkorb. Das geht nur mit Basis-Pfad und nur, wenn dort
+  eine gleiche Kopie liegt; Übersprungenes und schon Vorhandenes bleibt liegen. Endgültig gelöscht wird nichts.
 
 **Abgleich**
 - **Quellen**: je Attribut (Bewertung, Tonart, Label …) eine Hauptquelle wählen, bei Exemplaren getrennt
@@ -183,7 +190,7 @@ verfügbar.
   Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
   sich einzeln wieder einblenden, dort kann der Assistent auch erneut gestartet werden.
 - „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
-  Download-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
+  Import-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
 - Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
   eigenen Farben.
 - Tooltips ausführlich, kurz (nur Name und Tastenkürzel) oder aus.
@@ -281,7 +288,7 @@ Für den Tidal-Abgleich brauchst du eine eigene App auf
 4. Trage die Client-ID in Back2Back unter Einstellungen → Tidal ein.
 
 Einkäufe aus dem Tidal-Store liest die Tidal-API nicht aus. Die Downloads
-übernimmst du deshalb über den Download-Ordner (siehe Käufe).
+übernimmst du deshalb über den Import-Ordner (Unterordner `Tidal`).
 
 ## Entwicklung
 - Einstieg: `main.py`. Die Module sind nach Bereichen getrennt, z. B.

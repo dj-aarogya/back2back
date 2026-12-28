@@ -678,7 +678,7 @@ def _traktor_nodes(node, records, by_key):
 # hat, wird entfernt. Zugeordnet wird nach Art und Titel innerhalb desselben Ordners (bei gleichen
 # Titeln nach ihrer Reihenfolge).
 IMPORT_FOLDERS = {"rekordbox": "Rekordbox", "traktor": "Traktor", "itunes": "iTunes", "mixxx": "Mixxx",
-                  "tidal": "Tidal", "navidrome": "Navidrome", "discogs": "Discogs", "recordings": "Vinyl-Aufnahmen"}
+                  "tidal": "Tidal", "navidrome": "Navidrome", "discogs": "Discogs", "recordings": "Aufnahmen"}
 
 
 def match_nodes(old, new, kind_of, title_of):

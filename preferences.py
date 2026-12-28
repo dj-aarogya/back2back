@@ -8,6 +8,7 @@ from gi.repository import Gdk, Gtk, Gio, GLib, GObject, Pango
 
 import expert
 import firstrun
+import importfolder
 import keys
 import labelrender as lr
 import mixxxdb
@@ -36,7 +37,7 @@ SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("au
                           ("paths", "Dateien und Ordner"), ("startup", "Beim Start"),
                           ("backups", "Sicherungen"))),
            ("Abgleich", (("sources", "Quellen"), ("mixxx", "Mixxx"), ("rekordbox", "Rekordbox"), ("traktor", "Traktor"),
-                         ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Download-Ordner"),
+                         ("itunes", "iTunes"), ("tidal", "Tidal"), ("navidrome", "Navidrome"), ("purchases", "Import-Ordner"),
                          ("network", "Netzwerk"))),
            ("Ausgabe", (("labels", "Etiketten"), ("usb", "USB-Export"))),
            ("Bedienung", (("deck", "Deck"), ("colors", "Farben"), ("shortcuts", "Tastenkürzel"))))
@@ -821,47 +822,99 @@ class PreferencesWindow(Gtk.Window):
         threading.Thread(target=work, daemon=True).start()
 
     def _purchases_page(self, settings):
-        """Download-Ordner der Shops: neue Dateien dort werden als Käufe übernommen."""
-        folders = settings.get(purchases.SETTING)
-        folders = folders if isinstance(folders, dict) else {}
-        self._purchase_entries = {}
-        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
-        for row, (key, name) in enumerate(purchases.SHOPS):
-            entry = Gtk.Entry(hexpand=True, text=folders.get(key, "") or "",
-                              placeholder_text="Download-Ordner (leer = nicht verwenden)")
+        """Import-Ordner: was aus den Dateien in seinen Unterordnern wird (siehe importfolder.py)."""
+        def folder_row(grid, row, name, text, hint):
+            entry = Gtk.Entry(hexpand=True, text=text or "", placeholder_text=hint)
             browse = Gtk.Button(label="…", tooltip_text="Ordner wählen")
             browse.connect("clicked", self._on_browse_entry, entry)
-            grid.attach(Gtk.Label(label=name, xalign=1), 0, row, 1, 1)
-            grid.attach(entry, 1, row, 1, 1)
-            grid.attach(browse, 2, row, 1, 1)
-            self._purchase_entries[key] = entry
+            for col, widget in enumerate((Gtk.Label(label=name, xalign=1), entry, browse)):
+                grid.attach(widget, col, row, 1, 1)
+            return entry
+
+        self._import_rules = importfolder.rules_from(settings)
+        main_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        self._import_entry = folder_row(main_grid, 0, "Ordner", settings.get(importfolder.SETTING),
+                                        "leer = nicht verwenden")
+        self._rule_grid = Gtk.Grid(row_spacing=6, column_spacing=12)
+        self._import_entry.connect("changed", lambda _e: self._fill_rules())
+        self._fill_rules()
         self._purchase_auto = Gtk.CheckButton(
-            label="Beim Start neue Käufe und Vinyl-Aufnahmen automatisch übernehmen",
+            label="Beim Start Neues automatisch übernehmen",
             active=bool(settings.get(purchases.AUTO_SETTING)))
-        self._recordings_entry = Gtk.Entry(hexpand=True, text=settings.get(recordings.SETTING, "") or "",
-                                           placeholder_text="Ordner mit eigenen Aufnahmen (leer = nicht verwenden)")
-        browse = Gtk.Button(label="…", tooltip_text="Ordner wählen")
-        browse.connect("clicked", self._on_browse_entry, self._recordings_entry)
-        rec_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
-        rec_grid.attach(Gtk.Label(label="Vinyl", xalign=1), 0, 0, 1, 1)
-        rec_grid.attach(self._recordings_entry, 1, 0, 1, 1)
-        rec_grid.attach(browse, 2, 0, 1, 1)
+        self._import_cleanup = Gtk.CheckButton(
+            label="Dateien nach dem Import in den Papierkorb legen",
+            active=bool(settings.get(importfolder.CLEANUP_SETTING)))
+        self._managed.bind_property("active", self._import_cleanup, "sensitive", GObject.BindingFlags.SYNC_CREATE)
+
+        # Einzelne Ordner aus früheren Fassungen: nur zeigen, wenn eingetragen
+        shops = settings.get(purchases.SETTING)
+        shops = shops if isinstance(shops, dict) else {}
+        extra_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        self._purchase_entries, self._extra_folders = {}, []
+        for row, (key, name) in enumerate((*purchases.SHOPS, ("", "Vinyl-Aufnahmen"))):
+            text = shops.get(key) if key else settings.get(recordings.SETTING)
+            entry = folder_row(extra_grid, row, name, text, "leer = nicht mehr verwenden")
+            if text:
+                self._extra_folders.append((name, entry))
+            else:
+                for col in range(3):
+                    extra_grid.get_child_at(col, row).set_visible(False)
+            if key:
+                self._purchase_entries[key] = entry
+            else:
+                self._recordings_entry = entry
+        extra = [_heading("Weitere Ordner"), _note("Schon früher einzeln eingetragen; sie gelten weiter."),
+                 extra_grid] if self._extra_folders else []
         return _page(
-            _heading("Download-Ordner"),
-            _note("Neue Audiodateien in diesen Ordnern werden als gekaufte Datei übernommen. "
-                  "ZIP-Archive werden entpackt."),
-            grid,
-            _heading("Vinyl-Aufnahmen"),
-            _note("Eigene Aufnahmen von Platten: Eine neue Datei wird die Datei des passenden "
-                  "Vinyl-Tracks ohne Datei (gleicher Artist und Titel); passt keiner, wird sie ein "
-                  "neuer Track mit Vinyl-Exemplar (ohne Kaufdatum). Hat ein passender Track schon "
-                  "eine Datei oder ist die Zuordnung unklar, wird sie übersprungen und unter "
-                  "„Abgleich → Vinyl-Aufnahmen → Unklar zugeordnet“ gezeigt."),
-            rec_grid,
+            _heading("Import-Ordner"),
+            _note("Neue Dateien in diesem Ordner kommen in die Mediathek. Was aus ihnen wird, bestimmt der Name "
+                  "des Unterordners: „Beatport“, „Bandcamp“ und „Tidal“ sind Käufe bei diesem Händler, "
+                  "„Vinyl“, „CD“ und „Tape“ eigene Aufnahmen. ZIP-Archive werden entpackt."),
+            main_grid, self._rule_grid, self._purchase_auto, self._import_cleanup,
+            _note("Nur mit Basis-Pfad (Mediathek): Weggelegt wird eine Datei erst, wenn dort eine gleiche Kopie "
+                  "liegt. Übersprungenes und schon Vorhandenes bleibt liegen."),
+            *extra,
+            _heading("Käufe und Aufnahmen"),
+            _note("Käufe erfüllen passende Tracks der Wunschliste. Aufnahmen werden die Datei des passenden Tracks "
+                  "ohne Datei mit diesem Tonträger (gleicher Artist und Titel); passt keiner, entsteht ein neuer "
+                  "Track. Hat er schon eine Datei oder ist die Zuordnung unklar, steht er unter "
+                  "„Abgleich → Aufnahmen → Unklar zugeordnet“."),
             _note(recordings.TAG_HINT),
-            self._purchase_auto,
-            _note("Die Übernahme ignoriert bereits übernommene Dateien, auch wenn der Track im "
+            _note("Bereits übernommene Dateien kommen nicht noch einmal, auch wenn der Track im "
                   "Nachhinein aus der Mediathek gelöscht wurde."))
+
+    def _fill_rules(self):
+        """Je Unterordner des Import-Ordners eine Zeile mit der Auswahl, was aus den Dateien wird."""
+        grid = self._rule_grid
+        while grid.get_first_child() is not None:
+            grid.remove(grid.get_first_child())
+        names = importfolder.subfolders(os.path.expanduser(self._import_entry.get_text().strip()))
+        kinds = [kind for kind, _label in importfolder.KINDS]
+        self._rule_rows = {}
+        for row, name in enumerate(names):
+            kind, shop = importfolder.split(importfolder.rule_of(name, self._import_rules))
+            choice = Gtk.DropDown.new_from_strings([text for _kind, text in importfolder.KINDS])
+            choice.set_selected(kinds.index(kind))
+            merchant = Gtk.Entry(text=shop, placeholder_text="Name des Händlers", visible=kind == "shop")
+
+            def changed(*_a, name=name, choice=choice, merchant=merchant):
+                kind = kinds[choice.get_selected()]
+                if kind == "shop" and not merchant.get_visible() and not merchant.get_text():
+                    merchant.set_text(name)                     # meist heißt der Ordner wie der Händler
+                merchant.set_visible(kind == "shop")
+                rule = importfolder.join(kind, merchant.get_text())
+                if rule == importfolder.default_rule(name):
+                    self._import_rules.pop(importfolder.fold(name), None)
+                else:
+                    self._import_rules[importfolder.fold(name)] = rule
+            choice.connect("notify::selected", changed)
+            merchant.connect("changed", changed)
+            grid.attach(Gtk.Label(label=name, xalign=1, ellipsize=Pango.EllipsizeMode.END, max_width_chars=28,
+                                  tooltip_text=name), 0, row, 1, 1)
+            grid.attach(choice, 1, row, 1, 1)
+            grid.attach(merchant, 2, row, 1, 1)
+            self._rule_rows[name] = (choice, merchant)
+        grid.set_visible(bool(names))
 
     def _update_net_audio(self):
         on = self._managed.get_active()
@@ -924,7 +977,7 @@ class PreferencesWindow(Gtk.Window):
             _row("Mit Traktor abgleichen:", _mirror(self._tk_auto)),
             _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
             _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
-            _mirror(self._purchase_auto, "Neue Käufe und Vinyl-Aufnahmen übernehmen"))
+            _mirror(self._purchase_auto, "Neues im Import-Ordner übernehmen"))
 
     def _paths_page(self):
         """Alle Pfade auf einer Seite: dieselben Eingaben wie auf den einzelnen Seiten (gespiegelt),
@@ -1019,12 +1072,11 @@ class PreferencesWindow(Gtk.Window):
         line("iTunes-Mediathek", self._it_xml, "itunes",
              lambda e: self._on_xml_browse(None, e, syncdialog.XML_NAMES["itunes"]),
              empty="wird beim ersten Abgleich gemerkt")
-        heading("Download-Ordner", ("purchases", "recordings"))
-        for key, name in purchases.SHOPS:
-            line(name, self._purchase_entries[key], "purchases", lambda e: self._on_browse_entry(None, e),
-                 empty="nicht genutzt")
-        line("Vinyl-Aufnahmen", self._recordings_entry, "purchases", lambda e: self._on_browse_entry(None, e),
-             empty="nicht genutzt", part="recordings")
+        heading("Import", ("purchases",))
+        line("Import-Ordner", self._import_entry, "purchases", lambda e: self._on_browse_entry(None, e),
+             empty="nicht genutzt")
+        for name, entry in self._extra_folders:
+            line(name, entry, "purchases", lambda e: self._on_browse_entry(None, e), empty="nicht genutzt")
         heading("Netzwerk", ("network",))
         line("Austauschordner", self._net_folder, "network", lambda e: self._on_browse_entry(None, e),
              empty="kein Abgleich übers Netzwerk")
@@ -1349,6 +1401,9 @@ class PreferencesWindow(Gtk.Window):
             purchases.SETTING: {key: os.path.expanduser(entry.get_text().strip())
                                 for key, entry in self._purchase_entries.items()
                                 if entry.get_text().strip()},
+            importfolder.SETTING: os.path.expanduser(self._import_entry.get_text().strip()),
+            importfolder.RULES_SETTING: self._import_rules,
+            importfolder.CLEANUP_SETTING: self._import_cleanup.get_active(),
             purchases.AUTO_SETTING: self._purchase_auto.get_active(),
             recordings.SETTING: os.path.expanduser(self._recordings_entry.get_text().strip()),
             tidal.CLIENT_SETTING: self._tidal_client.get_text().strip(),

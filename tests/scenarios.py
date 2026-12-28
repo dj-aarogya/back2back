@@ -135,6 +135,31 @@ def sync_discogs(app):
     assert applied and applied[0][0] == "discogs", applied
 
 
+def import_folder(app):
+    """Ohne Rückfrage übernehmen: Regeln nach Unterordner, Übernommenes landet danach im Papierkorb."""
+    exists = lambda name: os.path.exists(app.path(name))
+    app.library[3].path, app.library[3].title, app.library[3].artist = "", "platte", ""     # ohne Datei, mit Vinyl
+    app.function("take_purchases")(ask=False)
+    yield lambda: len(app.library) == 5 and not exists("rein/Neu")
+    assert app.library[3].path.startswith(app.path("basis")) and os.path.exists(app.library[3].path)
+    bought = {t.title: t.copies[0] for t in app.library.values() if t.id > 3}
+    assert (bought["kauf"].merchant, bought["lose"].merchant) == ("Beatport", ""), bought
+    assert exists("rein/Beatport") and not exists("rein/Beatport/kauf.wav") and exists("rein/Alt/nicht.wav")
+    assert len(os.listdir(app.path("data/Trash/files"))) == 3
+    yield lambda: not app.library[3].origin and json.load(open(app.path("data/back2back/import-ordner.json")))["seen"] == []
+
+    app.function("open_preferences")(tab="purchases")
+    window = yield lambda: app.window("PreferencesWindow")
+    assert list(window._rule_rows) == ["Alt", "Beatport", "Vinyl"], window._rule_rows
+    choice, merchant = window._rule_rows["Alt"]
+    assert choice.get_selected() == 5 and not merchant.get_visible()
+    choice.set_selected(1)
+    assert window._import_rules == {"alt": "shop:Alt"}
+    window._rule_rows["Beatport"][0].set_selected(0)
+    window._rule_rows["Beatport"][0].set_selected(1)                # wieder wie von selbst: keine Regel nötig
+    assert window._import_rules == {"alt": "shop:Alt"}
+
+
 def discogs_positions(app):
     """Titellisten abrufen (nachgestellt), einen unklaren Titel wählen, übernehmen."""
     lists = {"101": [("A1", "Track 1"), ("B1", "Something Else")], "102": [("A", "Track 2 (Dub)"), ("B", "Track 2 (Live)")]}
