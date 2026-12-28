@@ -32,7 +32,8 @@ def _hex(rgb):
     return "#%02x%02x%02x" % tuple(int(c * 255) for c in rgb)
 
 
-CUE_LIST_MAX_HEIGHT = 240           # Cue-Listen: ab etwa sechs Zeilen scrollen
+CUE_LIST_SMALL = 120                # Cue-Listen: etwa drei Zeilen bleiben immer zu sehen, siehe set_cue_limit
+CUE_LIST_FULL = 480                 # mehr brauchen acht Zeilen nicht
 
 
 class DeckPanel(Gtk.Box):
@@ -155,17 +156,19 @@ class DeckPanel(Gtk.Box):
 
         self._memory_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self._hot_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        # Leer nur eine Hinweiszeile; mit Cues wächst die Liste mit und scrollt ab etwa sechs Zeilen
+        # Leer nur eine Hinweiszeile; mit Cues wächst die Liste mit, solange Platz ist (set_cue_limit)
         self._memory_list.set_placeholder(Gtk.Label(
             label="Keine Memory-Cues – „Memory-Cue“ setzt einen an der Abspielposition",
             wrap=True, margin_top=6, margin_bottom=6, css_classes=["dim-label"]))
         self._hot_list.set_placeholder(Gtk.Label(
             label="Keine Hot Cues – eine der Tasten A–H oben (oder 1–8) setzt einen",
             wrap=True, margin_top=6, margin_bottom=6, css_classes=["dim-label"]))
+        self.on_rows = lambda: None            # die Zahl der Cues hat sich geändert, die Höhe also auch
+        self._rows = 0
         self._cue_scrolls = []
         for listbox in (self._memory_list, self._hot_list):
             self._cue_scrolls.append(Gtk.ScrolledWindow(
-                child=listbox, propagate_natural_height=True, max_content_height=CUE_LIST_MAX_HEIGHT,
+                child=listbox, propagate_natural_height=True, max_content_height=CUE_LIST_FULL,
                 hscrollbar_policy=Gtk.PolicyType.NEVER))
         memory_scroll, hot_scroll = self._cue_scrolls
 
@@ -420,6 +423,14 @@ class DeckPanel(Gtk.Box):
         self._cues_box.set_vexpand(filled)
         for scroll in self._cue_scrolls:
             scroll.set_vexpand(filled)
+        if self._rows != (len(memory), len(hot)):
+            self._rows = (len(memory), len(hot))
+            self.on_rows()
+
+    def set_cue_limit(self, height):
+        """So hoch dürfen die beiden Cue-Listen werden; was nicht hineinpasst, scrollt darin."""
+        for scroll in self._cue_scrolls:
+            scroll.set_max_content_height(height)
 
     def _cue_row(self, cue, mark):
         row = Gtk.Box(spacing=6, margin_top=3, margin_bottom=3, margin_start=6, margin_end=6)

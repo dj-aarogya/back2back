@@ -257,9 +257,10 @@ def on_activate(app):
         schedule_save()
 
     try:
-        from deckpanel import DeckPanel                         # braucht numpy und Cairo
+        from deckpanel import CUE_LIST_FULL, CUE_LIST_SMALL, DeckPanel                         # braucht numpy und Cairo
         from mixview import MixView
-        mix_view = MixView(list(zip(decks, players)), [DeckPanel(d, p) for d, p in zip(decks, players)],
+        deck_panels = [DeckPanel(d, p) for d, p in zip(decks, players)]
+        mix_view = MixView(list(zip(decks, players)), deck_panels,
                            two=settings.get("two_decks", True), details=deck_toggle,
                            volume=player.volume, muted=player.muted, on_volume=on_mix_volume,
                            tempo=settings.get("deck_tempo") or (), on_tempo=on_mix_tempo,
@@ -272,6 +273,8 @@ def on_activate(app):
         deck_scroll = Gtk.ScrolledWindow(
             child=mix_view.editors, min_content_height=DECK_MIN_HEIGHT, max_content_height=640,
             propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        # Ist es zu niedrig, scrollt der ganze Bereich; sonst schrumpfen erst die Cue-Listen auf eine Zeile
+        deck_scroll.get_child().set_vscroll_policy(Gtk.ScrollablePolicy.NATURAL)
         deck_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         deck_box.append(Gtk.Separator(css_classes=["b2b-line"]))   # Trennlinie zur Tabelle
         deck_box.append(deck_scroll)
@@ -2838,9 +2841,10 @@ def on_activate(app):
     edit_state = {"on": False, "busy": False}
 
     def fit_details(*_args):
-        """Bearbeiten-Modus (Details offen): Die Details bekommen den Platz. Passt die Tabelle mit wenigstens drei Zeilen (Mindesthöhe) noch neben die
-        vollständigen Details, bleibt sie mit der Seitenleiste stehen; sonst (kleine Bildschirme)
-        verschwinden beide, und die Details füllen das Fenster und scrollen bei Bedarf in sich.
+        """Bearbeiten-Modus (Details offen): Die Details bekommen den Platz. Passt die Tabelle mit wenigstens
+        drei Zeilen (Mindesthöhe) noch neben Details mit kurzen Cue-Listen, bleibt sie mit der Seitenleiste
+        stehen, und die Listen wachsen mit ihren Cues, bis nur noch diese Mindesthöhe frei ist. Sonst (kleine
+        Bildschirme) verschwinden beide, und die Details füllen das Fenster und scrollen bei Bedarf in sich.
         Gerechnet wird mit der jetzigen Fensterhöhe: Ein größeres Mindestmaß würde das Fenster über
         den Bildschirm wachsen lassen (und es aus der Maximierung holen)."""
         if deck_error is not None or edit_state["busy"]:
@@ -2874,10 +2878,21 @@ def on_activate(app):
         # Höhe der ganzen Details bei der Breite, die sie mit Seitenleiste hätten (die Cue-Listen
         # stehen je nach Breite neben- oder untereinander)
         width = (win.get_width() or 1000) - paned.get_position() - 24
-        details = mix_view.editors.measure(Gtk.Orientation.VERTICAL, max(400, width))[1] + 2
+
+        def needed(limit):                                      # bei höchstens so hohen Cue-Listen
+            for panel in deck_panels:
+                panel.set_cue_limit(limit)
+            return mix_view.editors.measure(Gtk.Orientation.VERTICAL, max(400, width))[1] + 2
         table = low(main_stack)                                 # Suchzeile, Kopf, 3 Zeilen, Statuszeile
         room = height - base
-        with_table = room - details >= table
+        with_table = room - needed(CUE_LIST_SMALL) >= table
+        small, limit = CUE_LIST_SMALL, CUE_LIST_FULL
+        details = needed(limit)
+        if with_table and room - details < table:               # die größten Listen, die noch passen
+            while limit - small > 8:
+                middle = (small + limit) // 2
+                small, limit = (middle, limit) if room - needed(middle) >= table else (small, middle)
+            details = needed(small)
         main_stack.set_visible(with_table)
         sidebar.set_visible(with_table)
         deck_revealer.set_vexpand(not with_table)
@@ -2903,6 +2918,18 @@ def on_activate(app):
     deck_toggle.connect("toggled", on_deck_toggled)
     if mix_view is not None:                    # Deck B dazu/weg, Fenstergröße: neu aufteilen
         mix_view.connect("mode-changed", lambda *_a: fit_details())
+        refit = {"id": 0}
+
+        def fit_soon():                         # Cues dazu oder weg: einmal, wenn alles aufgebaut ist
+            def fit():
+                refit["id"] = 0
+                if edit_state["on"]:
+                    fit_details()
+                return GLib.SOURCE_REMOVE
+            if edit_state["on"] and not refit["id"]:
+                refit["id"] = GLib.idle_add(fit)
+        for panel in deck_panels:
+            panel.on_rows = fit_soon
         for prop in ("maximized", "fullscreened", "default-height"):
             win.connect(f"notify::{prop}", lambda *_a: GLib.idle_add(
                 lambda: (edit_state["on"] and fit_details()) and False))

@@ -697,6 +697,35 @@ def step_through_tracks(app):
     yield lambda: _saved(app)[shown[0].id]["date_added"] == "2022-11-05"
 
 
+def cue_lists_grow(app):
+    """Details offen: Die Cue-Listen wachsen mit ihren Cues, statt in einer Zeile zu scrollen; in sich scrollen
+    dürfen sie erst, wenn die Tabelle daneben sonst zu klein würde."""
+    mix, track = app.objects("MixView")[0], app.library[1]
+    app.function("on_deck_requested")(None, [track], 0)
+    deck = yield lambda: next((d for d in app.objects("Deck") if d.track is track), None)
+    deck.player.toggle()
+    mix._details.set_active(True)
+    panel, browser = mix.editors.get_visible_child(), app.objects("TrackBrowser")[0]
+    yield lambda: panel.get_mapped() and panel.get_height() > 100
+    app.window("ApplicationWindow").set_default_size(1200, 1000)
+    yield lambda: app.window("ApplicationWindow").get_width() > 1100
+    memory = panel._cue_scrolls[0]
+    heights = [memory.get_height()]
+    for slot in range(8):
+        deck.player.seek(1.0 + slot)
+        deck.add_cue(slot=slot)
+        deck.add_cue(hot=False)
+        until = time.monotonic() + 0.25
+        yield lambda: time.monotonic() > until
+        bar = memory.get_vadjustment()
+        assert browser.get_mapped() or bar.get_upper() <= bar.get_page_size(), (slot, heights)
+        heights.append(memory.get_height())
+    assert heights == sorted(heights) and heights[-1] > 3 * heights[0], heights
+    for cue in list(track.cues[2:]):
+        deck.delete_cue(cue)
+    yield lambda: memory.get_height() < heights[-1] / 2 or memory.get_height() == heights[1]
+
+
 def edit_cues(app):
     """Cues und Loops im Reiter „Raster und Cues“ setzen, umbenennen, versetzen und löschen (Beats: 0,1 + n · 0,5 s)."""
     from models import Cue

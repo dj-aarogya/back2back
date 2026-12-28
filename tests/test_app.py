@@ -108,6 +108,9 @@ class Scenarios(unittest.TestCase):
     def test_step_through_tracks(self):
         self.play("step_through_tracks")
 
+    def test_cue_lists_grow(self):
+        self.play("cue_lists_grow")
+
     def test_edit_cues(self):
         self.play("edit_cues")
 
