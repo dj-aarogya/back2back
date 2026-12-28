@@ -488,11 +488,11 @@ def _prune(folder, base, new_folder):
         pass
 
 
-def organize_track(track, base):
+def organize_track(track, base, before_move=None):
     """Verschiebt die Datei des Tracks an den Zielpfad, der zu seinen Daten passt.
 
     Nur Dateien unter `base` werden angefasst. Gibt den (neuen) Pfad zurück; der Track selbst
-    wird nicht verändert. Bei Namensgleichheit mit einer anderen Datei kommt " (2)" an den Namen.
+    wird nicht verändert. before_move(alt, neu) direkt vor dem Verschieben. Bei Namensgleichheit mit einer anderen Datei kommt " (2)" an den Namen.
     Eine cover.png wird mitkopiert und der alte Ordner aufgeräumt. Wirft OSError.
     """
     src = track.path
@@ -508,6 +508,8 @@ def organize_track(track, base):
         return src                                # liegt schon richtig
 
     os.makedirs(os.path.dirname(candidate), exist_ok=True)
+    if before_move is not None:
+        before_move(src, candidate)
     shutil.move(src, candidate)
 
     old_folder, new_folder = os.path.dirname(src), os.path.dirname(candidate)
@@ -519,13 +521,15 @@ def organize_track(track, base):
     return candidate
 
 
-def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=None, assign=setattr):
+def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=None, assign=setattr,
+                    before_move=None):
     """Sortiert die Dateien der Tracks (soweit sie unter `base` liegen) neu ein und setzt
     track.path. Mit `copy_outside` werden Dateien außerhalb von `base` dorthin kopiert (wie beim
     Import: das Original bleibt, `origin` merkt sich den alten Ort).
 
     progress(Text, Anteil) vor jeder Datei; cancelled(): True = aufhören. assign(track, Feld,
     Wert) setzt path/origin (im Hintergrund-Thread: sammeln und danach im Hauptthread setzen).
+    before_move(alt, neu) direkt vor jedem Verschieben (siehe movelog).
 
     Gibt (Anzahl verschoben, Anzahl kopiert, Anzahl außerhalb von base oder fehlend,
     Liste von Fehlermeldungen) zurück."""
@@ -555,7 +559,7 @@ def organize_tracks(tracks, base, copy_outside=False, progress=None, cancelled=N
                 copied += 1
             continue
         try:
-            new_path = organize_track(track, base)
+            new_path = organize_track(track, base, before_move)
         except OSError as err:
             problems.append(f"{os.path.basename(track.path)}: {err}")
             continue

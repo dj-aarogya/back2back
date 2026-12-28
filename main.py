@@ -30,6 +30,7 @@ import merge3
 import mixxxdb
 import mixxxdialog
 import mixxxsync
+import movelog
 import traktorsync
 import firstrun
 import tips
@@ -153,6 +154,15 @@ def on_activate(app):
             library = None
     if library is None:
         library = {}                                            # leer starten
+    else:
+        moved = movelog.recover(os.path.dirname(DATA_FILE), library.values())
+        try:
+            if moved:
+                print(f"{moved} verschobene Datei(en) wiedergefunden: Das Programm endete vor dem Sichern")
+                storage.save(DATA_FILE, library, sl, settings)
+            movelog.clear(os.path.dirname(DATA_FILE))
+        except OSError as err:
+            print("Speichern fehlgeschlagen:", err)
 
     browser = TrackBrowser(library)
     player = PlayerBar(default_track=browser.current_track)
@@ -441,12 +451,14 @@ def on_activate(app):
         def work(progress, cancelled):
             return importer.organize_tracks(
                 tracks, folder, copy_outside=announce, progress=progress, cancelled=cancelled,
-                assign=lambda track, name, value: assigned.append((track, name, value)))
+                assign=lambda track, name, value: assigned.append((track, name, value)),
+                before_move=lambda old, new: movelog.note(os.path.dirname(DATA_FILE), old, new))
 
         def done(result, error):
             for track, name, value in assigned:                 # erst jetzt, im Hauptthread
                 setattr(track, name, value)
             if assigned:
+                save_edit()
                 library_changed()
             if error is not None:
                 show_info("Einsortieren fehlgeschlagen", str(error))
