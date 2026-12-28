@@ -146,6 +146,9 @@ class Scenarios(unittest.TestCase):
                    'Date Added\nNT001,Artist 1,Album 1,Nachttakt,"12"" EP",,2003,101,Kiste,2020-01-01 10:00:00\n')
         self.play("sync_discogs")
 
+    def test_discogs_positions(self):
+        self.play("discogs_positions")
+
     def test_sync_traktor_both_ways(self):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("sync_traktor_both_ways")

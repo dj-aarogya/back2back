@@ -153,6 +153,9 @@ verfügbar.
 - **Discogs**: Export der eigenen Sammlung (CSV) übernehmen. Label, Katalognummer, Erscheinungsdatum, Zustand,
   Standort (Ordner der Sammlung) und Notiz gehen an die passenden Tonträger im Inventar, mit Vorschau. Platten,
   die nur in Discogs oder nur hier stehen, werden aufgelistet; der Status ändert sich nicht.
+  Danach lassen sich zu diesen Platten die Positionen der Titel (A1, B2 …) von Discogs holen (braucht dessen
+  kostenlosen persönlichen Schlüssel): Sie stehen am Exemplar, in der Spalte „Position“ und auf Track-Etiketten;
+  die Track-Nr. der Datei bleibt.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern im Netzwerk abgleichen.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
@@ -239,6 +242,7 @@ Mediathek und Einstellungen liegen in `library.json`:
 - Linux und macOS: `~/.local/share/back2back/` (im Finder versteckt: ⌘⇧. zeigt ihn)
 - Windows: `%LOCALAPPDATA%\back2back\`
 
+Ein persönlicher Discogs-Schlüssel steht dort bei den Einstellungen im Klartext.
 Im selben Ordner liegen auch die Tidal- und Navidrome-Anmeldung (bei Navidrome
 nur ein Token, nicht das Passwort) und die Liste der schon
 übernommenen Käufe. Für ein Backup reicht es, diesen Ordner zu kopieren.

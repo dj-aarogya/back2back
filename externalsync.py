@@ -1103,7 +1103,8 @@ BOOL_FIELDS = ("compilation", "favorite")
 INT_FIELDS = ("rating",)
 FIELD_LABELS = {name: label for name, label, _t in DISCOGS_FIELDS + FILE_TAG_FIELDS + TAG_FIELDS + REKORDBOX_FIELDS}
 FIELD_LABELS.update({"copy_removed": "Exemplare entfernt", "tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
-                     "added": "Hinzufügedatum", "catalog_number": "Katalognummer", "copies": "Neue Exemplare"})
+                     "added": "Hinzufügedatum", "catalog_number": "Katalognummer", "copies": "Neue Exemplare",
+                     "position": "Position"})
 # Frühere Einstellungen je Quelle ("off" ignorieren, "fill" nur leere füllen, "replace" ersetzen);
 # daraus leitet fieldsources.derive() die Hauptquellen ab
 DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}
@@ -1170,7 +1171,7 @@ def itunes_formats(recs, format_of):
 
 
 # Angaben am Exemplar, die nicht aus iTunes stammen können
-OWN_COPY_FIELDS = ("price", "media_condition", "sleeve_condition", "sale_value", "location", "note", "discogs_id")
+OWN_COPY_FIELDS = ("price", "media_condition", "sleeve_condition", "sale_value", "location", "note", "position", "discogs_id")
 
 
 @dataclass

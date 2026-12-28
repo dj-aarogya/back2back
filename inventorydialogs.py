@@ -10,7 +10,7 @@ from gi.repository import Gtk
 import inventory
 from autolists import normalize_date
 from models import GONE_STATUSES, STATUS_LABELS, split_amount
-from trackeditor import COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog
+from trackeditor import SHARED_COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog
 
 
 def _money(value):
@@ -122,7 +122,7 @@ class CopiesEditor(Gtk.Window):
                          transient_for=parent, modal=True)
         self.set_default_size(640, -1)
         self._on_done = on_done
-        self._form = FieldForm(COPY_FIELDS, copies, self)
+        self._form = FieldForm(SHARED_COPY_FIELDS, copies, self)
         hint = Gtk.Label(xalign=0, wrap=True, label=(
             f"Gilt für alle {len(copies)} Exemplar-Einträge an den Tracks. Geändert werden nur die "
             "Felder, die du anfasst. Ein abgegebenes Exemplar bekommt ohne Abgangsdatum das "

@@ -49,6 +49,7 @@ import m3udialog
 import navidromeapi as na
 import navidromedialog
 import discogsdialog
+import positionsdialog
 import externalsync
 import tagsync
 import fieldsources
@@ -811,6 +812,11 @@ def on_activate(app):
 
     def start_discogs():
         discogsdialog.start(win, library, show_info, apply_sync, settings, sources_agreed, open_sources)
+
+    def open_positions():
+        positionsdialog.PositionsWindow(
+            win, library, browser._selected_tracks(), os.path.dirname(DATA_FILE), settings,
+            lambda changes: apply_sync("discogs", changes, [], {}), schedule_save).present()
 
     auto_quiet = {"quiet": True}                                # beim Start: „nichts zu tun“ nicht melden
 
@@ -2904,7 +2910,7 @@ def on_activate(app):
         "sync_itunes": lambda: start_sync("itunes"),
         "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
         "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags,
-        "sync_discogs": start_discogs, "export_usb": open_export,
+        "sync_discogs": start_discogs, "discogs_positions": open_positions, "export_usb": open_export,
         "export_m3u": open_playlist_export, "labels": open_labels}
     menu_parts = {**shortcuts.MENU, "labels": "labels"}
 
@@ -2997,7 +3003,8 @@ def on_activate(app):
                         ("Mit Mixxx abgleichen …", "sync_mixxx"),
                         ("Mit Tidal abgleichen …", "sync_tidal"),
                         ("Mit Navidrome abgleichen …", "sync_navidrome"),
-                        ("Discogs-Sammlung übernehmen …", "sync_discogs")],
+                        ("Discogs-Sammlung übernehmen …", "sync_discogs"),
+                        ("Titelpositionen von Discogs holen …", "discogs_positions")],
                        [("Im Netzwerk abgleichen …", "sync_network")],
                        [("Datei-Tags neu einlesen …", "read_tags"),
                         ("Fehlende Dateien suchen …", "find_missing")]]),

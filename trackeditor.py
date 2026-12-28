@@ -57,9 +57,12 @@ COPY_FIELDS = [
     Field("label",            "Label",             "text"),
     Field("catalog_number",   "Katalognummer",     "text"),
     Field("date_released",    "Erschienen (Ausgabe)", "date"),
+    Field("position",         "Position",          "text"),
     Field("location",         "Standort",          "text"),
     Field("note",             "Notiz",             "text"),
 ]
+# Für mehrere Tracks auf einmal: ohne die Position, die ist je Track eine andere
+SHARED_COPY_FIELDS = [f for f in COPY_FIELDS if f.name != "position"]
 
 HINTS = {
     "date": "JJJJ, JJJJ-MM oder JJJJ-MM-TT",
@@ -74,6 +77,7 @@ HINTS = {
     "number": "Auch Text ist möglich, z. B. A2",
     "key": "z. B. Am, F#, 8A oder 1m – wird im eingestellten Tonart-Format gespeichert",
     "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
+    "position": "Stelle auf dieser Ausgabe, z. B. A1; steht in der Spalte „Position“ und auf Etiketten",
     "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "date_gone": "Wann verkauft oder abgegeben (JJJJ, JJJJ-MM oder JJJJ-MM-TT)",
 }
@@ -657,7 +661,7 @@ class TrackEditor(Gtk.Window):
                 "kein Abgangsdatum, gilt heute.")
         else:
             self._match_label.set_label("Keine passenden Exemplare in den markierten Tracks.")
-        self._copy_form = FieldForm(COPY_FIELDS, copies or [Copy()], self)
+        self._copy_form = FieldForm(SHARED_COPY_FIELDS, copies or [Copy()], self)
         self._copy_form.set_sensitive(bool(copies))
         self._copy_count = len(copies)
         self._copy_scroller.set_child(self._copy_form)

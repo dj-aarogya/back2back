@@ -1,4 +1,5 @@
 """Szenarien für das laufende Programm (siehe appdriver.py)."""
+import io
 import json
 import os
 import time
@@ -131,6 +132,43 @@ def sync_discogs(app):
     yield _until_apply(window)
     window._apply(None)
     assert applied and applied[0][0] == "discogs", applied
+
+
+def discogs_positions(app):
+    """Titellisten abrufen (nachgestellt), einen unklaren Titel wählen, übernehmen."""
+    lists = {"101": [("A1", "Track 1"), ("B1", "Something Else")], "102": [("A", "Track 2 (Dub)"), ("B", "Track 2 (Live)")]}
+    asked = []
+
+    def opener(request, timeout):
+        asked.append(request.full_url.rsplit("/", 1)[1])
+        return io.BytesIO(json.dumps({"tracklist": [{"position": p, "type_": "track", "title": t, "duration": ""}
+                                                    for p, t in lists[asked[-1]]]}).encode())
+    app.function("open_positions")()
+    window = yield lambda: app.window("PositionsWindow")
+    assert not window._fetch_button.get_sensitive() and "zuerst" in window._info.get_text()
+    window.close()
+    for number in (1, 2):
+        app.library[number].copies[1].discogs_id = str(100 + number)
+    app.function("open_positions")()
+    window = yield lambda: app.window("PositionsWindow")
+    assert "2 Platten" in window._info.get_text(), window._info.get_text()
+    assert not window._fetch_button.get_sensitive()                 # erst mit Schlüssel
+    window._token.set_text("geheim")
+    assert window._fetch_button.get_sensitive()
+    window._opener = opener
+    window._fetch(None)
+    yield lambda: hasattr(window, "_apply_button")
+    assert asked == ["101", "102"] and len(window._result.sure) == len(window._result.unclear) == 1, window._result
+    window._drops[0].set_selected(1)
+    window._apply(None)
+    yield lambda: _saved(app)[1]["copies"][1].get("position") == "A1"
+    assert _saved(app)[2]["copies"][1]["position"] == "A" and "position" not in _saved(app)[2]["copies"][0]
+    track = app.library[1]
+    assert track.copy_position == track.number == ""                # das erste Exemplar ist die Datei
+    track.copies.reverse()
+    track.update_summary()
+    assert track.copy_position == "A1"
+    assert os.path.exists(app.path("data/back2back/discogs-titel.json"))
 
 
 def sync_traktor_both_ways(app):

@@ -73,7 +73,8 @@ DEFAULT_MAX_MM = MODE_MAX_MM["tracks"]
 MIDDLE_ELLIPSIS = {"catalog_number"}
 KEEP_TAIL = 3
 # Spalten mit Darstellungsvarianten: (Wert, Titel), der erste ist die Vorgabe
-VARIANTS = {"color": (("name", "Punkt und Name"), ("dot", "nur Punkt")),
+VARIANTS = {"number": (("position", "Position (A1), sonst Track-Nr."), ("file", "Track-Nr.")),
+            "color": (("name", "Punkt und Name"), ("dot", "nur Punkt")),
             "genre": (("first", "erstes Genre"), ("all", "alle Genres"))}
 MODE_DEFAULT_ON = {
     "tracks": ("number", "artist", "title", "bpm", "key", "color", "genre", "rating", "duration"),
@@ -274,7 +275,7 @@ def track_fields(track, variants=None):
     genres = track.genre_list()
     all_genres = (variants or {}).get("genre") == "all"
     return {
-        "number": track.number or "",
+        "number": (track.number if (variants or {}).get("number") == "file" else track.label_position()) or "",
         "artist": track.artist or "",
         "title": track.title or "",
         "album": track.album or "",

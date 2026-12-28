@@ -219,6 +219,7 @@ class Copy:
     date_released: str = ""              # Erscheinungsdatum dieser Ausgabe
     location: str = ""                   # Standort (Regal, Kiste …)
     note: str = ""
+    position: str = ""                   # Stelle des Tracks auf dieser Ausgabe: „A1“, „2-05“
     # Kennung innerhalb des Tracks (erst vergeben, wenn ein Abgleich sie braucht: Track.copy_uid)
     uid: str = field(default="", compare=False)
     discogs_id: str = field(default="", compare=False)   # Kennung der Ausgabe bei Discogs (release_id)
@@ -241,7 +242,7 @@ class Copy:
             setattr(self.__class__, "_field_names", names)
         values = self.__dict__
         return {name: values[name] for name in names
-                if name not in ("uid", "discogs_id") or values[name]}
+                if name not in ("uid", "discogs_id", "position") or values[name]}
 
     def matches(self, fmt=None, status=None):
         """Passt das Exemplar zur Auswahl (None = egal)?"""
@@ -323,6 +324,7 @@ class Track(GObject.Object):
     catalog_number = GObject.Property(type=str, default="")
     date_purchased = GObject.Property(type=str, default="")
     date_released = GObject.Property(type=str, default="")     # Erscheinungsjahr, sonst vom ersten Exemplar
+    copy_position = GObject.Property(type=str, default="")     # vom ersten Exemplar, sonst die Track-Nr.
     position = GObject.Property(type=int, default=0)           # Position in der angezeigten Liste
 
     def __init__(self, track_id, **props):
@@ -431,6 +433,20 @@ class Track(GObject.Object):
         # davon hängt nichts Abgeleitetes ab
         if pspec is None or pspec.name != "position":
             track._derived.clear()
+        if pspec is not None and pspec.name == "number":
+            track._show_position()
+
+    def _show_position(self):
+        """„Position“ in der Tabelle: die des ersten Exemplars, sonst die Track-Nr."""
+        primary = self.primary_copy()
+        value = (primary.position if primary else "") or self.number
+        if self.copy_position != value:
+            self.copy_position = value
+
+    def label_position(self):
+        """Für Etiketten: die Position auf dem ersten Tonträger im Besitz, der eine hat, sonst die Track-Nr."""
+        return next((c.position for c in self.copies if c.status == "owned" and c.format != "file" and c.position),
+                    self.number)
 
     def cached(self, key, compute):
         """Abgeleiteter Wert aus dem Zwischenspeicher, sonst compute(self) (und merken)."""
@@ -464,6 +480,7 @@ class Track(GObject.Object):
             "catalog_number": (primary.catalog_number if primary else "") or "",
             "date_purchased": (primary.date_purchased if primary else "") or "",
             "date_released": (self.year or (primary.date_released if primary else "")) or "",
+            "copy_position": (primary.position if primary else "") or self.number,
         }
         if _quiet:
             for name, value in values.items():

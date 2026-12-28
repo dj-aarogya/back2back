@@ -197,6 +197,7 @@ TRACK_COLUMNS = [
     ("rating",         "Bewertung",       90,   format_rating, "num"),
     ("disc",           "Disc",            50,   str,           "natural"),
     ("number",         "Track-Nr.",       65,   str,           "natural"),
+    ("copy_position",  "Position",        70,   str,           "natural"),
     ("title",          "Titel",           None, str,           "text"),
     ("artist",         "Artist",          None, str,           "text"),
     ("album_artist",   "Album-Interpret", 130,  str,           "text"),
@@ -220,10 +221,10 @@ TRACK_COLUMNS = [
 
 # Spalten, die erst eingeblendet werden, wenn man sie im Spaltenmenü wählt (auch bei gespeicherten
 # Tabellen-Einstellungen, die sie noch nicht kennen)
-HIDDEN_BY_DEFAULT = ("isrc", "comment", "tags")
+HIDDEN_BY_DEFAULT = ("isrc", "comment", "tags", "copy_position")
 
 # Namen im Spaltenmenü, wo der Spaltentitel zu knapp ist; Spalten, die nie verschwinden dürfen
-COLUMN_MENU_LABELS = {"position": "# (Position)", "favorite": "♥ Favorit", "number": "Track-Nr.",
+COLUMN_MENU_LABELS = {"position": "# (Stelle in der Liste)", "copy_position": "Position (A1, B2 …)", "favorite": "♥ Favorit", "number": "Track-Nr.",
                       "compilation": "Compilation", "catalog_number": "Katalognummer"}
 ALWAYS_VISIBLE = {"title", "position"}
 
