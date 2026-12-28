@@ -1,5 +1,6 @@
 """Absturz-Mitschrift: ein echter Absturz in einem eigenen Prozess."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,15 @@ class CrashLog(unittest.TestCase):
             self.assertEqual(self.run_python("", folder).stdout.strip(), old)
             with open(old, encoding="utf-8") as file:
                 self.assertIn("in sichern", file.read())
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("gdb"), "braucht gdb")
+    def test_native_trace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.run_python("import time; crashlog.NATIVE_AFTER = 0.3; crashlog.alive(); time.sleep(3)\n"
+                            "import threading; [t.join(20) for t in threading.enumerate() if t is not threading.main_thread()]",
+                            folder)
+            with open(os.path.join(folder, crashlog.NAME), encoding="utf-8") as file:
+                self.assertRegex(file.read(), r"#0 .*(sleep|poll|futex|wait)")
 
 
 if __name__ == "__main__":

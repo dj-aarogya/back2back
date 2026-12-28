@@ -3147,7 +3147,9 @@ def on_startup(_app):
     display = Gdk.Display.get_default()
     crash = crashlog.start(os.path.dirname(DATA_FILE), " · ".join((
         f"GTK {Gtk.get_major_version()}.{Gtk.get_minor_version()}.{Gtk.get_micro_version()}",
-        "PyGObject " + ".".join(map(str, gi.version_info[:3])), type(display).__name__ if display else "keine Anzeige")))
+        "PyGObject " + ".".join(map(str, gi.version_info[:3])), type(display).__name__ if display else "keine Anzeige",
+        *(f"{name}={os.environ[name]}" for name in ("XDG_CURRENT_DESKTOP", "GSK_RENDERER", "GTK_IM_MODULE", "GTK_A11Y")
+          if os.environ.get(name)))))
     if crash:
         print("Back2Back ist beim letzten Mal abgestürzt oder hängen geblieben. Mitschrift:", crash, file=sys.stderr, flush=True)
     crashlog.alive()
