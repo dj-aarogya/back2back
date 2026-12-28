@@ -148,32 +148,19 @@ class InventoryView(Gtk.Box):
         self.selection = Gtk.MultiSelection(model=self._store)
         self.view.set_model(self.selection)
         self._columns = {}
-        widths = state.get("widths") if isinstance(state.get("widths"), dict) else {}
         for key, title, text, sort_key, _vis in COLUMNS:
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._setup_cell, key, text)
             factory.connect("bind", self._bind_cell, key, text)
             column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True,
                                           visible=key in self._shown)
-            width = widths.get(key)
-            width = width if isinstance(width, int) and width > 20 else WIDTHS.get(key)
-            if width:
-                column.set_fixed_width(width)
-            if key == "album":                       # füllt den Rest (siehe dnd.enable_header_drag)
-                column.set_expand(state.get("expand") is not False or not width)
             # nur für Klick und Pfeil im Spaltenkopf, sortiert wird in _refill
             if key != "cover":
                 column.set_sorter(Gtk.CustomSorter.new(
                     lambda a, b, _d, f=sort_key: _compare(f(a.unit), f(b.unit))))
             self._columns[key] = column
             self.view.append_column(column)
-        order = state.get("order")
-        if isinstance(order, list):          # gespeicherte Reihenfolge, neue Spalten hinten
-            wanted = [k for k in order if k in self._columns]
-            wanted += [k for k in self._columns if k not in wanted]
-            for index, key in enumerate(wanted):
-                self.view.remove_column(self._columns[key])
-                self.view.insert_column(index, self._columns[key])
+        self._arrange(state)
         for column in self._columns.values():
             column.connect("notify::fixed-width", lambda *_a: self._save_state())
             column.connect("notify::expand", lambda *_a: self._save_state())
@@ -439,6 +426,40 @@ class InventoryView(Gtk.Box):
         self._fmt = inventory.FORMAT_FILTERS[self._fmt_drop.get_selected()][0]
         self._status = inventory.STATUS_FILTERS[self._status_drop.get_selected()][0]
         self._refill()
+        self._save_state()
+
+    def _arrange(self, state):
+        """Breiten und Reihenfolge der Spalten; was in state fehlt, wie in der Grundeinstellung."""
+        widths = state.get("widths") if isinstance(state.get("widths"), dict) else {}
+        for key, column in self._columns.items():
+            width = widths.get(key)
+            width = width if isinstance(width, int) and width > 20 else WIDTHS.get(key)
+            column.set_fixed_width(width or -1)
+        # füllt den Rest (siehe dnd.enable_header_drag)
+        album = self._columns["album"]
+        album.set_expand(state.get("expand") is not False or album.get_fixed_width() <= 0)
+        order = state.get("order")
+        wanted = [k for k in order if k in self._columns] if isinstance(order, list) else []
+        wanted += [k for k in self._columns if k not in wanted]          # neue Spalten hinten
+        for index, key in enumerate(wanted):
+            self.view.remove_column(self._columns[key])
+            self.view.insert_column(index, self._columns[key])
+
+    def apply_state(self, state):
+        """Stellt einen gespeicherten Zustand (siehe _save_state) im laufenden Programm her; None = Vorgabe."""
+        state = state if isinstance(state, dict) else {}
+        shown = state.get("columns") if isinstance(state.get("columns"), list) else [k for k, *_r, vis in COLUMNS if vis]
+        for key in self._columns:
+            self.set_column_visible(key, key in shown or key in ("artist", "album"))
+        self._arrange(state)
+        for drop, known, wanted, default in (
+                (self._fmt_drop, inventory.FORMAT_FILTERS, state.get("format"), "physical"),
+                (self._status_drop, inventory.STATUS_FILTERS, state.get("status"), "owned")):
+            keys = [k for k, _t in known]
+            drop.set_selected(keys.index(wanted if wanted in keys else default))
+        sort = state.get("sort")
+        column = self._columns.get(sort[0]) if isinstance(sort, list) and len(sort) == 2 else None
+        self.view.sort_by_column(column, Gtk.SortType.DESCENDING if column and sort[1] else Gtk.SortType.ASCENDING)
         self._save_state()
 
     def _save_state(self):

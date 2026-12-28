@@ -768,6 +768,91 @@ def sources_page(app):
     yield lambda: app.window("TrackEditor") is None
 
 
+def settings_file(app):
+    """Einstellungen → Sicherungen: exportieren (mit noch nicht gesicherten Änderungen), eine geänderte Datei
+    importieren (gilt sofort, auch Spalten, Kürzel und Decks) und mit der Datei von vorher zurückgehen."""
+    import json
+    from gi.repository import Gio, Gtk
+    import settingsfile
+    preferences, chooser = app.function("open_preferences"), app.path("wahl.json")
+    file = Gio.File.new_for_path(chooser)
+    Gtk.FileDialog.save = lambda dialog, _parent, _cancel, done: done(dialog, None)
+    Gtk.FileDialog.save_finish = Gtk.FileDialog.open_finish = lambda _dialog, _result: file
+    Gtk.FileDialog.open = Gtk.FileDialog.save
+
+    def button(window, text):
+        found, todo = None, [window]
+        while todo:
+            widget = todo.pop()
+            if isinstance(widget, Gtk.Button) and widget.get_label() == text:
+                found = widget
+            child = widget.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
+        return found
+
+    def bring():
+        """Datei in den offenen Einstellungen importieren; wartet auf die neu geöffneten Einstellungen."""
+        window = app.window("PreferencesWindow")
+        button(window, "Importieren …").emit("clicked")
+        chooser_window = yield lambda: app.window("SettingsFileWindow")
+        chooser_window.ok.emit("clicked")
+        return (yield lambda: next((w for w in app.objects("PreferencesWindow")
+                                    if w is not window and w.get_visible() and w._notice), None))
+
+    preferences(tab="backups")
+    window = yield lambda: app.window("PreferencesWindow")
+    settings = window._settings
+    unknown = {k: v for k, v in window._values().items()
+               if k in settingsfile.CHECKS and v is not None and not settingsfile.CHECKS[k](v)}
+    assert not unknown, unknown                                 # jeder Wert des Fensters passt zu seiner Prüfung
+    assert not window._changed_values(), window._changed_values()
+    window._text_scale.set_selected(3)                          # 110 %, nicht gesichert
+    button(window, "Exportieren …").emit("clicked")
+    (yield lambda: app.window("SettingsFileWindow")).ok.emit("clicked")
+    yield lambda: os.path.exists(chooser)
+    with open(chooser, encoding="utf-8") as fh:
+        text = fh.read()
+    data = json.loads(text)
+    assert data["settings"]["display"]["text_scale"] == 110 and "geheim" not in text
+    assert settings.get("text_scale", 100) == 100
+
+    browser, units, mix = (next(iter(app.objects(c))) for c in ("TrackBrowser", "InventoryView", "MixView"))
+    app.function("remember_window_state")()
+    names = [n for n in settings["table"]["order"] if n not in ("position", "bpm")]
+    table = dict(settings["table"], hidden=["genre"], order=["position", "bpm", *names])
+    order = ["artist", "cover", "album"]
+    data["settings"]["tables"].update(table=table, inventory_view={
+        "format": "all", "status": "owned", "columns": ["artist", "album"], "order": order,
+        "widths": {"artist": 333}, "sort": ["artist", True], "expand": True})
+    data["settings"]["shortcuts"]["shortcuts"] = {"stop": ["F9"]}
+    data["settings"]["deck"].update(two_decks=not mix.two, deck_remaining=True)
+    data["settings"]["services"]["navidrome_url"] = "https://b"
+    data["settings"]["paths"]["mixxx_db"] = "/gibt/es/nicht"
+    with open(chooser, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    columns, two = browser.table_state()["order"], mix.two
+    window = yield from bring()
+    assert settings["text_scale"] == 110 and window._text_scale.get_selected() == 3
+    assert "mixxx_db" not in settings and "navidrome_auth" not in settings and settings["discogs_token"] == "geheim"
+    shown = browser.table_state()
+    assert shown["hidden"] == ["genre"] and shown["order"] == table["order"], shown
+    view = settings["inventory_view"]
+    assert view["order"][:3] == order and view["widths"]["artist"] == 333 and view["sort"] == ["artist", True], view
+    assert sorted(view["columns"]) == ["album", "artist"], view
+    assert mix.two is not two and mix.strips[0].remaining
+    assert window._manager.keys_of("stop") == ["F9"]
+
+    kept = window._notice.split(": ", 1)[1]                     # zurück zum Stand davor
+    file = Gio.File.new_for_path(kept)
+    window = yield from bring()
+    assert settings.get("text_scale", 100) == 100 and browser.table_state()["order"] == columns
+    assert mix.two is two and not mix.strips[0].remaining and window._manager.keys_of("stop") != ["F9"]
+    window.close()
+    yield lambda: app.window("PreferencesWindow") is None
+
+
 def edit_cues(app):
     """Cues und Loops im Reiter „Raster und Cues“ setzen, umbenennen, versetzen und löschen (Beats: 0,1 + n · 0,5 s)."""
     from models import Cue

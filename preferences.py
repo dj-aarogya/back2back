@@ -18,6 +18,7 @@ import netsync
 import player
 import purchases
 import recordings
+import settingsdialog
 import tidal
 import storage
 import syncdialog
@@ -126,7 +127,7 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, sources=(), backup_now=None, on_setup=None):
+                 mixxx_tree=None, sources=(), backup_now=None, on_setup=None, on_import=None, notice=""):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 760)
         self._on_apply = on_apply
@@ -140,6 +141,8 @@ class PreferencesWindow(Gtk.Window):
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
         self._mixxx_tree = mixxx_tree
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
+        self._on_import = on_import      # Funktion([settingsfile.Group], gewählte Gruppen): übernimmt und öffnet neu
+        self._notice = notice            # Meldung unter „Export und Import“
         self._on_setup = on_setup        # Einrichtungs-Assistent erneut starten (schließt dieses Fenster)
         self._part_checks = {}           # genutzte Programmteile (firstrun.PARTS) -> CheckButton
 
@@ -204,6 +207,7 @@ class PreferencesWindow(Gtk.Window):
         self.show_page(tab if tab in self._rows else "display")
         self._expert.update()
         _wrap_dialog(self, content, self._on_ok, start=self._expert.widget())   # auf jeder Seite erreichbar
+        self._values_before = self._values()
 
     def show_page(self, key):
         """Seite key zeigen (und in der Seitenleiste markieren)."""
@@ -1120,7 +1124,41 @@ class PreferencesWindow(Gtk.Window):
             _note("Vor jedem Abgleich und jeder Übernahme aus dem Netzwerk wird die Datenbank in den "
                   "Ordner backups/ kopiert. Zum Zurückholen Back2Back schließen und eine Sicherung als "
                   "library.json in den Ordner darüber kopieren."),
-            keep_row, buttons, self._backup_status)
+            keep_row, buttons, self._backup_status, *self._transfer_rows())
+
+    # ---------- Einstellungen in eine Datei und zurück ----------
+    def _transfer_rows(self):
+        export = Gtk.Button(label="Exportieren …")
+        export.connect("clicked", lambda _b: settingsdialog.export(
+            self, {**self._settings, **self._changed_values()}, self._transfer_status.set_label))
+        load = Gtk.Button(label="Importieren …", sensitive=self._on_import is not None)
+        load.connect("clicked", lambda _b: settingsdialog.load(
+            self, self._settings, self._take_settings, self._transfer_status.set_label,
+            "Noch nicht gesicherte Änderungen in den Einstellungen gehen dabei verloren."
+            if self._changed_values() or self._shortcuts_changed() else ""))
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(export)
+        buttons.append(load)
+        self._transfer_status = _note(self._notice)
+        self._transfer_status.set_selectable(True)
+        return (_heading("Einstellungen exportieren und importieren"),
+                _note("Eine Datei mit den eigenen Einstellungen, zum Beispiel für einen anderen Rechner oder eine "
+                      "Neuinstallation. Tracks, Playlists und Passwörter sind nicht enthalten."),
+                buttons, self._transfer_status)
+
+    def _changed_values(self):
+        """Was in diesem Fenster geändert und noch nicht gesichert ist."""
+        return {k: v for k, v in self._values().items() if k not in self._values_before or v != self._values_before[k]}
+
+    def _shortcuts_changed(self):
+        return self._manager is not None and self._manager.snapshot() != self._shortcuts_before
+
+    def _take_settings(self, groups, chosen):
+        if self._manager is not None:
+            self._manager.restore(self._shortcuts_before)
+        self._saved = True
+        self.close()
+        self._on_import(groups, chosen)
 
     def _backup_files(self):
         folder = self._backup_folder
@@ -1354,9 +1392,16 @@ class PreferencesWindow(Gtk.Window):
             self.show_page("library")
             self._folder.grab_focus()
             return
-        text = self._exceptions_text()
+        values = self._values()
         self._saved = True
         self.close()
+        self._on_apply(values)
+
+    def _values(self):
+        """Alle Werte des Fensters (Schlüssel der Einstellungen)."""
+        managed = self._managed.get_active()
+        folder = os.path.expanduser(self._folder.get_text().strip()) if managed else ""
+        text = self._exceptions_text()
         values = {
             "theme": theme.THEME_KEYS[self._theme.get_selected()],
             "key_format": keys.FORMAT_KEYS[self._key_format.get_selected()],
@@ -1423,4 +1468,4 @@ class PreferencesWindow(Gtk.Window):
         mixxx = {}
         self._mixxx_opts.store(mixxx)
         values.update(mixxx)
-        self._on_apply(values)
+        return values

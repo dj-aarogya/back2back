@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import threading
+from copy import deepcopy
 
 import gi
 
@@ -28,6 +29,7 @@ import inventoryview
 import autolists
 import importer
 import importfolder
+import settingsfile
 import shortcuts
 import matching
 import storage
@@ -720,7 +722,7 @@ def on_activate(app):
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         target = os.path.join(folder, f"library-{stamp}.json")
         shutil.copy2(DATA_FILE, target)
-        for old in sorted(os.listdir(folder))[:-max(1, as_int(settings.get("backup_keep"), 10))]:
+        for old in sorted(f for f in os.listdir(folder) if f.startswith("library-"))[:-max(1, as_int(settings.get("backup_keep"), 10))]:
             try:
                 os.remove(os.path.join(folder, old))
             except OSError:
@@ -2107,36 +2109,75 @@ def on_activate(app):
             sl.sources.get(PLAYLISTS), settings, schedule_save,
             skip=skip_navidrome_lists).present()
 
-    def open_preferences(_button=None, tab="general", parent=None, after=None):
+    def show_settings(before):
+        """Zeigt die geänderten Einstellungen in der Oberfläche; before: Kopie von settings vor der Änderung."""
+        fieldsources.forget_changed(library.values(), fieldsources.load(before)[0], fieldsources.load(settings)[0])
+        models.set_color_names(settings.get("color_names"))
+        browser.refresh_color_names()
+        theme.apply(settings.get("theme"))
+        waveform.set_colors(waveform.colors_from(settings))
+        tips.set_mode(settings.get(tips.SETTING, "full"))
+        fill_menus()
+        theme.set_text_scale(settings.get("text_scale", 100))
+        importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
+        sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
+            keys.set_format(settings.get("key_format"))
+            browser.refresh_keys()
+            notify_decks()
+        if any(before.get(k) != settings.get(k) for k in ("deck_snap", "deck_loop_beats", "deck_analyze_key")):
+            for d in decks:                                     # nur wenn geändert (Deck-Wahl bleibt sonst)
+                apply_deck_settings(d, settings)
+            notify_decks()
+        browser.set_organize_enabled(bool(settings.get("library_folder")))
+
+    def import_settings(groups, chosen):
+        """Übernimmt Einstellungen aus einer Datei (settingsfile.plan) und zeigt sie sofort. Der Stand davor liegt
+        danach im Sicherungsordner (dessen Pfad ist das Ergebnis). Abgeglichen wird dabei nichts."""
+        remember_window_state()                                 # Spalten, wie sie gerade sind
+        kept = settingsfile.keep_before(backup_folder, settings, as_int(settings.get("backup_keep"), 10))
+        before = dict(settings)
+        changes = settingsfile.apply(settings, groups, chosen)
+        table, units = deepcopy(settings.get("table")), deepcopy(settings.get("inventory_view"))
+        show_settings(before)
+        if "shortcuts" in changes:
+            shortcut_manager.restore(settings.get("shortcuts"))
+        if "table" in changes:
+            browser.apply_table_state(table) if table else browser.reset_columns()
+        if "browser_filters" in changes:
+            shown = settings.get("browser_filters", True)
+            if filters_before["value"] is not None:             # für das offene Deck eingeklappt
+                filters_before["value"] = shown
+            else:
+                browser.set_filters_visible(shown)
+        if "inventory_view" in changes:
+            inventory_view.apply_state(units)
+        if mix_view is not None:
+            for key, default, show in (("two_decks", True, mix_view.set_two),
+                                       ("decks_minimized", False, mix_view.set_minimized),
+                                       ("deck_zoom", 8.0, mix_view.set_window),
+                                       ("deck_remaining", False, mix_view.set_remaining)):
+                if key in changes:
+                    show(settings.get(key, default))
+        schedule_save()
+        return kept
+
+    def open_preferences(_button=None, tab="general", parent=None, after=None, notice=""):
         """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach dem Sichern."""
+        def take_file(groups, chosen):
+            try:
+                text = f"Übernommen. Der Stand davor: {import_settings(groups, chosen)}"
+            except OSError as err:                              # Sicherung ging nicht: nichts geändert
+                text = f"Nicht übernommen, die Sicherung des jetzigen Stands ist fehlgeschlagen: {err}"
+            open_preferences(tab="backups", parent=parent, after=after, notice=text)
+
         def apply(values):
             auto_before = bool(settings.get("mixxx_autosync"))
             navi_auto_before = settings.get(na.AUTO_SETTING, "off")
             import_before = importfolder.sources(settings)
-            before = (settings.get("deck_snap"), settings.get("deck_loop_beats"),
-                      settings.get("deck_analyze_key"))
-            table_before = fieldsources.load(settings)[0]
+            before = dict(settings)
             settings.update(values)
-            fieldsources.forget_changed(library.values(), table_before, fieldsources.load(settings)[0])
-            models.set_color_names(settings.get("color_names"))
-            browser.refresh_color_names()
-            theme.apply(settings.get("theme"))
-            waveform.set_colors(waveform.colors_from(settings))
-            tips.set_mode(settings.get(tips.SETTING, "full"))
-            fill_menus()
-            theme.set_text_scale(settings.get("text_scale", 100))
-            importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
-            sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
-            if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
-                keys.set_format(settings.get("key_format"))
-                browser.refresh_keys()
-                notify_decks()
-            if before != (settings.get("deck_snap"), settings.get("deck_loop_beats"),
-                          settings.get("deck_analyze_key")):
-                for d in decks:                                 # nur wenn geändert (Deck-Wahl bleibt sonst)
-                    apply_deck_settings(d, settings)
-                notify_decks()
-            browser.set_organize_enabled(bool(settings.get("library_folder")))
+            show_settings(before)
             set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
             for p in players:
                 p.set_output_device(settings.get(DEVICE_SETTING, ""))
@@ -2153,7 +2194,7 @@ def on_activate(app):
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree, sl.hideable_sources(), backup_now=make_backup,
-                          on_setup=open_setup).present()
+                          on_setup=open_setup, on_import=take_file, notice=notice).present()
 
     def open_setup():
         """Einrichtungs-Assistent (firstrun): Medium, genutzte Programme, Tonart."""

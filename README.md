@@ -195,6 +195,10 @@ verfügbar.
   und starten auf Wunsch gleich den ersten Abgleich. Ungenutzte Programme verschwinden aus
   Menüs und Einstellungen; unter Einstellungen → Anzeige → Experteneinstellungen lassen sie
   sich einzeln wieder einblenden, dort kann der Assistent auch erneut gestartet werden.
+- Einstellungen exportieren und importieren (Einstellungen → Sicherungen): eine Datei, zum Beispiel für einen
+  anderen Rechner oder eine Neuinstallation. Beim Schreiben und beim Übernehmen lässt sich wählen, was dabei ist
+  (Anzeige, Tabellen, Abgleich, Decks, Kürzel, Ordner …). Passwörter, Anmeldungen und der Discogs-Schlüssel stehen
+  nie darin; Ordner, die es auf dem Rechner nicht gibt, bleiben weg. Der Stand davor wird gesichert.
 - „Dateien und Ordner“: alle Pfade (Datenbanken von Mixxx, Rekordbox, Traktor, iTunes,
   Import-Ordner, Netzwerk) auf einer Seite, mit Status und Suche am üblichen Ort.
 - Wellenform in drei Bändern (Standard), einfarbig blau, orange oder grau, oder mit drei
