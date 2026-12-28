@@ -142,7 +142,7 @@ def discogs_positions(app):
 
     def opener(request, timeout):
         asked.append(request.full_url.rsplit("/", 1)[1])
-        return io.BytesIO(json.dumps({"tracklist": [{"position": p, "type_": "track", "title": t, "duration": ""}
+        return io.BytesIO(json.dumps({"styles": ["Dub Techno"], "tracklist": [{"position": p, "type_": "track", "title": t, "duration": ""}
                                                     for p, t in lists[asked[-1]]]}).encode())
     app.function("open_positions")()
     window = yield lambda: app.window("PositionsWindow")
@@ -156,6 +156,7 @@ def discogs_positions(app):
     assert not window._fetch_button.get_sensitive()                 # erst mit Schlüssel
     window._token.set_text("geheim")
     assert window._fetch_button.get_sensitive()
+    window._styles.set_selected(1)
     window._opener = opener
     window._fetch(None)
     yield lambda: hasattr(window, "_apply_button")
@@ -165,6 +166,7 @@ def discogs_positions(app):
     yield lambda: _saved(app)[1]["copies"][1].get("position") == "A1"
     assert _saved(app)[2]["copies"][1]["position"] == "A" and "position" not in _saved(app)[2]["copies"][0]
     track = app.library[1]
+    assert [app.library[i].tags for i in (1, 2, 3)] == ["Dub Techno", "Dub Techno", ""] and not track.genre
     assert track.copy_position == track.number == ""                # das erste Exemplar ist die Datei
     track.copies.reverse()
     track.update_summary()

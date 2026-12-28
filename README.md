@@ -155,7 +155,8 @@ verfügbar.
   die nur in Discogs oder nur hier stehen, werden aufgelistet; der Status ändert sich nicht.
   Danach lassen sich zu diesen Platten die Positionen der Titel (A1, B2 …) von Discogs holen (braucht dessen
   kostenlosen persönlichen Schlüssel): Sie stehen am Exemplar, in der Spalte „Position“ und auf Track-Etiketten;
-  die Track-Nr. der Datei bleibt. Rechtsklick auf Track oder Inventar-Zeile öffnet die Platte auf Discogs; passt die
+  die Track-Nr. der Datei bleibt. Auf Wunsch kommen die Stile der Platte („Deep House“) als Tags dazu oder als Genre,
+  wo keines steht. Rechtsklick auf Track oder Inventar-Zeile öffnet die Platte auf Discogs; passt die
   Zuordnung nicht, lässt sie sich im Inventar ändern („Discogs-Ausgabe zuordnen …“) und bleibt dann beim Abgleich.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern im Netzwerk abgleichen.
