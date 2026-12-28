@@ -81,13 +81,13 @@ verfügbar.
   setzen, benennen und löschen, Raster, Cues und Loops gemeinsam verschieben. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
   er unter „Abgleich → Dateien → Raster prüfen“.
 - Liegt die Analyse daneben: im Deck „Rückgängig“ (Strg+Z) für Raster, Tempo und Tonart, später und für mehrere Tracks
-  Rechtsklick → „Analyse rückgängig machen“ (bis zum Beenden des Programms). Cues und Loops bleiben.
+  Rechtsklick → „Analyse → Analyse rückgängig machen“ (bis zum Beenden des Programms). Cues und Loops bleiben.
 - Doppelklick auf einen Track lädt ihn in Deck A, läuft es, in Deck B. Ob er gleich spielt, steht unter
   Einstellungen → Deck.
 - Der Pfeil rechts in der Deck-Leiste (Umschalt+D) minimiert die Decks zu einer schmalen Zeile, damit die
   Tabelle mehr Platz hat (mit Play, Cue, Sync und Crossfader); Tempo und Loops gelten weiter. Umschalt+X wechselt zwischen einem und zwei Decks.
 - Zwei Decks (A und B) mit Crossfader, um Übergänge vorzubereiten: Rechtsklick
-  „In Deck B öffnen“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
+  → „In Deck laden → Deck B“, Umschalt+B oder Track auf die Spur eines Decks ziehen. Aktiv (für Tastenkürzel und Details) ist das zuletzt
   bediente Deck, X wechselt es. Leertaste und C steuern das aktive Deck; unabhängig davon gilt
   R/F für Cue/Play von Deck A und T/G für Deck B (wie zwei CDJs: Cue über Play).
 - Pitch-Fader je Deck (±8 oder ±16 %), Tempo kann auch als % oder BPM eingegeben werden (bis ±50 %, der

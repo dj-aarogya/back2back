@@ -148,6 +148,21 @@ def table_columns(app):
     assert set(state["hidden"]) == set(trackbrowser.HIDDEN_BY_DEFAULT) and state["expand"] == ["title"]
     assert state["widths"] == {c[0]: c[2] for c in trackbrowser.TRACK_COLUMNS}, state["widths"]
     assert state["sorts"][0] == {"column": "bpm", "descending": True}, state["sorts"]
+    browser._unsort_button.emit("clicked")
+    assert browser.table_state()["sorts"][0] == {"column": "position", "descending": False}, browser.table_state()["sorts"]
+
+    def actions(menu):                                              # jeder Menüeintrag hat eine Aktion
+        for i in range(menu.get_n_items()):
+            action = menu.get_item_attribute_value(i, "action", None)
+            if action is not None:
+                yield action.get_string()
+            for link in ("section", "submenu"):
+                if (below := menu.get_item_link(i, link)) is not None:
+                    yield from actions(below)
+    found = list(actions(browser._build_menu(True, browser._tag_menus[True])))
+    assert "tracks.deck_b" in found and "tracks.organize" in found
+    for name in found:
+        assert browser._track_actions.has_action(name.split(".")[1]), name
 
     track = app.library[1]
     app.function("on_deck_requested")(None, [track], 0)

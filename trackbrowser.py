@@ -663,6 +663,9 @@ class TrackBrowser(Gtk.Paned):
         self._status_check = Gtk.CheckButton(label="Anzahl und Dauer unter der Tabelle", active=True)
         self._status_check.connect("toggled", lambda c: self.set_status_visible(c.get_active()))
         box.append(self._status_check)
+        unsort = self._unsort_button = Gtk.Button(label="Sortierung zurücksetzen (nach #)", margin_top=8)
+        unsort.connect("clicked", lambda _b: self._reset_sort())
+        box.append(unsort)
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
         for attr in HIDDEN_BY_DEFAULT:
             self.set_column_visible(attr, False)
@@ -1548,7 +1551,6 @@ class TrackBrowser(Gtk.Paned):
             ("labels", lambda a, p: self._request_labels(self._selected_tracks())),
             ("remove", lambda a, p: self._remove_from_playlist(self._selected_tracks())),
             ("delete", lambda a, p: self._request_delete(self._selected_tracks())),
-            ("unsort", lambda a, p: self._reset_sort()),
         )
         for name, cb in actions:
             action = Gio.SimpleAction.new(name, None)
@@ -1580,6 +1582,7 @@ class TrackBrowser(Gtk.Paned):
         add_tag.connect("activate", lambda a, p: self._prompt_tag(self._selected_tracks()))
         group.add_action(add_tag)
         self.view.insert_action_group("tracks", group)
+        self._track_actions = group
 
         # je Menü ein eigenes, dauerhaft angehängtes Popover (siehe dnd.make_popover); das
         # Untermenü "Tags" wird vor jedem Öffnen neu gefüllt (_fill_tag_menu)
@@ -1593,7 +1596,16 @@ class TrackBrowser(Gtk.Paned):
 
     @staticmethod
     def _build_menu(in_playlist, tag_menu):
+        def submenu(*entries):
+            sub = Gio.Menu()
+            for label, action in entries:
+                sub.append(label, action)
+            return sub
+
         menu = Gio.Menu()
+        load = Gio.Menu()
+        load.append_submenu("In Deck laden", submenu(("Deck A", "tracks.analyze"), ("Deck B", "tracks.deck_b")))
+        menu.append_section(None, load)
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
         copies = Gio.Menu()
@@ -1602,10 +1614,6 @@ class TrackBrowser(Gtk.Paned):
             item.set_action_and_target_value("tracks.add-copy", GLib.Variant.new_string(key))
             copies.append_item(item)
         edit.append_submenu("Exemplar hinzufügen", copies)
-        edit.append("In Deck A öffnen", "tracks.analyze")
-        edit.append("In Deck B öffnen", "tracks.deck_b")
-        edit.append("Raster und Tonart ermitteln …", "tracks.bulk-analyze")
-        edit.append("Analyse rückgängig machen", "tracks.undo-analysis")
         edit.append("Favorit ein/aus", "tracks.favorite")
         stars = Gio.Menu()
         for n in range(RATING_MAX, -1, -1):
@@ -1621,9 +1629,11 @@ class TrackBrowser(Gtk.Paned):
         edit.append_submenu("Farbe", colors)
         edit.append_submenu("Tags", tag_menu)
         edit.append("Künstler aus Artist ableiten …", "tracks.artists")
-        edit.append("Datei-Tags neu einlesen …", "tracks.read-tags")
-        edit.append("Datei anzeigen", "tracks.reveal")
-        edit.append("Dateien im Basis-Pfad ordnen", "tracks.organize")
+        edit.append_submenu("Analyse", submenu(("Raster und Tonart ermitteln …", "tracks.bulk-analyze"),
+                                               ("Analyse rückgängig machen", "tracks.undo-analysis")))
+        edit.append_submenu("Datei", submenu(("Datei anzeigen", "tracks.reveal"),
+                                             ("Datei-Tags neu einlesen …", "tracks.read-tags"),
+                                             ("Im Basis-Pfad ordnen", "tracks.organize")))
         menu.append_section(None, edit)
         output = Gio.Menu()
         output.append("Im Inventar zeigen", "tracks.inventory")
@@ -1634,9 +1644,6 @@ class TrackBrowser(Gtk.Paned):
             remove.append("Aus Playlist entfernen", "tracks.remove")
         remove.append("Aus Mediathek löschen …", "tracks.delete")
         menu.append_section(None, remove)
-        view = Gio.Menu()
-        view.append("Sortierung zurücksetzen (nach #)", "tracks.unsort")
-        menu.append_section(None, view)
         return menu
 
     def _toggle_favorite(self, tracks):

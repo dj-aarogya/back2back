@@ -610,7 +610,7 @@ def on_activate(app):
         free = [i for i, p in enumerate(players[:2 if two else 1]) if p.mode != "playing" or p.track is track]
         if not free:
             show_info("Die Decks laufen" if two else "Das Deck läuft", "Halte ein Deck an und öffne den Track dann per "
-                      "Rechtsklick → „In Deck A/B öffnen“. Gesichert ist alles.")
+                      "Rechtsklick → „In Deck laden“. Gesichert ist alles.")
         else:
             index = next((i for i in free if players[i].track is track), free[0])
             on_deck_requested(None, [track], index)
@@ -2443,7 +2443,7 @@ def on_activate(app):
                 notes.append("Die Raster sind konstant und beginnen mit Takt 1 beim ersten Beat; "
                              "bitte beim Auflegen prüfen (im Deck: ½, 2× und „Takt 1 hier“).")
             if changed:
-                notes.append("Zurücknehmen: Rechtsklick → „Analyse rückgängig machen“ (bis zum Beenden).")
+                notes.append("Zurücknehmen: Rechtsklick → „Analyse → Analyse rückgängig machen“ (bis zum Beenden).")
             show_info(f"{len(results)} Track(s) analysiert", "\n".join(notes))
 
         busy.run("Raster und Tonart ermitteln", work, done)
@@ -2787,7 +2787,7 @@ def on_activate(app):
         running = [p.mode == "playing" for p in players[:2 if two else 1]]
         if two and all(running):
             show_info("Beide Decks laufen", "Halte ein Deck an, oder lade den Track per Rechtsklick → "
-                                            "„In Deck A/B öffnen“ in ein laufendes.")
+                                            "„In Deck laden“ in ein laufendes.")
             return
         index = running.index(False) if two else 0
         autoplay = settings.get("deck_autoplay", "off")

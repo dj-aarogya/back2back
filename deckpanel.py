@@ -233,7 +233,7 @@ class DeckPanel(Gtk.Box):
         track = self._loaded_track
         if track is None or not track.path:
             self._status.set_label("Kein Track mit Audiodatei geladen. Doppelklick oder "
-                                   "Rechtsklick „In Deck A/B öffnen“ auf einen Track.")
+                                   "Rechtsklick → „In Deck laden“ auf einen Track.")
             return
         if not self._duration:
             cached = analysis.load_cached_waveform(track.path)     # Länge aus dem Zwischenspeicher
