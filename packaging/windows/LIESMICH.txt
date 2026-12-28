@@ -36,8 +36,11 @@ stehen unter ihren eigenen Lizenzen. Die Texte liegen im Ordner
 "Lizenzen", die Paketversionen in Lizenzen\PAKETE.txt. Den Quelltext dieser
 Bibliotheken gibt es über das MSYS2-Projekt (https://packages.msys2.org).
 
-Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Mixxx und iTunes sind Marken
+Pioneer DJ, Rekordbox, TIDAL, Beatport, Bandcamp, Discogs, Mixxx und iTunes sind Marken
 ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und
 steht in keiner Verbindung zu diesen Unternehmen oder Projekten.
+
+This application uses Discogs' API but is not affiliated with, sponsored or
+endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.
 
 Version: siehe VERSION.txt

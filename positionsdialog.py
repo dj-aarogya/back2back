@@ -1,4 +1,4 @@
-"""Plattendaten von Discogs holen, Positionen (A1, B2 …) und auf Wunsch Stile: Auswahl, Abruf, Vorschau (Regeln in discogstracks.py).
+"""Titelpositionen (A1, B2 …) von Discogs holen: Auswahl, Abruf, Vorschau (Regeln in discogstracks.py).
 
 Der Abruf dauert bei großen Sammlungen Minuten; er läuft deshalb in einem eigenen Fenster, das die Mediathek nicht
 sperrt. Zugeordnet wird erst danach, mit dem Stand, den die Mediathek dann hat."""
@@ -8,11 +8,11 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
 
+import discogs
 import discogstracks as dt
 from syncdialog import _label, _short_items
 
 UNCLEAR_LIMIT, CHOICE_LIMIT, DETAIL_LIMIT = 100, 60, 300
-STYLES = (("", "nicht übernehmen"), ("tags", "als Tags ergänzen"), ("genre", "als Genre, wo keines steht"))
 
 
 def _minutes(seconds):
@@ -24,12 +24,21 @@ def _count(number, one, many):
     return f"{number} {one if number == 1 else many}"
 
 
+def _escape(text):
+    return GLib.markup_escape_text(text)
+
+
+def _link(copies):
+    """Verweis auf die Seite der Ausgabe, von der die Angaben stammen."""
+    return f'<a href="{_escape(discogs.page_url(copies[0].discogs_id))}">Discogs</a>'
+
+
 class PositionsWindow(Gtk.Window):
     """library: {Nummer: Track}; selected: markierte Tracks; folder: Datenordner; on_apply(changes) wie apply_sync;
     on_settings(): Schlüssel geändert (sichern)."""
 
     def __init__(self, parent, library, selected, folder, settings, on_apply, on_settings, opener=None):
-        super().__init__(title="Plattendaten von Discogs holen", transient_for=parent)
+        super().__init__(title="Titelpositionen von Discogs holen", transient_for=parent)
         self.set_default_size(620, -1)
         self._library, self._folder, self._settings = library, folder, settings
         self._on_apply, self._on_settings, self._opener = on_apply, on_settings, opener
@@ -66,10 +75,6 @@ class PositionsWindow(Gtk.Window):
     def _show_start(self):
         self._scope = Gtk.CheckButton(label="", active=bool(self._selected), visible=bool(self._selected))
         self._replace = Gtk.CheckButton(label="Auch vorhandene Positionen ersetzen")
-        self._styles = Gtk.DropDown.new_from_strings([label for _k, label in STYLES])
-        style_row = Gtk.Box(spacing=8, tooltip_text="Discogs nennt Stile wie „Deep House“ für die ganze Platte, nicht je Track")
-        style_row.append(Gtk.Label(label="Stile der Platte"))
-        style_row.append(self._styles)
         self._info = _label()
         self._token = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True, text=self._settings.get(dt.TOKEN_SETTING) or "")
         row = Gtk.Box(spacing=8)
@@ -78,13 +83,12 @@ class PositionsWindow(Gtk.Window):
         row.append(Gtk.LinkButton(uri=dt.TOKEN_URL, label="Holen …", tooltip_text=dt.TOKEN_URL))
         self._fetch_button = Gtk.Button(label="Abrufen", css_classes=["suggested-action"])
         self._fetch_button.connect("clicked", self._fetch)
-        for widget, signal in ((self._scope, "toggled"), (self._replace, "toggled"), (self._token, "changed"),
-                               (self._styles, "notify::selected")):
+        for widget, signal in ((self._scope, "toggled"), (self._replace, "toggled"), (self._token, "changed")):
             widget.connect(signal, lambda *_a: self._count_records())
         self._page(
             _label("Holt die Titellisten der Platten, die über „Discogs-Sammlung übernehmen“ zugeordnet sind, und trägt "
-                   "die Positionen (A1, B2 …) an den Exemplaren ein, auf Wunsch auch die Stile an den Tracks. Vorher gibt es eine Vorschau."),
-            self._scope, self._replace, style_row, row,
+                   "die Positionen (A1, B2 …) an den Exemplaren ein. Vorher gibt es eine Vorschau."),
+            self._scope, self._replace, row,
             _label("Discogs verlangt für den Abruf einen persönlichen Schlüssel. Er ist kostenlos: auf discogs.com anmelden, "
                    "unter Einstellungen → Entwickler einen neuen Token erzeugen und hier einfügen. Er wird nur auf diesem "
                    "Gerät gespeichert.", css_classes=["dim-label"]),
@@ -93,36 +97,25 @@ class PositionsWindow(Gtk.Window):
         self.set_default_widget(self._fetch_button)
         self._count_records()
 
-    def _options(self):
-        """(nur markierte?, Positionen ersetzen?, Stile wohin)"""
-        return self._scope.get_active(), self._replace.get_active(), STYLES[self._styles.get_selected()][0]
-
-    def _releases(self, selected, replace, styles):
-        """Die Platten, an denen es etwas zu holen gibt."""
+    def _releases(self, selected, replace):
         found = dt.releases_of(list(self._library.values()))
-        return {r: rows for r, rows in found.items() if (not selected or r in self._selected) and (
-            replace or dt.incomplete(rows) or styles and self._lacks_styles(r, rows, styles))}
-
-    def _lacks_styles(self, release_id, rows, styles):
-        if dt.cached_styles(self._cache, release_id) is None:
-            return styles != "genre" or any(not t.genre.strip() for t, _c in rows)
-        return bool(dt.style_changes({release_id: rows}, self._cache, styles))
+        return {r: rows for r, rows in found.items()
+                if (not selected or r in self._selected) and (replace or dt.incomplete(rows))}
 
     def _count_records(self):
         self._scope.set_label(f"Nur die Platten der markierten Tracks ({len(self._selected)})")
-        _selected, replace, styles = self._options()
-        found = self._releases(*self._options())
-        todo = [r for r in found if dt.outdated(self._cache, r, styles=bool(styles))]
+        found = self._releases(self._scope.get_active(), self._replace.get_active())
+        todo = [r for r in found if dt.outdated(self._cache, r)]
         if found:
             text = _count(len(found), "Platte", "Platten")
-            text += "" if replace else ", an denen Positionen oder Stile fehlen" if styles else ", an denen Positionen fehlen"
+            text += "" if self._replace.get_active() else ", an denen Positionen fehlen"
             if len(todo) < len(found):
                 text += f"; {len(found) - len(todo)} davon schon abgerufen"
             if todo:
                 text += f". Der Abruf dauert etwa {_count(max(1, round(len(todo) / dt.PER_MINUTE)), 'Minute', 'Minuten')}"
             text += "."
         elif dt.releases_of(list(self._library.values())):
-            text = "Hier fehlt keine Position" + (" und kein Stil." if styles else ".")
+            text = "Hier fehlt keine Position."
         else:
             text = ("Noch ist keine Platte mit Discogs verknüpft. Bitte zuerst „Abgleich → Discogs-Sammlung "
                     "übernehmen …“ ausführen.")
@@ -135,7 +128,7 @@ class PositionsWindow(Gtk.Window):
         if token != (self._settings.get(dt.TOKEN_SETTING) or ""):
             self._settings[dt.TOKEN_SETTING] = token
             self._on_settings()
-        self._choice = self._options()
+        self._choice = self._scope.get_active(), self._replace.get_active()
         release_ids = list(self._releases(*self._choice))
         self._progress, self._bar = _label("Frage Discogs …"), Gtk.ProgressBar()
         stop = Gtk.Button(label="Anhalten", tooltip_text="Weiter mit den schon abgerufenen Platten")
@@ -152,8 +145,7 @@ class PositionsWindow(Gtk.Window):
             missing, error = [], None
             try:
                 missing = dt.fetch(release_ids, self._cache, client, lambda *a: later(self._show_progress, *a),
-                                   self._stop.is_set, lambda: dt.save_cache(self._folder, self._cache),
-                                   styles=bool(self._choice[2]))
+                                   self._stop.is_set, lambda: dt.save_cache(self._folder, self._cache))
             except (dt.DiscogsError, OSError) as err:
                 error = err
             later(self._show_result, missing, error)
@@ -167,11 +159,8 @@ class PositionsWindow(Gtk.Window):
     def _show_result(self, missing, error):
         releases = self._releases(*self._choice)
         self._result = r = dt.match(releases, self._cache, self._choice[1])
-        self._chosen, styles = {}, self._choice[2]
-        self._style_changes = dt.style_changes(releases, self._cache, styles, dt.spellings(
-            list(self._library.values()))) if styles else []
-        open_ids = [i for i in releases if i not in missing and (
-            dt.cached(self._cache, i) is None or styles and dt.cached_styles(self._cache, i) is None)]
+        self._chosen = {}
+        open_ids = [i for i in releases if dt.cached(self._cache, i) is None and i not in missing]
         lines = []
         if error is not None:
             lines.append(f"{error}")
@@ -180,10 +169,6 @@ class PositionsWindow(Gtk.Window):
                          "Der nächste Abruf macht dort weiter.")
         lines.append(f"{_count(r.records, 'Titelliste', 'Titellisten')} verglichen: {len(r.sure)} Positionen zugeordnet, "
                      f"{len(r.unclear)} unklar" + (f", {r.kept} schon eingetragen" if r.kept else "") + ".")
-        if styles:
-            lines.append(f"Stile {'als Tags' if styles == 'tags' else 'als Genre'}: "
-                         + (_count(len(self._style_changes), "Track", "Tracks") if self._style_changes else "nichts zu ergänzen")
-                         + ".")
         if missing:
             lines.append(f"{_count(len(missing), 'Ausgabe gibt', 'Ausgaben gibt')} es bei Discogs nicht mehr: "
                          + ", ".join(missing[:10]) + (" …" if len(missing) > 10 else ""))
@@ -194,27 +179,20 @@ class PositionsWindow(Gtk.Window):
             children.append(self._unclear_box())
         if r.sure:
             children.append(self._sure_box())
-        if self._style_changes:
-            children.append(self._list_box("Stile", [
-                f"{c.track.artist} – {c.track.title}:  " + (f"{c.old}  ->  " if c.old else "") + c.new for c in self._style_changes]))
+        children.append(Gtk.Label(label='Data provided by <a href="https://www.discogs.com">Discogs</a>.', use_markup=True, xalign=0,
+                                  css_classes=["dim-label"]))             # verlangen die Nutzungsbedingungen
         self._page(*children, buttons=(self._close_button("Schließen"), self._apply_button))
         self.set_default_widget(self._apply_button)
         self._update_apply()
 
     def _sure_box(self):
-        text = [f"{e.position:<6}{t.artist} – {t.title}"
-                + (f"   (Discogs: {e.title})" if e.title.casefold() != t.title.casefold() else "")
-                for t, _copies, e in self._result.sure]
-        return self._list_box("Zugeordnet", text)
-
-    @staticmethod
-    def _list_box(title, lines):
-        text = lines[:DETAIL_LIMIT]
-        if len(lines) > DETAIL_LIMIT:
-            text.append(f"… und {len(lines) - DETAIL_LIMIT} weitere")
-        view = Gtk.TextView(editable=False, cursor_visible=False, monospace=True)
-        view.get_buffer().set_text("\n".join(text))
-        return Gtk.Expander(label=f"{title} ({len(lines)})", child=Gtk.ScrolledWindow(
+        text = [f"<tt>{_escape(f'{e.position:<6}')}</tt>{_escape(f'{t.artist} – {t.title}')}   ("
+                + _link(copies) + (f": {_escape(e.title)}" if e.title.casefold() != t.title.casefold() else "") + ")"
+                for t, copies, e in self._result.sure[:DETAIL_LIMIT]]
+        if len(self._result.sure) > DETAIL_LIMIT:
+            text.append(f"… und {len(self._result.sure) - DETAIL_LIMIT} weitere")
+        view = Gtk.Label(label="\n".join(text), use_markup=True, xalign=0, yalign=0)
+        return Gtk.Expander(label=f"Zugeordnet ({len(self._result.sure)})", child=Gtk.ScrolledWindow(
             child=view, min_content_height=140, max_content_height=260, propagate_natural_height=True))
 
     def _unclear_box(self):
@@ -222,15 +200,18 @@ class PositionsWindow(Gtk.Window):
         self._drops = []
         for number, item in enumerate(self._result.unclear[:UNCLEAR_LIMIT]):
             t = item.track
-            label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, label=f"{t.artist} – {t.title}"
+            label = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, label=f"{t.artist} – {t.title}"
                               + (f" ({t.album})" if t.album else "")
                               + (f", {t.duration // 60}:{t.duration % 60:02d}" if t.duration else ""))
+            head = Gtk.Box(spacing=8)
+            head.append(label)
+            head.append(Gtk.Label(label=_link(item.copies), use_markup=True))
             drop = Gtk.DropDown.new_from_strings(["nicht eintragen"] + [str(e) for e in item.choices[:CHOICE_LIMIT]])
             drop.set_factory(_short_items())
             drop.connect("notify::selected", self._on_chosen, number)
             self._drops.append(drop)
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=4, margin_bottom=4)
-            row.append(label)
+            row.append(head)
             row.append(drop)
             rows.append(row)
         more = len(self._result.unclear) - UNCLEAR_LIMIT
@@ -253,10 +234,10 @@ class PositionsWindow(Gtk.Window):
 
     def _changes(self):
         chosen = [(self._result.unclear[n].track, self._result.unclear[n].copies, e) for n, e in self._chosen.items()]
-        return dt.changes(self._result.sure + chosen, self._choice[1]) + self._style_changes
+        return dt.changes(self._result.sure + chosen, self._choice[1])
 
     def _update_apply(self):
-        self._apply_button.set_sensitive(bool(self._result.sure or self._chosen or self._style_changes))
+        self._apply_button.set_sensitive(bool(self._result.sure or self._chosen))
 
     def _apply(self, _button):
         known = {id(t) for t in self._library.values()}

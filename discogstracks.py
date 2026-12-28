@@ -5,8 +5,7 @@ Die CSV der Sammlung (discogs.py) kennt nur Platten. Sie hinterlässt aber an je
 Kennung der Ausgabe (Copy.discogs_id); dazu gibt es unter api.discogs.com/releases/<Kennung> die Titelliste.
 
 Seit Dezember 2026 verlangt Discogs für jeden Abruf einen persönlichen Schlüssel (kostenlos, TOKEN_URL) und
-erlaubt damit 60 je Minute. Übertragen werden nur die Kennung der Ausgabe und der Schlüssel. Auf
-Wunsch kommen auch die Stile („Deep House“) der Platte an ihre Tracks. Die Listen bleiben in CACHE_FILE neben der Mediathek.
+erlaubt damit 60 je Minute. Übertragen werden nur die Kennung der Ausgabe und der Schlüssel. Die Listen bleiben in CACHE_FILE neben der Mediathek.
 """
 import difflib
 import json
@@ -19,13 +18,12 @@ import urllib.request
 from dataclasses import dataclass, field
 
 import externalsync as ex
-from models import parse_genres
 
 URL = "https://api.discogs.com/releases/"
 TOKEN_URL = "https://www.discogs.com/settings/developers"
 TOKEN_SETTING = "discogs_token"                 # persönlicher Schlüssel (nur dieses Gerät)
 CACHE_FILE = "discogs-titel.json"
-MAX_AGE = 90 * 86400                            # s; ältere Listen neu holen, wenn noch Positionen fehlen
+MAX_AGE = 6 * 3600                              # s; älter zeigt Back2Back nichts von Discogs (Nutzungsbedingungen)
 PER_MINUTE = 60
 PAUSE_LIMIT = 60                                # s Pause, wenn Discogs „zu viele Abrufe“ meldet
 CLOSE, APART = 3, 6                             # s: gleiche Dauer; so viel weiter weg müssen die anderen sein
@@ -91,7 +89,7 @@ def load_cache(folder):
             data = json.load(fh)
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    return {i: e for i, e in data.items() if not outdated(data, i)} if isinstance(data, dict) else {}
 
 
 def save_cache(folder, cache):
@@ -109,21 +107,8 @@ def cached(cache, release_id):
         return None
 
 
-def styles_of(release):
-    """[Stil] aus der Antwort zu einer Ausgabe."""
-    return parse_genres(";".join(str(s).replace(";", ",") for s in release.get("styles") or ()))
-
-
-def cached_styles(cache, release_id):
-    """[Stil], None wenn die Liste noch ohne Stile gespeichert ist."""
-    entry = cache.get(release_id)
-    styles = entry.get("styles") if isinstance(entry, dict) else None
-    return [str(s) for s in styles] if isinstance(styles, list) else None
-
-
-def outdated(cache, release_id, now=None, styles=False):
-    """Neu abrufen? styles: auch dann, wenn nur die Stile fehlen."""
-    if cached(cache, release_id) is None or styles and cached_styles(cache, release_id) is None:
+def outdated(cache, release_id, now=None):
+    if cached(cache, release_id) is None:
         return True
     fetched = cache[release_id].get("fetched")
     return not isinstance(fetched, (int, float)) or (now or time.time()) - fetched > MAX_AGE
@@ -140,7 +125,7 @@ class Client:
         self.interval = 60 / PER_MINUTE
 
     def release(self, release_id):
-        """([Entry], [Stil]), oder None, wenn abgebrochen wurde oder es die Ausgabe nicht (mehr) gibt."""
+        """[Entry], oder None, wenn abgebrochen wurde oder es die Ausgabe nicht (mehr) gibt."""
         headers = {"User-Agent": "Back2Back", "Accept": "application/json",
                    "Authorization": f"Discogs token={self.token}"}
         for _attempt in range(4):
@@ -150,8 +135,7 @@ class Client:
             try:
                 with self._open(urllib.request.Request(URL + release_id, headers=headers), timeout=30) as answer:
                     release = json.load(answer)
-                release = release if isinstance(release, dict) else {}
-                return entries_of(release), styles_of(release)
+                return entries_of(release if isinstance(release, dict) else {})
             except urllib.error.HTTPError as err:
                 err.close()
                 if err.code == 404:
@@ -170,23 +154,22 @@ class Client:
                            "die schon geholten Listen bleiben erhalten.")
 
 
-def fetch(release_ids, cache, client, progress, cancelled, save, styles=False):
+def fetch(release_ids, cache, client, progress, cancelled, save):
     """Holt die Listen, die fehlen oder veraltet sind, in cache. Gibt die Kennungen zurück, zu denen es nichts gab.
     save() nach je 20 Listen und am Ende, auch nach einem Fehler."""
-    todo = [r for r in release_ids if outdated(cache, r, styles=styles)]
+    todo = [r for r in release_ids if outdated(cache, r)]
     missing, fresh = [], 0
     try:
         for number, release_id in enumerate(todo):
             if cancelled():
                 break
             progress(number, len(todo), client.interval * (len(todo) - number))
-            found = client.release(release_id)
-            if found is None:
+            entries = client.release(release_id)
+            if entries is None:
                 if not cancelled() and cached(cache, release_id) is None:
                     missing.append(release_id)
                 continue
-            entries, names = found
-            cache[release_id] = {"fetched": int(time.time()), "styles": names,
+            cache[release_id] = {"fetched": int(time.time()),
                                  "tracks": [[e.position, e.title, e.duration, e.artist] for e in entries]}
             fresh += 1
             if fresh % 20 == 0:
@@ -338,38 +321,4 @@ def changes(found, replace=False):
                 for copy in now:
                     copy.position = position
             out.append(ex.Change("position", track, run, now[0].position, entry.position))
-    return out
-
-
-# ---------- Stile ----------
-def spellings(tracks):
-    """Genres und Tags der Mediathek, wie sie dort geschrieben sind: {klein geschrieben: Schreibweise}."""
-    found = {}
-    for track in tracks:
-        for name in track.genre_list() + track.tag_list():
-            found.setdefault(name.casefold(), name)
-    return found
-
-
-def style_changes(releases, cache, target, known=None):
-    """externalsync.Change je Track. target "tags": fehlende Stile an die Tags anhängen; "genre": nur ein leeres
-    Genre füllen. Die Stile gelten bei Discogs für die ganze Platte. known: siehe spellings."""
-    known, wanted, tracks = known or {}, {}, {}
-    for release_id, rows in releases.items():
-        for style in cached_styles(cache, release_id) or ():
-            for track, _copies in rows:
-                tracks[id(track)] = track
-                wanted.setdefault(id(track), []).append(known.get(style.casefold(), style))
-    out = []
-    for key, styles in wanted.items():
-        track = tracks[key]
-        before = getattr(track, target)
-        if target == "genre" and before.strip():
-            continue
-        new = "; ".join(parse_genres(";".join([before, *styles])))
-        if new != "; ".join(parse_genres(before)):
-            def run(track=track, before=before, new=new):
-                if getattr(track, target) == before:        # seit der Vorschau nicht geändert
-                    setattr(track, target, new)
-            out.append(ex.Change(target, track, run, before, new))
     return out

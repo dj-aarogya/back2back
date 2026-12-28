@@ -1,6 +1,8 @@
 """Positionen (A1, B2 …): Exemplar, Etikett, Titellisten von Discogs (erfundene Platten)."""
 import io
 import json
+import tempfile
+import time
 import unittest
 import urllib.error
 
@@ -88,25 +90,6 @@ class Positions(unittest.TestCase):
         self.assertEqual(old[0].position, "A1")
 
 
-class Styles(unittest.TestCase):
-    def test_changes(self):
-        copy = Copy(format="vinyl", discogs_id="1")
-        tracks = [Track(1, title="a", copies=[copy], tags="dub; Peak"), Track(2, title="b", copies=[copy], genre="Techno"),
-                  Track(3, title="c", copies=[Copy(discogs_id="2"), copy])]
-        lists = {"1": {"styles": ["Dub", "Deep House"], "tracks": []}, "2": {"styles": ["House"], "tracks": []}, "3": {"tracks": []}}
-        self.assertEqual((dt.cached_styles(lists, "3"), dt.cached_styles(lists, "4")), (None, None))
-        releases = dt.releases_of(tracks)
-        found = dt.style_changes(releases, lists, "genre")
-        self.assertEqual({c.track.id: c.new for c in found}, {1: "Dub; Deep House", 3: "Dub; Deep House; House"})
-        for change in dt.style_changes(releases, lists, "tags", dt.spellings(tracks)):
-            change.apply()
-        self.assertEqual([t.tags for t in tracks], ["dub; Peak; Deep House", "dub; Deep House", "dub; Deep House; House"])
-        self.assertEqual(dt.style_changes(releases, lists, "tags"), [])
-        tracks[0].genre = "Ambient"                                                 # nach der Vorschau geändert
-        found[0].apply()
-        self.assertEqual((tracks[0].genre, tracks[1].genre), ("Ambient", "Techno"))
-
-
 class Fetching(unittest.TestCase):
     def test_entries(self):
         found = dt.entries_of({"tracklist": [
@@ -119,7 +102,7 @@ class Fetching(unittest.TestCase):
                          [("A1", "Tram", 3723, "Lindt, O. Vahl"), ("B1.a", "Teil", 0, "")])
         self.assertEqual(dt.entries_of({"tracklist": None}), [])
 
-    def fetch(self, answers, ids, token="geheim", known=None, **more):
+    def fetch(self, answers, ids, token="geheim", known=None):
         now, waits, requests = [0.0], [], []
 
         def wait(seconds):
@@ -131,11 +114,11 @@ class Fetching(unittest.TestCase):
             answer = answers.pop(0)
             if isinstance(answer, int):
                 raise urllib.error.HTTPError(request.full_url, answer, "x", {}, io.BytesIO())
-            return io.BytesIO(json.dumps({"styles": ["Dub"], "tracklist": [{"position": answer, "title": "t"}]}).encode())
+            return io.BytesIO(json.dumps({"tracklist": [{"position": answer, "title": "t"}]}).encode())
         store, saved = known or {}, []
         client = dt.Client(token, wait, opener, lambda: now[0])
         try:
-            missing = dt.fetch(ids, store, client, lambda *a: None, lambda: False, lambda: saved.append(len(store)), **more)
+            missing = dt.fetch(ids, store, client, lambda *a: None, lambda: False, lambda: saved.append(len(store)))
         except dt.DiscogsError as err:
             missing = str(err)
         return store, missing, waits, requests, saved
@@ -148,17 +131,17 @@ class Fetching(unittest.TestCase):
         again = self.fetch([], ["1", "3"], known=store)
         self.assertEqual((again[1], again[3]), ([], []))                            # nichts doppelt abrufen
 
-    def test_styles_missing_in_old_lists(self):
-        old = {"1": {"fetched": 9e9, "tracks": [["A1", "t", 0, ""]]}}
-        self.assertEqual(self.fetch([], ["1"], known=dict(old))[3], [])
-        store = self.fetch(["A1"], ["1"], known=dict(old), styles=True)[0]
-        self.assertEqual(dt.cached_styles(store, "1"), ["Dub"])
-        self.assertEqual(self.fetch([], ["1"], known=store, styles=True)[3], [])
-
     def test_error_keeps_what_is_there(self):
         store, error, _w, _r, saved = self.fetch(["A1", 401], ["1", "2"])
         self.assertIn("Schlüssel", error)
         self.assertEqual((list(store), saved), (["1"], [1]))
+
+    def test_old_lists_are_dropped(self):
+        """Discogs erlaubt höchstens sechs Stunden alte Angaben."""
+        with tempfile.TemporaryDirectory() as folder:
+            now = time.time()
+            dt.save_cache(folder, {i: {"fetched": now - hours * 3600, "tracks": []} for i, hours in (("1", 5), ("2", 7))})
+            self.assertEqual(list(dt.load_cache(folder)), ["1"])
 
 
 if __name__ == "__main__":

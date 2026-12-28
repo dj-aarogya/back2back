@@ -73,7 +73,7 @@ SHORTCUTS = [
     ("Mit Tidal abgleichen", [], "sync_tidal"),
     ("Mit Navidrome abgleichen", [], "sync_navidrome"),
     ("Discogs-Sammlung übernehmen", [], "sync_discogs"),
-    ("Plattendaten von Discogs holen", [], "discogs_positions"),
+    ("Titelpositionen von Discogs holen", [], "discogs_positions"),
     ("Im Netzwerk abgleichen", [], "sync_network"),
     ("Datei-Tags neu einlesen", [], "read_tags"),
     ("Fehlende Dateien suchen", [], "find_missing"),
