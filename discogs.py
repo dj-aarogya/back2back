@@ -74,12 +74,6 @@ def parse_id(text):
     return found.group(1).lstrip("0") if found else ""
 
 
-def link_ids(tracks):
-    """Die Ausgaben der Exemplare dieser Tracks, ohne Doppelte, Exemplare im Besitz zuerst."""
-    copies = sorted((c for t in tracks for c in t.copies if c.discogs_id), key=lambda c: c.status != "owned")
-    return list(dict.fromkeys(c.discogs_id for c in copies))
-
-
 def link(copies, release_id, fixed, clear_positions=False):
     """Ausgabe an allen Einträgen eines Album-Exemplars festlegen. fixed=False: der Abgleich darf sie bestimmen."""
     for copy in copies:

@@ -108,8 +108,6 @@ class Matching(unittest.TestCase):
             self.assertEqual(discogs.parse_id(text), "105", text)
         for text in ("https://www.discogs.com/master/105", "", "Nordlicht 105", "https://example.org/release/105"):
             self.assertEqual(discogs.parse_id(text), "", text)
-        track = self.track("X", "y", "Z", vinyl(discogs_id="1", status="sold"), vinyl(discogs_id="2"), Copy())
-        self.assertEqual(discogs.link_ids([track, track]), ["2", "1"])
 
     def test_release_set_by_hand(self):
         def pier():

@@ -365,7 +365,6 @@ class TrackBrowser(Gtk.Paned):
         "tags-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
         "inventory-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        "discogs-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Künstlerliste aus Artist und Titel ableiten lassen
         "artists-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Etiketten für die Tracks drucken
@@ -1509,9 +1508,6 @@ class TrackBrowser(Gtk.Paned):
         tag.connect("activate", lambda a, p: self._toggle_tag(self._selected_tracks(),
                                                                p.get_string()))
         group.add_action(tag)
-        self._discogs_action = Gio.SimpleAction.new("discogs", None)
-        self._discogs_action.connect("activate", lambda a, p: self.emit("discogs-requested", self._selected_tracks()))
-        group.add_action(self._discogs_action)
         inventory = Gio.SimpleAction.new("inventory", None)
         inventory.connect("activate", lambda a, p: self._selected_tracks() and self.emit(
             "inventory-requested", self._selected_tracks()))
@@ -1570,7 +1566,6 @@ class TrackBrowser(Gtk.Paned):
         menu.append_section(None, edit)
         output = Gio.Menu()
         output.append("Im Inventar zeigen", "tracks.inventory")
-        output.append("Auf Discogs ansehen", "tracks.discogs")
         output.append("Etiketten drucken …", "tracks.labels")
         menu.append_section(None, output)
         remove = Gio.Menu()
@@ -1694,7 +1689,6 @@ class TrackBrowser(Gtk.Paned):
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
         self._undo_analysis_action.set_enabled(any(map(analysisundo.can_undo, self._selected_tracks())))
-        self._discogs_action.set_enabled(any(c.discogs_id for t in self._selected_tracks() for c in t.copies))
         popup_at(self._popovers[in_playlist], rect)
 
     # ---------- Exemplare ----------

@@ -1,4 +1,4 @@
-"""Titelpositionen (A1, B2 …) und auf Wunsch Stile von Discogs holen: Auswahl, Abruf, Vorschau (Regeln in discogstracks.py).
+"""Plattendaten von Discogs holen, Positionen (A1, B2 …) und auf Wunsch Stile: Auswahl, Abruf, Vorschau (Regeln in discogstracks.py).
 
 Der Abruf dauert bei großen Sammlungen Minuten; er läuft deshalb in einem eigenen Fenster, das die Mediathek nicht
 sperrt. Zugeordnet wird erst danach, mit dem Stand, den die Mediathek dann hat."""
@@ -29,7 +29,7 @@ class PositionsWindow(Gtk.Window):
     on_settings(): Schlüssel geändert (sichern)."""
 
     def __init__(self, parent, library, selected, folder, settings, on_apply, on_settings, opener=None):
-        super().__init__(title="Titelpositionen von Discogs", transient_for=parent)
+        super().__init__(title="Plattendaten von Discogs holen", transient_for=parent)
         self.set_default_size(620, -1)
         self._library, self._folder, self._settings = library, folder, settings
         self._on_apply, self._on_settings, self._opener = on_apply, on_settings, opener
@@ -83,7 +83,7 @@ class PositionsWindow(Gtk.Window):
             widget.connect(signal, lambda *_a: self._count_records())
         self._page(
             _label("Holt die Titellisten der Platten, die über „Discogs-Sammlung übernehmen“ zugeordnet sind, und trägt "
-                   "die Positionen (A1, B2 …) an den Exemplaren ein. Vorher gibt es eine Vorschau."),
+                   "die Positionen (A1, B2 …) an den Exemplaren ein, auf Wunsch auch die Stile an den Tracks. Vorher gibt es eine Vorschau."),
             self._scope, self._replace, style_row, row,
             _label("Discogs verlangt für den Abruf einen persönlichen Schlüssel. Er ist kostenlos: auf discogs.com anmelden, "
                    "unter Einstellungen → Entwickler einen neuen Token erzeugen und hier einfügen. Er wird nur auf diesem "

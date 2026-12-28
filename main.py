@@ -2717,15 +2717,9 @@ def on_activate(app):
         labelprint.LabelPrintWindow(win, inventory.tracks_of(units), settings, schedule_save,
                                     albums=albums).present()
 
-    def open_discogs(tracks):
-        """Die Ausgaben der Tracks im Browser zeigen, höchstens fünf auf einmal."""
-        for release_id in discogs.link_ids(tracks)[:5]:
-            Gtk.show_uri(win, discogs.page_url(release_id), Gdk.CURRENT_TIME)
-
-    browser.connect("discogs-requested", lambda _w, tracks: open_discogs(tracks))
-
     def on_inventory_discogs(units, show):
         if show:
+            # höchstens fünf Seiten auf einmal
             for release_id in list(dict.fromkeys(filter(None, (u.value("discogs_id") for u in units))))[:5]:
                 Gtk.show_uri(win, discogs.page_url(release_id), Gdk.CURRENT_TIME)
         else:
@@ -3019,7 +3013,7 @@ def on_activate(app):
                         ("Mit Tidal abgleichen …", "sync_tidal"),
                         ("Mit Navidrome abgleichen …", "sync_navidrome"),
                         ("Discogs-Sammlung übernehmen …", "sync_discogs"),
-                        ("Titelpositionen von Discogs holen …", "discogs_positions")],
+                        ("Plattendaten von Discogs holen …", "discogs_positions")],
                        [("Im Netzwerk abgleichen …", "sync_network")],
                        [("Datei-Tags neu einlesen …", "read_tags"),
                         ("Fehlende Dateien suchen …", "find_missing")]]),
