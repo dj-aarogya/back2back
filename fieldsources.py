@@ -177,7 +177,7 @@ def derive(settings):
         for name, _label, _target in fields:
             if modes.get(name) == "off":
                 ignore.setdefault(source, set()).add(name)
-            elif modes.get(name) == "replace" and name != "copies":
+            elif modes.get(name) == "replace":
                 wants(source, name)
         if source == "itunes":
             continue

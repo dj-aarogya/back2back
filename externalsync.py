@@ -2,13 +2,14 @@
 Traktor (collection.nml).
 
 Aus Rekordbox (Datei > Collection im xml-Format exportieren) kommen: Titel, Artist, Album, Genre,
-Track- und Disc-Nr., Bewertung, Farbe, Jahr, Label, Kommentar (= Katalognummer, erste Zeile),
-Composer (= Format eines Exemplars), Hinzufügedatum, BPM, Tonart, Beatgrid, Hot Cues (mit Farbe),
+Track- und Disc-Nr., Bewertung, Farbe, Jahr, Label, Kommentar, Hinzufügedatum, BPM, Tonart, Beatgrid, Hot Cues (mit Farbe),
 Memory-Cues, Loops und Playlists. Nicht übernommen werden Angaben ohne Gegenstück in der Mediathek
 (Remixer, Mix, Play Count, Bitrate …).
 
-Aus Traktor (collection.nml von Windows oder Mac) kommt dasselbe ohne Composer, Disc-Nr. und
+Aus Traktor (collection.nml von Windows oder Mac) kommt dasselbe ohne Disc-Nr. und
 My Tags; das Raster setzt der erste Grid-Marker, die Farbe folgt Traktors sieben Farben.
+
+Label aus der Gruppierung und Katalognummer aus dem Kommentar gibt es nur auf Wunsch (tagrules.py).
 
 Ohne GTK, damit die Logik testbar ist. Ablauf:
     1. read_itunes() / read_rekordbox() / read_traktor()   Quelle lesen -> Record-Liste
@@ -42,12 +43,11 @@ from urllib.parse import unquote
 import beatgrid
 import keys
 import smooth
+import tagrules
 from mixxxsync import EQUAL, tempo_value
 from models import normalize_genres, parse_genres, split_comment_tags
 
 DURATION_TOLERANCE = 2.0          # Sekunden Abweichung, die als "gleiche Dauer" gilt
-PURCHASE_FOLDER = "datePurchased"
-PURCHASE_FALLBACK = ("vinyl", "file")   # Kauf ohne Format, mehrere Exemplare: so gesucht
 
 
 @dataclass
@@ -62,7 +62,7 @@ class Record:
     album: str = ""
     duration: float = 0.0              # Sekunden, 0 = unbekannt
     date_added: str = ""               # Datum "Hinzugefügt" (JJJJ-MM-TT)
-    label: str = ""                    # iTunes: Gruppierung; Rekordbox: Label, sonst Gruppierung
+    label: str = ""                    # Rekordbox, Traktor: Label; sonst die Gruppierung (tagrules)
     catalog_number: str = ""           # Kommentar (erste Zeile)
     comment: str = ""                  # Kommentar (ganz, ohne Tag-Block)
     tags: str = ""                     # Rekordbox My Tags aus dem Kommentar ("/* A / B */"), "A; B"
@@ -75,13 +75,10 @@ class Record:
     year: str = ""                     # Erscheinungsjahr
     rating: int = 0                    # Sterne 0 bis 5
     color: str = ""                    # Rekordbox: Farbmarkierung (Schlüssel wie models.TRACK_COLORS)
-    composer: str = ""                 # Komponist = Format des ersten Exemplars
-    sort_composer: str = ""            # iTunes: Komponist (Sortierung) = Format des zweiten Exemplars
     bpm: float = 0.0
     key: str = ""
     grid: Optional[dict] = None
     cues: list = field(default_factory=list)       # Dicts wie Cue.to_dict()
-    purchases: list = field(default_factory=list)  # [(JJJJ-MM-TT, Händler)] aus datePurchased-Playlists
     artists: str = ""                              # Datei-Tags: einzelne Künstler, mit Semikolon getrennt
     isrc: str = ""                                 # Datei-Tags
     date_released: str = ""                        # Datei-Tags: Erscheinungsdatum der Ausgabe
@@ -180,35 +177,12 @@ class ItunesPlaylist:
 class ItunesData:
     records: dict                      # Track ID -> Record
     playlists: list
-    purchase_problems: list = field(default_factory=list)   # datePurchased-Playlists mit unlesbarem Namen
-
-
-_PURCHASE_NAME = re.compile(r"^\s*(\d{1,2})(?:\s+(.*?))?\s*$")
 
 
 def _iso_date(value):
     if isinstance(value, (datetime.datetime, datetime.date)):
         return value.date().isoformat() if isinstance(value, datetime.datetime) else value.isoformat()
     return ""
-
-
-def parse_purchase(names):
-    """["datePurchased", "2020", "06", "23 beatport"] -> ("2020-06-23", "beatport"); sonst None.
-
-    names ist der Pfad von der Wurzel bis zur Playlist (Ordnernamen, zuletzt der Playlist-Name)."""
-    if len(names) != 4 or _norm(names[0]) != _norm(PURCHASE_FOLDER):
-        return None
-    year, month, last = names[1].strip(), names[2].strip(), names[3]
-    if not (re.fullmatch(r"\d{4}", year) and re.fullmatch(r"\d{1,2}", month)):
-        return None
-    m = _PURCHASE_NAME.match(last)
-    if not m:
-        return None
-    try:
-        date = datetime.date(int(year), int(month), int(m.group(1)))
-    except ValueError:
-        return None
-    return date.isoformat(), (m.group(2) or "").strip()
 
 
 def read_itunes(path):
@@ -228,7 +202,7 @@ def read_itunes(path):
             title=t.get("Name", ""), artist=t.get("Artist", ""), album=t.get("Album", ""),
             duration=(t.get("Total Time") or 0) / 1000.0,
             date_added=_iso_date(t.get("Date Added")),
-            label=(t.get("Grouping") or "").strip(),
+            label=tagrules.label(t.get("Grouping")),
             **_comment_fields(t.get("Comments")),
             album_artist=t.get("Album Artist", ""), genre=t.get("Genre", ""),
             number=str(t.get("Track Number") or ""), disc=str(t.get("Disc Number") or ""),
@@ -236,8 +210,6 @@ def read_itunes(path):
             favorite=bool(t.get("Loved") or t.get("Favorited")),
             year=str(t.get("Year") or ""),
             rating=0 if t.get("Rating Computed") else stars_from_percent(t.get("Rating")),
-            composer=(t.get("Composer") or "").strip(),
-            sort_composer=(t.get("Sort Composer") or "").strip(),
             bpm=float(t.get("BPM") or 0))
 
     playlists = []
@@ -249,36 +221,14 @@ def read_itunes(path):
             name=p.get("Name", ""), folder=bool(p.get("Folder")), items=items,
             special=bool(p.get("Master") or p.get("Distinguished Kind") is not None)))
 
-    result = ItunesData(records, playlists)
-    by_pid = {p.pid: p for p in playlists}
-    for p in playlists:
-        names = _names_of(p, by_pid)
-        if p.folder or not names or _norm(names[0]) != _norm(PURCHASE_FOLDER):
-            continue
-        purchase = parse_purchase(names)
-        if purchase is None:
-            result.purchase_problems.append("/".join(names))
-            continue
-        for rid in p.items:
-            if rid in records:
-                records[rid].purchases.append(purchase)
-    return result
-
-
-def _names_of(playlist, by_pid):
-    names, seen, node = [], set(), playlist
-    while node is not None and node.pid not in seen:
-        seen.add(node.pid)
-        names.append(node.name)
-        node = by_pid.get(node.parent)
-    return list(reversed(names))
+    return ItunesData(records, playlists)
 
 
 def playlist_nodes(data, track_for_rid):
     """Playlist-Baum für die Sidebar im Format von storage (type/title/children/track_ids).
 
-    track_for_rid: dict iTunes-Track-ID -> Track-ID der Mediathek. Ohne datePurchased-Zweig und
-    ohne eingebaute Listen; Playlists ohne zugeordnete Tracks und leere Ordner entfallen."""
+    track_for_rid: dict iTunes-Track-ID -> Track-ID der Mediathek. Ohne eingebaute
+    Listen; Playlists ohne zugeordnete Tracks und leere Ordner entfallen."""
     by_pid = {p.pid: p for p in data.playlists}
     children = {}
     for p in data.playlists:
@@ -288,7 +238,7 @@ def playlist_nodes(data, track_for_rid):
     def build(parent_pid):
         nodes = []
         for p in children.get(parent_pid, []):
-            if p.special or _norm(p.name) == _norm(PURCHASE_FOLDER) and not p.parent:
+            if p.special:
                 continue
             if p.folder:
                 sub = build(p.pid)
@@ -408,14 +358,10 @@ def _number(value):
 
 def _comment_fields(text):
     """Kommentar der Quelle -> Record-Felder: Tags ("/* A / B */") abgetrennt, der Rest als
-    Kommentar, dessen erste Zeile als Katalognummer."""
+    Kommentar, dessen erste Zeile auf Wunsch als Katalognummer (tagrules)."""
     tags, comment = split_comment_tags(text)
     return {"tags": normalize_genres(";".join(tags)), "comment": comment,
-            "catalog_number": _first_line(comment)}
-
-
-def _first_line(text):
-    return ((text or "").strip().splitlines() or [""])[0].strip()
+            "catalog_number": tagrules.catalog_number(comment)}
 
 
 def read_rekordbox(path):
@@ -446,9 +392,8 @@ def read_rekordbox(path):
             genre=el.get("Genre", "") or "", number=_number(el.get("TrackNumber")),
             disc=_number(el.get("DiscNumber")), year=_number(el.get("Year")),
             date_added=(el.get("DateAdded") or "")[:10],
-            label=(el.get("Label") or el.get("Grouping") or "").strip(),
+            label=(el.get("Label") or "").strip() or tagrules.label(el.get("Grouping")),
             **_comment_fields(el.get("Comments")),
-            composer=(el.get("Composer") or "").strip(),
             rating=stars_from_rekordbox(el.get("Rating")), color=color_from_rekordbox(el.get("Colour")),
             duration=total, bpm=bpm, key=el.get("Tonality", "") or "",
             grid=grid, cues=cues, skipped_marks=skipped)
@@ -915,7 +860,7 @@ def match(records, tracks):
 
     def rank(rid):                                   # gleich gute Einträge: der mit den meisten Angaben, dann der neuere
         rec = recs[rid]
-        return bool(rec.grid), len(rec.cues), len(rec.purchases), bool(rec.composer), rid
+        return bool(rec.grid), len(rec.cues), rid
 
     for fit in sorted(by_fit, reverse=True):         # die sichersten zuerst
         open_ = by_fit[fit]
@@ -999,38 +944,7 @@ def _setter(obj, name, value):
     return run
 
 
-def _append_copy(track, copy):
-    def run():
-        track.copies.append(copy)
-    return run
-
-
-def purchase_copies(track, recs, format_of=None):
-    """Exemplare, zu denen der Kauf aus den datePurchased-Playlists gehört: je Format aus
-    Composer/Sort Composer das erste im Besitz (File + Vinyl: beide). Nennt iTunes kein Format,
-    das einzige Exemplar im Besitz, bei mehreren das Vinyl (die meisten Käufe sind Platten), sonst
-    das File-Exemplar, sonst keins."""
-    owned = [c for c in track.copies if c.status == "owned"]
-    formats = itunes_formats(recs, format_of) if format_of else []
-    if formats:
-        targets = []
-        for fmt in formats:
-            copy = next((c for c in owned if c.format == fmt), None)
-            if copy is not None:
-                targets.append(copy)
-        return targets
-    if len(owned) == 1:
-        return owned
-    for fmt in PURCHASE_FALLBACK:
-        copy = next((c for c in owned if c.format == fmt), None)
-        if copy is not None:
-            return [copy]
-    return []
-
-
-# (Feld, Beschriftung, Ziel): "track" = Track, "owned" = alle Exemplare im Besitz,
-# "purchase" = die Exemplare, die der Kauf betrifft (siehe purchase_copies; Kaufdatum und Händler
-# stammen aus den datePurchased-Playlists)
+# (Feld, Beschriftung, Ziel): "track" = Track, "owned" = alle Exemplare im Besitz
 TAG_FIELDS = (
     ("title", "Titel", "track"),
     ("artist", "Artist", "track"),
@@ -1047,9 +961,6 @@ TAG_FIELDS = (
     ("tags", "Tags", "track"),
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
-    ("date_purchased", "Kaufdatum", "purchase"),
-    ("merchant", "Händler", "purchase"),
-    ("copies", "Exemplare (Composer, Sort Composer)", "special"),
 )
 # Felder des Rekordbox-Abgleichs (wie TAG_FIELDS; BPM, Tonart, Raster und Cues haben eigene Schalter)
 REKORDBOX_FIELDS = (
@@ -1065,8 +976,7 @@ REKORDBOX_FIELDS = (
     ("comment", "Kommentar", "track"),
     ("tags", "Tags (My Tag)", "track"),
     ("label", "Label", "owned"),
-    ("catalog_number", "Katalognummer (Kommentar)", "owned"),
-    ("copies", "Exemplare (Composer)", "special"),
+    ("catalog_number", "Katalognummer", "owned"),
 )
 # Felder der Tags in den Audiodateien (wie TAG_FIELDS; dazu die Tonart), siehe tagsync
 FILE_TAG_FIELDS = (
@@ -1087,7 +997,6 @@ FILE_TAG_FIELDS = (
     ("label", "Label", "owned"),
     ("catalog_number", "Katalognummer", "owned"),
     ("date_released", "Erschienen (Ausgabe)", "owned"),
-    ("copies", "Exemplare (Composer, Sort Composer)", "special"),
 )
 # Felder der Exemplare aus dem Export der Discogs-Sammlung, siehe discogs.py
 DISCOGS_FIELDS = (
@@ -1102,7 +1011,7 @@ DISCOGS_FIELDS = (
 BOOL_FIELDS = ("compilation", "favorite")
 INT_FIELDS = ("rating",)
 FIELD_LABELS = {name: label for name, label, _t in DISCOGS_FIELDS + FILE_TAG_FIELDS + TAG_FIELDS + REKORDBOX_FIELDS}
-FIELD_LABELS.update({"copy_removed": "Exemplare entfernt", "tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
+FIELD_LABELS.update({"tempo": "BPM und Raster", "cues": "Cues und Loops", "musical_key": "Tonart",
                      "added": "Hinzufügedatum", "catalog_number": "Katalognummer", "copies": "Neue Exemplare",
                      "position": "Position"})
 # Frühere Einstellungen je Quelle ("off" ignorieren, "fill" nur leere füllen, "replace" ersetzen);
@@ -1111,9 +1020,8 @@ DEFAULT_MODES = {name: "fill" for name, _l, _t in TAG_FIELDS}
 # Bewertung, Farbe und My Tags pflegt man in Rekordbox: dort gewinnt Rekordbox von Haus aus
 REKORDBOX_DEFAULT_MODES = {name: "replace" if name in ("rating", "color", "tags") else "fill"
                            for name, _l, _t in REKORDBOX_FIELDS}
-# Traktor kennt weder Disc-Nr. noch My Tags noch Composer (Exemplare)
-TRAKTOR_FIELDS = tuple((n, "Katalognummer" if n == "catalog_number" else label, t)
-                       for n, label, t in REKORDBOX_FIELDS if n not in ("disc", "tags", "copies"))
+# Traktor kennt weder Disc-Nr. noch My Tags
+TRAKTOR_FIELDS = tuple(row for row in REKORDBOX_FIELDS if row[0] not in ("disc", "tags"))
 TRAKTOR_DEFAULT_MODES = {name: REKORDBOX_DEFAULT_MODES[name] for name, _l, _t in TRAKTOR_FIELDS}
 
 
@@ -1122,10 +1030,7 @@ def _text(value):
 
 
 def itunes_value(recs, name):
-    """Wert eines Feldes aus den Einträgen der Quelle zu einem Track (Kaufdatum: das früheste)."""
-    if name in ("date_purchased", "merchant"):
-        options = sorted(p for r in recs for p in r.purchases)
-        return (options[0][0 if name == "date_purchased" else 1]) if options else ""
+    """Wert eines Feldes aus den Einträgen der Quelle zu einem Track."""
     if name in BOOL_FIELDS:
         return any(getattr(r, name) for r in recs)
     if name in INT_FIELDS:
@@ -1158,40 +1063,6 @@ def differs(name, current, new, exact_genres=False):
     return current != new
 
 
-def itunes_formats(recs, format_of):
-    """Formate laut iTunes: Composer, dann Sort Composer (wie beim Datei-Import), ohne Doppelte.
-    format_of(text) liefert den Schlüssel eines Formats oder ""."""
-    formats = []
-    for name in ("composer", "sort_composer"):
-        text = next((getattr(r, name) for r in recs if getattr(r, name)), "")
-        fmt = format_of(text) if text else ""
-        if fmt and fmt not in formats:
-            formats.append(fmt)
-    return formats
-
-
-# Angaben am Exemplar, die nicht aus iTunes stammen können
-OWN_COPY_FIELDS = ("price", "media_condition", "sleeve_condition", "sale_value", "location", "note", "position", "discogs_id")
-
-
-@dataclass
-class Leftover:
-    """Ein Exemplar im Besitz, dessen Format die Quelle nicht nennt; change entfernt es."""
-    copy: object
-    wanted: list                       # Formate laut Quelle
-    own: bool                          # hat Angaben, die nur hier stehen
-    change: Change
-
-
-def _leftover(track, copy, wanted):
-    def run():
-        rest = [c for c in track.copies if c is not copy]
-        if rest:                                              # nie das letzte Exemplar
-            track.copies = rest
-    own = any(getattr(copy, name) not in ("", None) for name in OWN_COPY_FIELDS)
-    return Leftover(copy, wanted, own, Change("copy_removed", track, run, copy.format, "entfernt"))
-
-
 def _plan_stale(result, id_attr, changes):
     """Gemerkte Kennungen löschen, die zu einem anderen Track gehören (frühere falsche Zuordnung)."""
     for track in result.stale:
@@ -1201,10 +1072,8 @@ def _plan_stale(result, id_attr, changes):
 def _new_notes():
     """Hinweise eines Plans: agreed: [Funktion], die gleiche Werte als gemeinsamen Stand merkt;
     kept: [Kept], abweichende Werte, die trotz Hauptquelle bleiben; other: {Feld: Anzahl}
-    abweichender Werte, bei denen eine andere Quelle (oder Back2Back) Vorrang hat; leftover: [Leftover],
-    Exemplare, deren Format die Quelle nicht nennt (extras: dasselbe als Text)."""
-    return {"no_purchase": 0, "no_copy": 0, "duplicates": 0, "skipped_marks": 0, "extras": [], "leftover": [],
-            "agreed": [], "kept": [], "other": {}}
+    abweichender Werte, bei denen eine andere Quelle (oder Back2Back) Vorrang hat."""
+    return {"duplicates": 0, "skipped_marks": 0, "agreed": [], "kept": [], "other": {}}
 
 
 @dataclass
@@ -1215,18 +1084,10 @@ class Kept:
     key: tuple                         # (Track-id, Feld, Nummer des Exemplars), gleich bei jedem Plan
 
 
-def plan_itunes(records, result, policy, *, added=True, format_of=None, new_copy=None):
+def plan_itunes(records, result, policy, *, added=True):
     """Änderungen aus iTunes (Felder: TAG_FIELDS). policy (fieldsources.Policy) sagt, wo iTunes
     Vorrang hat; sonst werden nur Lücken gefüllt. Leere Werte löschen nichts. Dazu kommen das
     Hinzufügedatum (iTunes-Datum, wenn früher) und die Kennung.
-
-    Exemplare: format_of(text) -> Format-Schlüssel (importer.format_from_tag), new_copy(format,
-    label, catalog_number) -> neues Exemplar. Fehlt dem Track ein Exemplar mit einem
-    Format aus Composer/Sort Composer, wird es angelegt. Exemplare, die iTunes
-    nicht mehr nennt, bleiben und stehen in Hinweise["leftover"]; entfernt werden sie nur auf Wunsch.
-
-    Kaufdatum und Händler (das früheste aus den datePurchased-Playlists) gehen an die Exemplare aus
-    purchase_copies (je Format aus Composer/Sort Composer); neu angelegte bekommen sie gleich mit.
 
     Gibt (Änderungen, Hinweise) zurück, siehe _new_notes."""
     changes, notes = [], _new_notes()
@@ -1236,47 +1097,10 @@ def plan_itunes(records, result, policy, *, added=True, format_of=None, new_copy
         if recs[0].ext_id and track.itunes_id != recs[0].ext_id:
             changes.append(Change("id", track, _setter(track, "itunes_id", recs[0].ext_id)))
 
-        purchase = [itunes_value(recs, n) for n in ("date_purchased", "merchant")]
-        before = len(changes)
-        if format_of and new_copy:
-            _plan_copies(track, recs, policy, format_of, new_copy, changes, notes, "iTunes", purchase)
-        targets = purchase_copies(track, recs, format_of)
-        if not purchase[0]:
-            notes["no_purchase"] += 1
-        elif not targets and not any(c.kind == "copies" for c in changes[before:]):
-            notes["no_copy"] += 1
-        _plan_fields(track, recs, TAG_FIELDS, policy, changes, notes, targets)
+        _plan_fields(track, recs, TAG_FIELDS, policy, changes, notes)
         if added:
             _plan_added(track, recs, changes)
     return changes, notes
-
-
-def _plan_copies(track, recs, policy, format_of, new_copy, changes, notes, source, purchase=None):
-    """Fehlende Exemplare zu den Formaten aus Composer/Sort Composer anlegen (nie löschen).
-    purchase: (Kaufdatum, Händler) für die neuen Exemplare (iTunes), außer bei Ausnahmen."""
-    owned = [c for c in track.copies if c.status == "owned"]
-    wanted = itunes_formats(recs, format_of)
-    have = [c.format for c in track.copies]
-    for fmt in wanted:
-        if fmt in have:
-            continue
-        if policy.ignored("copies"):
-            notes["other"]["copies"] = notes["other"].get("copies", 0) + 1
-            continue
-        values = ["" if policy.ignored(n) else itunes_value(recs, n) for n in ("label", "catalog_number")]
-        copy = new_copy(fmt, *values)
-        if not policy.ignored("date_released"):
-            copy.date_released = itunes_value(recs, "date_released")
-        for name, value in zip(("date_purchased", "merchant"), purchase or ()):
-            if value and not policy.ignored(name):
-                setattr(copy, name, value)
-        changes.append(Change("copies", track, _append_copy(track, copy), ", ".join(have), fmt))
-    extra = [c.format for c in owned if wanted and c.format not in wanted]
-    if extra:
-        if not policy.ignored("copies") or any(c.format in wanted for c in owned):
-            notes["leftover"].extend(_leftover(track, c, wanted) for c in owned if c.format not in wanted)
-        notes["extras"].append(f"{track.artist} - {track.title}: {', '.join(extra)} "
-                               f"({source}: {', '.join(wanted)})")
 
 
 def _judge(track, name, policy, changes, notes, *, same, have, offered, value, current, run,
@@ -1310,21 +1134,19 @@ def _judge(track, name, policy, changes, notes, *, same, have, offered, value, c
         notes["kept"].append(Kept("hand" if verdict == "hand" else "copies", change, (track.id, name, index)))
 
 
-def _plan_fields(track, recs, fields, policy, changes, notes, purchase_targets=()):
-    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach policy; purchase_targets: die
-    Exemplare für Kaufdatum und Händler (purchase_copies). Label und Katalognummer gelten für
+def _plan_fields(track, recs, fields, policy, changes, notes):
+    """Änderungen der Felder aus `fields` (siehe TAG_FIELDS) nach policy. Label und Katalognummer gelten für
     alle Exemplare im Besitz, getrennt nach Tonträgern und Dateien. Haben mehrere davon
     verschiedene Werte, ist offen, welches die Quelle meint: Dann ändert sich nur, was leer ist."""
     owned = [c for c in track.copies if c.status == "owned"]
     for name, _label, target in fields:
-        if target == "special" or policy.ignored(name):
+        if policy.ignored(name):
             continue
         new = itunes_value(recs, name)
         if name == "artist" and not new and not track.artist:
             new = itunes_value(recs, "album_artist")          # die Quelle nennt nur den Album-Interpreten
         value = bool(new) if name in BOOL_FIELDS else new
-        targets = {"track": [track], "owned": owned, "purchase": list(purchase_targets)}[target]
-        for obj in targets:
+        for obj in [track] if target == "track" else owned:
             current = getattr(obj, name)
             copy = None if obj is track else obj
             unclear = False
@@ -1415,17 +1237,15 @@ def shift_cue(cue, seconds):
     return new
 
 
-def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=True, format_of=None,
-                   new_copy=None, fields=REKORDBOX_FIELDS, id_attr="rekordbox_id",
-                   source_name="Rekordbox"):
+def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=True, fields=REKORDBOX_FIELDS,
+                   id_attr="rekordbox_id"):
     """Änderungen aus Rekordbox (Felder: REKORDBOX_FIELDS, dazu BPM mit Raster, Cues und Tonart) nach
     policy (fieldsources.Policy) wie bei plan_itunes. library_cue baut aus einem
     Cue-Dict das Cue-Objekt (models.Cue.from_dict). shift(track) -> Sekunden gleicht den Versatz
     zwischen Rekordbox' Decoder und dem eigenen aus (z. B. bei MP3); Raster und Cues werden darum
     verschoben.
 
-    Composer legt mit format_of/new_copy fehlende Exemplare an; `added` übernimmt das
-    Hinzufügedatum, wenn es früher ist. Bei mehreren Einträgen zum selben Track gilt der
+    `added` übernimmt das Hinzufügedatum, wenn es früher ist. Bei mehreren Einträgen zum selben Track gilt der
     beste (best_record).
 
     Für Traktor (plan_traktor): andere Felder, keine Kennung (id_attr None)."""
@@ -1439,8 +1259,6 @@ def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=Tr
         rec = best_record(hits)[0]
         if id_attr and getattr(track, id_attr) != rec.ext_id:
             changes.append(Change("id", track, _setter(track, id_attr, rec.ext_id)))
-        if format_of and new_copy:
-            _plan_copies(track, [rec], policy, format_of, new_copy, changes, notes, source_name)
         _plan_fields(track, [rec], fields, policy, changes, notes)
         if added:
             _plan_added(track, [rec], changes)
@@ -1450,20 +1268,15 @@ def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=Tr
 
 def plan_traktor(records, result, library_cue, policy, **options):
     """Änderungen aus Traktor: wie plan_rekordbox, mit TRAKTOR_FIELDS und ohne Kennung."""
-    options.pop("format_of", None)
-    options.pop("new_copy", None)
-    return plan_rekordbox(records, result, library_cue, policy, fields=TRAKTOR_FIELDS, id_attr=None,
-                          source_name="Traktor", **options)
+    return plan_rekordbox(records, result, library_cue, policy, fields=TRAKTOR_FIELDS, id_attr=None, **options)
 
 
-def plan_tags(records, result, policy, *, format_of=None, new_copy=None):
+def plan_tags(records, result, policy):
     """Änderungen aus den Tags der Audiodateien (Felder: FILE_TAG_FIELDS, dazu die Tonart) nach
     policy wie bei plan_itunes."""
     changes, notes = [], _new_notes()
     for track, hits in by_track(records, result).values():
         rec = hits[0][0]
-        if format_of and new_copy:
-            _plan_copies(track, [rec], policy, format_of, new_copy, changes, notes, "Datei-Tags")
         _plan_fields(track, [rec], FILE_TAG_FIELDS, policy, changes, notes)
         _plan_key(track, rec, policy, changes, notes)
     return changes, notes

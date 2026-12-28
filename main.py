@@ -58,6 +58,7 @@ import discogs
 import discogsdialog
 import positionsdialog
 import externalsync
+import tagrules
 import tagsync
 import fieldsources
 import keys
@@ -140,7 +141,7 @@ def on_activate(app):
     tips.install()                                              # Tooltips ausführlich/kurz/aus
     tips.set_mode(settings.get(tips.SETTING, "full"))
     theme.set_text_scale(settings.get("text_scale", 100))      # Schriftgröße (z. B. für 5K-Monitore)
-    importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
+    tagrules.use(settings)
     covers.set_store(os.path.join(os.path.dirname(DATA_FILE), covers.STORE_FOLDER))
     geometry = settings.get("window")
     if not isinstance(geometry, dict):
@@ -690,7 +691,7 @@ def on_activate(app):
         if new or in_playlist:
             library_changed()
 
-        notes = [f"Format des Exemplars, wenn der Tag „Composer“ keines nennt: "
+        notes = [f"Format der Exemplare: "
                  f"{SOURCE_LABELS.get(source, source)} (änderbar über „Eigenschaften …“)."]
         if len(tracks) > len(new):
             notes.append(f"{len(tracks) - len(new)} Datei(en) waren schon in der Mediathek.")
@@ -2119,7 +2120,7 @@ def on_activate(app):
         tips.set_mode(settings.get(tips.SETTING, "full"))
         fill_menus()
         theme.set_text_scale(settings.get("text_scale", 100))
-        importer.COMMENT_AS_CATALOG = bool(settings.get("comment_catalog", False))
+        tagrules.use(settings)
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
         if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
             keys.set_format(settings.get("key_format"))

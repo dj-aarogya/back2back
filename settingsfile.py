@@ -98,7 +98,7 @@ GROUPS = (
         "table": _track_table, "browser_filters": _flag, "inventory_view": _unit_table}),
     ("library", "Mediathek und Import", "Umgang mit Dateien, Import-Regeln, Artist-Ausnahmen, Standorte", {
         "reorganize": _flag, "delete_files": _choice("ask", "trash", "keep"), "default_format": _text,
-        "save_covers": _flag, "comment_catalog": _flag, "artist_exceptions": _texts, "inventory_locations": _texts,
+        "save_covers": _flag, "comment_catalog": _flag, "grouping_label": _flag, "artist_exceptions": _texts, "inventory_locations": _texts,
         "import_rules": _text_table, "import_cleanup": _flag, "purchase_auto": _flag, "backup_keep": _number(1, 100)}),
     ("sync", "Abgleich und Export", "Quellen je Feld, Umfang der Abgleiche, Abgleich beim Start", {
         "field_sources": _text_table, "field_ignore": _table,

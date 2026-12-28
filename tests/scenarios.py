@@ -68,25 +68,6 @@ def sync_itunes_unclear(app):
     assert not window.result.ambiguous and [e[0].rid for e in window.result.extras] == [11]
 
 
-def remove_leftover_copies(app):
-    """File-Exemplare vom Import, die iTunes nicht nennt: nichts vorausgewählt, Angehaktes wird entfernt."""
-    formats = lambda i: [c.format for c in app.library[i].copies]
-    app.library[3].copies[0].note = "Geschenk"
-    app.function("start_sync")("itunes", path=app.path("itunes.xml"))
-    window = yield lambda: app.window("SyncWindow")
-    yield _until_apply(window)
-    assert "(3)" in window._leftover_box.get_label() and not window._removed_changes()
-    window._leftover_list.get_row_at_index(0).get_child().set_active(True)      # alle ohne eigene Angaben
-    assert "Exemplare entfernen: 2" in window._effects.get_text(), window._effects.get_text()
-    window._options["added"].set_active(False)                                  # neu gerechnet: Auswahl bleibt
-    yield _until_apply(window)
-    assert len(window._removed_changes()) == 2
-    window._apply(None)
-    yield lambda: formats(1) == ["vinyl"]
-    assert (formats(2), formats(3)) == (["vinyl"], ["file", "vinyl"])
-    yield lambda: [c["format"] for c in _saved(app)[1]["copies"]] == ["vinyl"]
-
-
 def sync_kept_values(app):
     """Von Hand Geändertes bleibt und lässt sich einzeln übernehmen, ohne neu zu rechnen."""
     app.function("start_sync")("rekordbox", path=app.path("rekordbox.xml"))

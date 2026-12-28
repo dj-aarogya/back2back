@@ -22,6 +22,7 @@ import settingsdialog
 import tidal
 import storage
 import syncdialog
+import tagrules
 import theme
 import tips
 import shortcuts
@@ -372,18 +373,22 @@ class PreferencesWindow(Gtk.Window):
         import_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         import_grid.attach(Gtk.Label(label="Standardformat", xalign=1), 0, 0, 1, 1)
         import_grid.attach(self._formats, 1, 0, 1, 1)
-        import_grid.attach(_note("gilt, wenn weder der Tag „Composer“ ein Format nennt noch "
-                                 "eine Source geöffnet ist"), 2, 0, 1, 1)
+        import_grid.attach(_note("gilt, wenn keine Source geöffnet ist"), 2, 0, 1, 1)
         import_grid.attach(self._save_covers, 1, 1, 2, 1)
         self._comment_catalog = Gtk.CheckButton(
-            label="Erste Zeile des Kommentars als Katalognummer der Exemplare übernehmen",
-            active=bool(settings.get("comment_catalog", False)))
-        self._comment_catalog.set_tooltip_text(
-            "Beim Import von Dateien. Der ganze Kommentar landet immer im Feld „Kommentar“. "
-            "Für iTunes und Rekordbox gilt die Einstellung „Katalognummer“ auf der jeweiligen Seite.")
-        import_grid.attach(self._comment_catalog, 1, 2, 2, 1)
-        x.only(self._comment_catalog, "library", lambda: self._comment_catalog.get_active())
-        x.watch(self._comment_catalog, "toggled")
+            label="Erste Zeile des Kommentars als Katalognummer übernehmen",
+            tooltip_text="Beim Import und beim Abgleich mit iTunes, Rekordbox, Traktor und den Datei-Tags. Der ganze "
+                         "Kommentar landet immer im Feld „Kommentar“. Eine eigene Katalognummer in Traktor geht vor.",
+            active=bool(settings.get(tagrules.CATALOG_SETTING, False)))
+        self._grouping_label = Gtk.CheckButton(
+            label="Gruppierung als Label übernehmen",
+            tooltip_text="Beim Import und beim Abgleich mit iTunes, Rekordbox und den Datei-Tags. Das Feld „Label“ in "
+                         "Rekordbox geht vor.",
+            active=bool(settings.get(tagrules.LABEL_SETTING, False)))
+        for row, check in enumerate((self._comment_catalog, self._grouping_label), 2):
+            import_grid.attach(check, 1, row, 2, 1)
+            x.only(check, "library", check.get_active)
+            x.watch(check, "toggled")
 
         # Künstler-Ausnahmen (Import)
         self._exceptions = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE, monospace=True,
@@ -1413,7 +1418,8 @@ class PreferencesWindow(Gtk.Window):
             "delete_files": DELETE_FILES[self._delete_files.get_selected()][0],
             "default_format": self._format_keys[self._formats.get_selected()],
             "save_covers": self._save_covers.get_active(),
-            "comment_catalog": self._comment_catalog.get_active(),
+            tagrules.CATALOG_SETTING: self._comment_catalog.get_active(),
+            tagrules.LABEL_SETTING: self._grouping_label.get_active(),
             "text_scale": theme.TEXT_SCALES[self._text_scale.get_selected()],
             **({HIDDEN_SETTING: [k for k, c in self._source_checks.items() if not c.get_active()]}
                if self._source_checks else {}),

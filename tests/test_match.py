@@ -3,7 +3,6 @@ import unittest
 
 import externalsync as ex
 import fieldsources as fs
-import importer
 from models import Copy, Track
 
 ITUNES = "/Users/x/Music/iTunes/"
@@ -26,9 +25,7 @@ def match(tracks, records):
 
 
 def apply(tracks, records):
-    changes, _notes = ex.plan_itunes({r.rid: r for r in records}, ex.match(records, tracks), fs.Policy({}, "itunes"),
-                                     format_of=importer.format_from_tag,
-                                     new_copy=lambda f, l, c: Copy(format=f, label=l, catalog_number=c))
+    changes, _notes = ex.plan_itunes({r.rid: r for r in records}, ex.match(records, tracks), fs.Policy({}, "itunes"))
     for change in changes:
         change.apply()
 
@@ -37,8 +34,8 @@ class Match(unittest.TestCase):
     def test_file_type(self):
         """Neben der .aiff liegt in iTunes eine .mp3 mit anderen Angaben: Sie gibt nichts an den Track ab."""
         t = track(1, "/m/A/X/01 Song.aiff", "X")
-        records = [rec(1, "A/X/01 Song.mp3", "X", composer="Vinyl", catalog_number="MP3", date_added="2010-01-01"),
-                   rec(2, "A/X/01 Song.aiff", "X", composer="File", catalog_number="AIFF")]
+        records = [rec(1, "A/X/01 Song.mp3", "X", catalog_number="MP3", date_added="2010-01-01"),
+                   rec(2, "A/X/01 Song.aiff", "X", catalog_number="AIFF")]
         for order in (records, records[::-1]):
             self.assertEqual(match([t], order), ({2: 1}, {}, {1: (1, "anderer Dateityp")}))
         apply([t], records)
@@ -97,7 +94,7 @@ class Match(unittest.TestCase):
         self.assertEqual(match(tracks, records)[0], {1: 2})
 
     def test_same_file_twice(self):
-        records = [rec(1, "A/X/01 Song.aiff", "X", purchases=[("2014-01-01", "Laden")]), rec(2, "A/X/01 Song.aiff", "X")]
+        records = [rec(1, "A/X/01 Song.aiff", "X"), rec(2, "A/X/01 Song.aiff", "X")]
         self.assertEqual(match([track(1, "/m/A/X/01 Song.aiff", "X")], records)[0], {1: 1, 2: 1})
 
     def test_length(self):
@@ -108,40 +105,17 @@ class Match(unittest.TestCase):
 
     def test_only_album_artist(self):
         """Artist fehlt (hier oder dort), es gibt nur den Album-Interpreten."""
-        r = rec(1, "V/X/03 Song.aiff", "X", artist="", album_artist="Label Crew", composer="Vinyl", catalog_number="V-1")
+        r = rec(1, "V/X/03 Song.aiff", "X", artist="", album_artist="Label Crew", catalog_number="V-1")
         t = track(1, "/m/c.aiff", "X", artist="", album_artist="Label Crew")
         self.assertEqual(match([t], [r])[0], {1: 1})
         apply([t], [r])
         self.assertEqual((t.artist, [(c.format, c.catalog_number) for c in t.copies]),
-                         ("Label Crew", [("file", "V-1"), ("vinyl", "V-1")]))
+                         ("Label Crew", [("file", "V-1")]))
         named = track(1, "/m/c.aiff", "X", artist="Label Crew")
         self.assertEqual(match([named], [r])[0], {1: 1})
         other = track(1, "/m/c.aiff", "X", artist="Jemand", album_artist="Label Crew")
         apply([other], [r])
         self.assertEqual(other.artist, "Jemand")
-
-    def test_leftover_copies(self):
-        """File-Exemplar vom Import, iTunes nennt nur Vinyl: wird angeboten, entfernt nur auf Wunsch."""
-        def plan(t, composer, ignore=()):
-            records = [rec(1, "A/X/01 Song.aiff", "X", composer=composer)]
-            rules = fs.Policy(fs.dump(dict.fromkeys(fs.ALL_FIELDS, "ours"), {"itunes": set(ignore)}), "itunes")
-            changes, notes = ex.plan_itunes({1: records[0]}, ex.match(records, [t]), rules,
-                                            format_of=importer.format_from_tag, new_copy=lambda f, l, c: Copy(format=f))
-            for change in changes:
-                change.apply()
-            return notes["leftover"]
-        t = track(1, "/m/A/X/01 Song.aiff", "X", formats=("file", "cd"))
-        t.copies[1].location = "Kiste 1"
-        left = plan(t, "Vinyl")
-        self.assertEqual([(i.copy.format, i.own) for i in left], [("file", False), ("cd", True)])
-        self.assertEqual([c.format for c in t.copies], ["file", "cd", "vinyl"])
-        left[0].change.apply()
-        self.assertEqual([c.format for c in t.copies], ["cd", "vinyl"])
-        self.assertEqual(plan(track(1, "/m/A/X/01 Song.aiff", "X"), ""), [])             # iTunes nennt nichts
-        only = track(1, "/m/A/X/01 Song.aiff", "X")
-        self.assertEqual(plan(only, "Vinyl", ["copies"]), [])                            # Vinyl käme nicht dazu
-        ex._leftover(only, only.copies[0], ["vinyl"]).change.apply()
-        self.assertEqual(len(only.copies), 1)                                            # nie das letzte
 
     def test_rekordbox_moved_files(self):
         """Veralteter und aktueller Eintrag zur selben Datei: der aktuelle Pfad gilt."""

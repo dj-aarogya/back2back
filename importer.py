@@ -6,14 +6,9 @@ Ohne mutagen wird nur der Dateiname als Titel übernommen und nichts kopiert.
 Aus jeder Datei entsteht ein Track mit Exemplaren. Zuordnung der Tags:
     Title, Artist, Album, Album Artist, Genre, Track, Compilation, Länge, Initial Key
         -> Titel, Artist, Album, Album-Interpret, Genre, Track-Nr., Compilation, Dauer, Tonart
-    Composer      -> Format eines Exemplars (vinyl, cd, file, cassette)
-    Sort Composer -> Format eines weiteren Exemplars (entfällt, wenn gleich dem Composer).
-                     Lässt sich der Text keinem Format zuordnen, bekommt das erste Exemplar den
-                     Status "Andere" und der Text kommt in dessen Notizen.
-    Grouping      -> Label der Exemplare
-    Comment       -> Kommentar; die erste Zeile auch als Katalognummer der Exemplare
-                     (abschaltbar, siehe COMMENT_AS_CATALOG)
-    Date          -> Erscheinungsdatum der Exemplare und Jahr des Tracks
+    Comment       -> Kommentar; auf Wunsch die erste Zeile auch als Katalognummer (siehe tagrules)
+    Grouping      -> auf Wunsch Label des Exemplars (siehe tagrules)
+    Date          -> Erscheinungsdatum des Exemplars und Jahr des Tracks
     Rating        -> Sternebewertung (0 bis 5), siehe rating_from_tag:
                      MP3: POPM-Frame (0–255, Skala wie Windows Media Player/MusicBee),
                      FLAC/Ogg/Opus: RATING (1–5 oder 0–100) bzw. FMPS_RATING (0.0–1.0)
@@ -39,15 +34,8 @@ from collections import namedtuple
 import artistnames
 from models import (RATING_MAX, Copy, Track, normalize_genres, normalize_isrc, normalize_rating,
                     split_comment_tags)
+import tagrules
 from autolists import normalize_date
-
-# Schreibweisen in den Tags -> interner Schlüssel des Formats
-FORMAT_ALIASES = {
-    "vinyl": "vinyl", "lp": "vinyl", "schallplatte": "vinyl",
-    "cd": "cd",
-    "file": "file", "datei": "file",
-    "cassette": "cassette", "kassette": "cassette", "tape": "cassette",
-}
 
 AUDIO_SUFFIXES = ("mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "aif", "aiff", "wma")
 
@@ -56,8 +44,7 @@ FRONT_COVER = 3                      # Bildtyp "Cover (vorne)" in ID3 und FLAC
 
 # AIFF und WAV tragen reine ID3-Tags (ohne die "easy"-Schlüssel): Schlüssel -> ID3-Frame
 _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
-               "tracknumber": "TRCK", "composer": "TCOM", "composersort": "TSOC",
-               "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
+               "tracknumber": "TRCK", "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
                "discnumber": "TPOS", "isrc": "TSRC"}
 
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers cancelled",
@@ -65,7 +52,6 @@ ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers 
 
 # Welche der gelesenen Werte zu allen Exemplaren und nicht zum Track gehören
 COPY_KEYS = ("label", "catalog_number", "date_released")
-COMMENT_AS_CATALOG = False     # erste Kommentarzeile als Katalognummer (Einstellung "comment_catalog")
 
 COMPILATIONS_FOLDER = "Compilations"
 TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahlen); 0 = aus
@@ -74,11 +60,6 @@ TRACK_NUMBER_PADDING = 2       # "3" -> "03" im Dateinamen (nur bei reinen Zahle
 ORGANIZE_FIELDS = ("title", "artist", "album", "album_artist", "compilation", "number", "disc")
 
 _id3_keys_registered = False
-
-
-def format_from_tag(text):
-    """Tag-Text -> Schlüssel eines Formats, oder "" wenn nicht erkannt."""
-    return FORMAT_ALIASES.get(text.strip().casefold(), "")
 
 
 def stars_from_popm(value):
@@ -190,9 +171,7 @@ def read_length(path):
 def read_tags(path, strict=False):
     """Gibt (Eigenschaften als dict, mutagen_vorhanden) zurück.
 
-    Schlüssel von Exemplar-Werten stehen in COPY_KEYS, "formats" ist die Liste der Formate der
-    Exemplare, "first_copy" (dict) enthält Abweichungen nur für das erste Exemplar. Alle anderen
-    Schlüssel gehören zum Track. Ohne Titel-Tag dient der Dateiname als Titel.
+    Schlüssel von Exemplar-Werten stehen in COPY_KEYS, alle anderen gehören zum Track. Ohne Titel-Tag dient der Dateiname als Titel.
 
     strict: nur, was wirklich in der Datei steht (kein Titel aus dem Dateinamen); ist sie nicht
     lesbar, ValueError.
@@ -265,7 +244,7 @@ def read_tags(path, strict=False):
         props["duration"] = int(round(length))
 
     # --- Exemplare ---
-    label = first("grouping")
+    label = tagrules.label(first("grouping"))
     if label:
         props["label"] = label
 
@@ -274,9 +253,9 @@ def read_tags(path, strict=False):
         props["tags"] = normalize_genres(";".join(tags))
     if comment:
         props["comment"] = comment
-    lines = comment.splitlines()                   # erste Zeile auch als Katalognummer
-    if COMMENT_AS_CATALOG and lines and lines[0].strip():
-        props["catalog_number"] = lines[0].strip()
+    catalog = tagrules.catalog_number(comment)
+    if catalog:
+        props["catalog_number"] = catalog
 
     for text in values("isrc"):                    # erste gültige ISRC
         isrc = normalize_isrc(text)
@@ -289,19 +268,6 @@ def read_tags(path, strict=False):
         props["year"] = released[:4]              # Erscheinungsjahr des Tracks (Original)
         props["date_released"] = released         # und Erscheinungsdatum der Exemplare
 
-    formats = []
-    composer_format = format_from_tag(first("composer"))
-    if composer_format:
-        formats.append(composer_format)
-    sort_composer = first("composersort")
-    sort_format = format_from_tag(sort_composer)
-    if sort_format:
-        if sort_format not in formats:
-            formats.append(sort_format)
-    elif sort_composer:                            # nicht zuordenbar: erstes Exemplar "Andere"
-        props["first_copy"] = {"status": "other", "note": sort_composer}
-    if formats:
-        props["formats"] = formats
     return props, True
 
 
@@ -604,8 +570,7 @@ def import_paths(paths, library, default_format="file", library_folder="",
                  cover_base="", progress=None, cancelled=None):
     """Legt Tracks für die Dateien an (noch nicht in `library` eingetragen).
 
-    `default_format` ist das Format des Exemplars, wenn weder Composer noch Sort Composer eines
-    nennen. Ist `library_folder` gesetzt, werden die Dateien dorthin kopiert (nur wenn Tags
+    `default_format` ist das Format des Exemplars. Ist `library_folder` gesetzt, werden die Dateien dorthin kopiert (nur wenn Tags
     gelesen werden konnten); der Track zeigt dann auf die Kopie, `origin` merkt sich die Quelle.
     Bereits bekannte Pfade (auch Ursprungspfade) werden nicht neu angelegt.
 
@@ -646,12 +611,7 @@ def import_paths(paths, library, default_format="file", library_folder="",
         props, ok = read_tags(path)
         have_tags = have_tags and ok
 
-        first_copy = props.pop("first_copy", {})
-        formats = props.pop("formats", None) or [default_format]
         copy_props = {k: props.pop(k) for k in COPY_KEYS if k in props}
-        copies = [Copy(format=fmt, **copy_props) for fmt in formats]
-        for name, value in first_copy.items():
-            setattr(copies[0], name, value)
 
         if not props.get("artist") and props.get("album_artist"):
             props["artist"] = props["album_artist"]           # in den Tags steht nur der Album-Interpret
@@ -663,7 +623,8 @@ def import_paths(paths, library, default_format="file", library_folder="",
             if names:
                 props["artists"] = "; ".join(names)
 
-        track = Track(next_id, path=path, date_added=today, copies=copies, **props)
+        track = Track(next_id, path=path, date_added=today,
+                      copies=[Copy(format=default_format, **copy_props)], **props)
         known_names.update(track.artist_list())
         if library_folder and ok:
             try:

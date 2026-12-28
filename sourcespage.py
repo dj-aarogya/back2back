@@ -232,13 +232,9 @@ class SourcesPage(Gtk.Box):
             expander.set_expanded(any(self._state(group) is None for group in self._groups[first:]))
             box.append(head)
             box.append(expander)
-        extra = self._exceptions([("copies", "")])
-        if extra is not None:
-            row = Gtk.Box(spacing=12)
-            row.append(_label("Fehlende Exemplare anlegen (Composer)", hexpand=True))
-            row.append(extra)
-            extra.bind_property("visible", row, "visible", GObject.BindingFlags.SYNC_CREATE)
-            box.append(row)
+        box.append(_label("Aus iTunes und den Datei-Tags kommen Label und Katalognummer nur, wenn unter Mediathek → Import "
+                          "Gruppierung und Kommentar dafür eingeschaltet sind (Experteneinstellung).",
+                          css_classes=["dim-label"]))
         box.append(_label("Hat ein Track mehrere Pressungen und ist unklar, welche die Quelle meint, bleiben sie, "
                           "wie sie sind; die Vorschau nennt sie. Den Status eines Exemplars ändert kein "
                           "Abgleich.", css_classes=["dim-label"]))

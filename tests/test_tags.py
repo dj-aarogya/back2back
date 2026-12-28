@@ -9,8 +9,8 @@ import covers
 import externalsync as ex
 import fieldsources as fs
 import importer
+import tagrules
 import tagsync
-from models import Copy
 from tests.test_covers import png
 
 try:
@@ -30,12 +30,13 @@ class FileTags(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
         importer._register_id3_keys()
+        self.addCleanup(tagrules.use, {})
         self.files = [self.sound(n) for n in ("a.mp3", "b.flac", "c.wav", "d.m4a", "e.aiff")]
         self.broken = os.path.join(self.folder, "x.mp3")
         with open(self.broken, "w", encoding="utf-8") as file:
             file.write("nix")
         self.tag(self.files[0], title="T", artist="A", genre=["House", "Techno"], date="1999-05",
-                 grouping="Lab", initialkey="Am", composer="Vinyl")
+                 grouping="Lab", initialkey="Am", composer="Vinyl", composersort="Bach, Johann")
         self.tag(self.files[1], title="F", artist="B", artists=["B", "C"], rating="4")
         self.settings = fs.dump({**{f: "ours" for f in fs.ALL_FIELDS},
                                  **{f: fs.FILE_TAGS for f in PRIMARY}}, {})
@@ -61,8 +62,7 @@ class FileTags(unittest.TestCase):
             [(t.id, t.uid, t.path) for t in self.tracks], state)
         changes, notes = ex.plan_tags(
             records, ex.MatchResult({i: (by_id[i], 99, "") for i in records}, [], []),
-            fs.Policy(self.settings, fs.FILE_TAGS), format_of=importer.format_from_tag,
-            new_copy=lambda fmt, label, catalog: Copy(format=fmt, label=label, catalog_number=catalog))
+            fs.Policy(self.settings, fs.FILE_TAGS))
         for agreed in notes["agreed"]:
             agreed()
         for change in changes:
@@ -72,6 +72,16 @@ class FileTags(unittest.TestCase):
     def test_fresh_import_agrees_with_the_tags(self):
         changes, notes, _stamps, _unchanged, problems = self.read()
         self.assertEqual((changes, notes["kept"], notes["other"], len(problems)), ([], [], {}, 1))
+
+    def test_label_and_catalog_number_only_on_request(self):
+        copies = lambda: [(c.format, c.status, c.label, c.catalog_number) for c in self.tracks[0].copies]
+        self.assertEqual(copies(), [("file", "owned", "", "")])              # der Komponist ist kein Format
+        state = tagsync.rules(self.settings)
+        tagrules.use({"grouping_label": True, "comment_catalog": True})
+        self.assertNotEqual(tagsync.rules(self.settings), state)              # liest auch unveränderte Dateien neu
+        self.read()
+        self.assertEqual(copies(), [("file", "owned", "Lab", "")])
+        self.assertEqual(tagrules.catalog_number("\n CAT 1 \nmehr"), "CAT 1")
 
     def test_no_cover_outside_the_managed_folder(self):
         """cover.png entsteht nur im Basis-Pfad; sonst kommt das Bild in die eigene Ablage."""

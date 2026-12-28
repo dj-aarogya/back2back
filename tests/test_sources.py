@@ -3,17 +3,12 @@ import unittest
 
 import externalsync as ex
 import fieldsources as fs
-import importer
 import mixxxdialog
 from models import Copy, Cue, Track
 
 
 def policy(source, table, ignore=None):
     return fs.Policy(fs.dump({**{f: "ours" for f in fs.ALL_FIELDS}, **table}, ignore or {}), source)
-
-
-def new_copy(fmt, label, catalog):
-    return Copy(format=fmt, label=label, catalog_number=catalog)
 
 
 def record(kind="rekordbox", **values):
@@ -26,8 +21,7 @@ def matched(track):
 
 def sync(track, rec, rules, shift=None, take=False):
     """Plant und wendet an: ([geänderte Felder], [(Grund, Feld) der gebliebenen], {andere Werte})."""
-    changes, notes = ex.plan_rekordbox({1: rec}, matched(track), Cue.from_dict, rules, shift=shift,
-                                       format_of=importer.format_from_tag, new_copy=new_copy)
+    changes, notes = ex.plan_rekordbox({1: rec}, matched(track), Cue.from_dict, rules, shift=shift)
     for agreed in notes["agreed"]:
         agreed()
     for change in changes:
@@ -130,16 +124,10 @@ class CopyFields(unittest.TestCase):
         b.label = "A"
         self.assertEqual(sync(track, record(label="C"), rules)[0], ["label"] * 2)
 
-    def test_itunes_purchase(self):
-        track = Track(1, copies=[Copy("file")])
-        rec = record("itunes", composer="Vinyl", purchases=[("2020-01-02", "Laden")], favorite=True)
-        changes, _notes = ex.plan_itunes({1: rec}, matched(track), policy("itunes", {}),
-                                         format_of=importer.format_from_tag, new_copy=new_copy)
-        for change in changes:
-            change.apply()
-        vinyl = [c for c in track.copies if c.format == "vinyl"]
-        self.assertEqual([(c.date_purchased, c.merchant) for c in vinyl], [("2020-01-02", "Laden")])
-        self.assertTrue(track.favorite)
+    def test_no_source_adds_or_dates_copies(self):
+        """Exemplare und Käufe pflegt man hier; Komponist und Playlists sagen darüber nichts."""
+        for source in ("itunes", "rekordbox", "traktor", fs.FILE_TAGS):
+            self.assertFalse(fs.PROVIDES[source] & {"copies", "date_purchased", "merchant"}, source)
 
 
 class Settings(unittest.TestCase):

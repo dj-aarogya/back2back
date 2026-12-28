@@ -6,7 +6,7 @@ Quelle „Datei-Tags“ wie Rekordbox oder iTunes. Geschrieben wird in die Datei
 Für die ganze Mediathek werden nur Dateien gelesen, die seit dem letzten Mal anders sind
 (Änderungszeit oder Größe). Der Stand liegt je Gerät in einer eigenen Datei: {"rules": Regeln,
 "files": {Track-uid: [Änderungszeit, Größe]}}. Haben sich die Regeln für die Datei-Tags geändert
-(Hauptquelle, Ausnahmen, Katalognummer aus dem Kommentar), zählt er nicht mehr.
+(Hauptquelle, Ausnahmen, Label aus der Gruppierung, Katalognummer aus dem Kommentar), zählt er nicht mehr.
 """
 import json
 import os
@@ -14,6 +14,7 @@ import os
 import externalsync as ex
 import fieldsources
 import importer
+import tagrules
 
 SOURCE = fieldsources.FILE_TAGS
 
@@ -22,7 +23,7 @@ def rules(settings):
     """Die Einstellungen, von denen abhängt, was aus den Tags übernommen wird."""
     policy = fieldsources.Policy(settings, SOURCE)
     return {"primary": sorted(f for f, s in policy.table.items() if s == SOURCE),
-            "ignored": sorted(policy.ignored_names()), "catalog": bool(importer.COMMENT_AS_CATALOG)}
+            "ignored": sorted(policy.ignored_names()), **tagrules.state()}
 
 
 def load_state(path, settings):
@@ -55,11 +56,9 @@ def _stamp(path):
 def record(rid, path):
     """Die Tags einer Datei als externalsync.Record. OSError/ValueError, wenn sie nicht lesbar ist."""
     props = importer.read_tags(path, strict=True)[0]
-    formats = props.get("formats") or []
     names = ("title", "artist", "album", "album_artist", "artists", "genre", "number", "disc", "compilation",
              "rating", "year", "isrc", "comment", "tags", "label", "catalog_number", "date_released")
     return ex.Record(SOURCE, rid, path=path, key=props.get("musical_key", ""),
-                     composer=formats[0] if formats else "", sort_composer=formats[1] if len(formats) > 1 else "",
                      **{n: props[n] for n in names if n in props})
 
 
