@@ -272,13 +272,14 @@ class MixxxOptions(Gtk.Box):
 
 
 class MixxxWindow(Gtk.Window):
-    """on_apply(plan, options) wird beim Anwenden gerufen; is_running() prüft, ob Mixxx läuft.
+    """on_apply(plan, options) wird beim Anwenden gerufen; is_running() prüft, ob Mixxx läuft. Gibt es nichts
+    anzuwenden, lassen sich geänderte Optionen trotzdem merken; on_stored() sichert dann die Einstellungen.
 
     make_tree(more, marks): checktree.CheckTree mit der Playlist-Auswahl; playlists_of(tree) liefert daraus die
     Playlists im Format von mixxxsync.plan."""
 
     def __init__(self, parent, library, make_tree, playlists_of, mdata, base, settings, on_apply, is_running,
-                 existing_import=None, side=MIXXX, direction=None):
+                 existing_import=None, side=MIXXX, direction=None, on_stored=None):
         n = side.name
         super().__init__(title=f"Mit {n} abgleichen",
                          transient_for=parent, modal=True)
@@ -287,7 +288,8 @@ class MixxxWindow(Gtk.Window):
         self.library, self.mdata, self.base = library, mdata, base
         self.our_playlists = lambda: playlists_of(self._opts.tree)
         self._settings, self._on_apply, self._is_running = settings, on_apply, is_running
-        self._plan = None
+        self._on_stored = on_stored or (lambda: None)
+        self._plan, self._only_store = None, False
         self._existing_import = existing_import
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
@@ -313,6 +315,7 @@ class MixxxWindow(Gtk.Window):
         self._refresh = self._preview.refresh           # nach geänderten Optionen neu rechnen
         self._opts = MixxxOptions(settings, make_tree, lambda: self._refresh(), side=side)
         box.append(self._opts)
+        self._opened_with = self._choice()
 
         self._effects = _label(selectable=True)
         box.append(self._effects)
@@ -350,6 +353,12 @@ class MixxxWindow(Gtk.Window):
 
     def options(self):
         return self._opts.options()
+
+    def _choice(self):
+        """Optionen und Häkchen so, wie sie gemerkt würden (zum Vergleichen)."""
+        chosen = {}
+        self._opts.store(chosen)
+        return chosen
 
     def _prepare(self):
         """Optionen und Playlists lesen; Rückgabe: die Rechnung für den Hintergrund."""
@@ -409,11 +418,16 @@ class MixxxWindow(Gtk.Window):
         running = self._is_running()
         self._running.set_visible(running)
         can_apply = plan.has_changes()
+        # Nichts anzuwenden, aber andere Optionen gewählt: dieselbe Taste merkt sie dann nur
+        self._only_store = (running or not can_apply) and self._choice() != self._opened_with
         if not can_apply:
-            lines.append("Nichts zu übernehmen: beide Seiten stimmen überein – deshalb ist "
-                         "„Anwenden“ gesperrt.")
+            lines.append("Nichts zu übernehmen: beide Seiten stimmen überein" + (
+                "." if self._only_store else " – deshalb ist „Anwenden“ gesperrt."))
+        if self._only_store:
+            lines.append("„Auswahl speichern“ merkt sich die geänderten Optionen für den nächsten Abgleich.")
         self._effects.set_label("\n".join(lines))
-        self._apply_button.set_sensitive(can_apply and not running)
+        self._apply_button.set_label("Auswahl speichern" if self._only_store else "Anwenden")
+        self._apply_button.set_sensitive(self._only_store or can_apply and not running)
         self._show_details(plan)
 
     def _show_details(self, plan):
@@ -440,6 +454,11 @@ class MixxxWindow(Gtk.Window):
         self._details.get_buffer().set_text("\n".join(lines) or "Keine Änderungen.")
 
     def _apply(self, _button):
+        if self._only_store:
+            self._opts.store(self._settings)
+            self._on_stored()
+            self.close()
+            return
         if self._is_running():
             self._refresh()
             return

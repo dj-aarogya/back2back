@@ -21,6 +21,11 @@ def _saved(app):
         return {t["id"]: t for t in json.load(file)["tracks"]}
 
 
+def _settings(app):
+    with open(app.path("data/back2back/library.json"), encoding="utf-8") as file:
+        return json.load(file)["settings"]
+
+
 def _until_apply(window):
     """Vorschau fertig und etwas zu übernehmen."""
     return lambda: window._apply_button.get_sensitive()
@@ -729,6 +734,42 @@ def auto_mixxx(app):
     os.replace = replace
     assert waits and not any(waits), waits           # nie im Hauptthread
     assert max(after - before for before, after in zip(beats[1:], beats[2:])) < 1.0
+
+
+def mixxx_store_choice(app):
+    """Nichts abzugleichen, aber Optionen geändert: Sie lassen sich trotzdem speichern."""
+    import mixxxdb
+
+    def opened():
+        app.function("start_mixxx")()
+        window = yield lambda: app.window("MixxxWindow")
+        yield window.get_mapped
+        return window
+    mixxxdb.is_running = lambda: False
+    window = yield from opened()                                # alles abwählen: dann gibt es nichts zu tun
+    button = window._apply_button
+    assert button.get_label() == "Anwenden" and button.get_sensitive()
+    window._opts._create.set_active(False)
+    window._opts._playlists.set_active(False)
+    yield lambda: button.get_label() == "Auswahl speichern" and button.get_sensitive()
+    button.emit("clicked")
+    yield lambda: app.window("MixxxWindow") is None
+    yield lambda: _settings(app).get("sync_mixxx", {}).get("playlists_export") is False
+
+    window = yield from opened()                                # unverändert: gesperrt, zurückgestellt auch
+    button, playlists = window._apply_button, window._opts._playlists
+    assert button.get_label() == "Anwenden" and not button.get_sensitive() and not playlists.get_active()
+    playlists.set_active(True)
+    yield button.get_sensitive
+    playlists.set_active(False)
+    yield lambda: not button.get_sensitive() and button.get_label() == "Anwenden" and not window._preview.running
+    playlists.set_active(True)
+    mixxxdb.is_running = lambda: True                           # Mixxx läuft: speichern geht auch dann
+    window._refresh()
+    yield lambda: button.get_label() == "Auswahl speichern" and button.get_sensitive()
+    button.emit("clicked")
+    yield lambda: _settings(app)["sync_mixxx"]["playlists_export"] is True
+    assert len(mixxxdb.read(app.path("mixxxdb.sqlite")).tracks) == 0
 
 
 def edit_is_saved(app):

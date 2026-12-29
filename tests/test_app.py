@@ -168,6 +168,10 @@ class Scenarios(unittest.TestCase):
         make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
         self.play("auto_mixxx", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"))
 
+    def test_mixxx_store_choice(self):
+        make_db(self.path("mixxxdb.sqlite"))
+        self.play("mixxx_store_choice", mixxx_db=self.path("mixxxdb.sqlite"))
+
     def test_sync_rekordbox(self):
         self.write("rekordbox.xml", rekordbox(self.paths))
         self.play("sync_rekordbox")

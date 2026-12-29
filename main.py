@@ -1054,7 +1054,7 @@ def on_activate(app):
             show_preview(mixxxdialog.MixxxWindow(
                 win, library, mixxx_tree, our_playlists, mdata, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base), mixxxdb.is_running,
-                storage._export_nodes(folder) if folder is not None else None),
+                storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save),
                 "Abgleich mit Mixxx fehlgeschlagen")
         read_mixxx(path, show)
 
@@ -1280,7 +1280,8 @@ def on_activate(app):
                 win, library, traktor_tree, our_playlists, data, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
-                side=side, direction=traktor_direction(True)), "Abgleich mit Traktor fehlgeschlagen")
+                side=side, direction=traktor_direction(True), on_stored=schedule_save),
+                "Abgleich mit Traktor fehlgeschlagen")
         busy.run("collection.nml lesen", lambda progress, _c: (
             progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
             cancellable=False)
