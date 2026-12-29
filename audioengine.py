@@ -545,6 +545,7 @@ class Channel:
         # _keylock_next gilt ab dem nächsten Flush, _keylock ist der Stand im Streaming-Thread
         self._keylock = self._keylock_next = True
         self._resampler = Resampler()
+        self._map_vinyl = 1.0                    # Tempo der Vinyl-Stufe im zuletzt eingeplanten Segment
         self._vinyl_pushing = False
         self._vinyl_start = 0                    # Anfang des Segments (Zeitstempel umrechnen)
         self._vinyl_rates = {}                   # Segmentnummer -> Tempo der Vinyl-Stufe
@@ -653,6 +654,7 @@ class Channel:
                     # zu hören ist der Segmentanfang nach dem alten Ton, um die Verzögerung von
                     # scaletempo später
                     self._map = [(start + stale + stretch_delay(rate, self._keylock), segment.position, rate)]
+                    self._map_vinyl = self._vinyl_rate(event)
                     self._last_segment = segment
                     # Bezug ist der Segmentanfang, nicht der Zeitstempel des ersten Puffers: den rechnet
                     # scaletempo aus dem Eingangspuffer, der seinen Vorrat gefüllt hat – je nach dessen
@@ -683,13 +685,13 @@ class Channel:
                     entries = []
                     if here is not None and until is not None and until > here:
                         # erst der Vorrat (alter Ton): scaletempo streckt ihn schon mit dem neuen
-                        # Tempo; ohne Keylock hat ihn die Vinyl-Stufe aber noch mit dem alten
-                        # umgerechnet – dann läuft er mit dem bisherigen Gesamttempo ab
-                        old = self._map[-1][2] if not self._keylock and self._map else rate
+                        # Tempo; umgerechnet hat ihn die Vinyl-Stufe (ohne Keylock) aber noch mit dem alten
+                        old = stretch * self._map_vinyl
                         entries.append((start, here, old))
                         start += int((until - here) / old)
                     entries.append((start, segment.position, rate))
                     self._map = self._prune(self._map + entries)
+                    self._map_vinyl = self._vinyl_rate(event)
                     self._last_segment = segment
                     # nicht weitergeben: der Mixer bleibt im Segment nach dem Sprung, die Puffer
                     # werden fortlaufend gestempelt (siehe _on_buffer)
@@ -798,7 +800,14 @@ class Channel:
             with self._lock:
                 self._keylock = self._keylock_next
             self._resampler.reset()
-        elif event.type == Gst.EventType.SEGMENT and not self._keylock:
+            return Gst.PadProbeReturn.OK
+        if event.type != Gst.EventType.SEGMENT:
+            return Gst.PadProbeReturn.OK
+        with self._lock:                         # Fortsetzung ohne Flush: Keylock im Lauf umgeschaltet
+            switched, self._keylock = self._keylock != self._keylock_next, self._keylock_next
+        if switched:
+            self._resampler.reset()
+        if not self._keylock:
             segment = event.parse_segment().copy()
             rate = abs(segment.rate) or 1.0
             self._resampler.step = rate
@@ -1015,10 +1024,24 @@ class Channel:
         return True
 
     def set_keylock(self, on):
-        """Keylock an (scaletempo) oder aus (Vinyl). Gilt ab dem nächsten Sprung (seek); der
-        Aufrufer springt an die aktuelle Stelle, wenn gerade gespielt wird."""
+        """Keylock an (scaletempo) oder aus (Vinyl). Läuft der Zweig, greift es nahtlos wie ein Tempowechsel:
+        mit dem nächsten Segment. Gibt False zurück, wenn nicht (dann gilt es beim nächsten seek)."""
         with self._lock:
+            if self._keylock_next == bool(on):
+                return True
             self._keylock_next = bool(on)
+            if not self._ready or self.blocked:
+                return False
+            if self._waiting:                    # das Segment danach nimmt es mit
+                return True
+            if self._in_end is None:
+                return False
+            # Was scaletempo noch vom bisherigen Ton hält, läuft im neuen Modus zu langsam (aus) oder zu schnell
+            # (an). Um so viel weiter vorn bzw. hinten geht es weiter: Der Takt bleibt
+            held = min(max(self._held, 0.0), self._full)
+            shift = int(held / RATE * (self._rate - 1.0) * Gst.SECOND)
+            self._wrap(max(0, self._in_end + (shift if not on else -shift)))
+        return True
 
     def set_loop(self, start=None, end=None):
         """Schleife start..end (Sekunden) oder keine (None). Ist der Dekoder schon hinter dem

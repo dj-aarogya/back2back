@@ -336,16 +336,15 @@ class PlayerBar(Gtk.Box):
             self._seek_to(self.position())          # Rückfall: kurzer Sprung an dieselbe Stelle
 
     def set_keylock(self, on):
-        """Keylock an (Tonhöhe bleibt) oder aus (Vinyl). Beim Abspielen geht es an derselben
-        Stelle im neuen Modus weiter (kurzer Sprung, im Takt wie beim Sync-Start)."""
+        """Keylock an (Tonhöhe bleibt) oder aus (Vinyl). Beim Abspielen ohne Unterbrechung; klappt das
+        nicht, mit einem kurzen Sprung im Takt."""
         on = bool(on)
         if on == self._keylock:
             return
         self._keylock = on
         if self._channel is None:
             return
-        self._channel.set_keylock(on)
-        if self._mode == "playing":
+        if not self._channel.set_keylock(on) and self._mode == "playing":
             self._resume_here()
 
     def _resume_here(self):
