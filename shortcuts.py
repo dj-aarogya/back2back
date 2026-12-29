@@ -80,6 +80,7 @@ SHORTCUTS = [
     ("Fehlende Dateien suchen", [], "find_missing"),
     ("Auf USB-Stick (Pioneer) exportieren", [], "export_usb"),
     ("Playlists als M3U exportieren", [], "export_m3u"),
+    ("Playlists als iTunes-XML exportieren", [], "export_itunes"),
 ]
 
 # macOS: Befehlstaste (⌘, in GTK „Meta“) statt Strg, wie Mac-Programme es gewohnt sind
@@ -99,7 +100,7 @@ MENU = {"import_files": None, "import_folders": None, "take_purchases": "purchas
         "sync_traktor": "traktor", "sync_itunes": "itunes",
         "sync_mixxx": "mixxx", "sync_tidal": "tidal", "sync_navidrome": "navidrome",
         "sync_network": "network", "find_missing": None, "read_tags": None, "sync_discogs": None,
-        "discogs_positions": None,        "export_usb": "usb", "export_m3u": None}
+        "discogs_positions": None,        "export_usb": "usb", "export_m3u": None, "export_itunes": None}
 
 # Diese Aktionen gehören zu ganzen Tastengruppen (die Taste bestimmt den Slot) und sind nicht änderbar
 FIXED = ("hot_cue", "hot_cue_delete")

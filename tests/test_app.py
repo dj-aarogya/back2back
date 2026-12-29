@@ -136,6 +136,9 @@ class Scenarios(unittest.TestCase):
     def test_empty_deck(self):
         self.play("empty_deck")
 
+    def test_itunes_export(self):
+        self.play("itunes_export")
+
     def test_slow_drawing(self):
         self.play("slow_drawing")
 

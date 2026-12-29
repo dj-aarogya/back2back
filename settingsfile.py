@@ -109,7 +109,7 @@ GROUPS = (
         "mixxx_autosync": _flag, "rekordbox_auto": _AUTO, "traktor_auto": _AUTO, "itunes_auto": _AUTO,
         "navidrome_auto": _choice("off", "start", "changes"), "navidrome_scan": _flag, "navidrome_ratings": _flag,
         "navidrome_import": _flag, "tidal_wishlist": _flag, "net_audio_sync": _flag, "net_prefer": _text,
-        "export_copy": _flag, "export_sync": _flag}),
+        "export_copy": _flag, "export_sync": _flag, "itunes_export_auto": _flag}),
     ("deck", "Decks", "Laden, Raster, Loops, Ansicht", {
         "deck_autoplay": _text, "deck_snap": _flag, "deck_analyze_key": _flag, "deck_loop_beats": _number(0, 1024),
         "two_decks": _flag, "decks_minimized": _flag, "deck_zoom": _number(0.1, 600), "deck_remaining": _flag}),
@@ -126,7 +126,7 @@ GROUPS = (
         "vinyl_recordings_folder": _path, "mixxx_db": _path, "rekordbox_xml": _path, "traktor_nml": _path,
         "itunes_xml": _path, "discogs_csv": _path, "net_folder": _path, "net_audio": _path, "export_folder": _path,
         "playlist_export_folder": _path, "playlist_export_paths": _text, "playlist_export_from": _text,
-        "playlist_export_to": _text}),
+        "playlist_export_to": _text, "itunes_export_folder": _path}),
 )
 CHECKS = {key: check for _g, _t, _i, checks in GROUPS for key, check in checks.items()}
 KEEP = ("services", "paths")                       # „nicht gesetzt“ in der Datei lässt den hiesigen Wert stehen
@@ -138,7 +138,8 @@ LOCAL = SECRET + (
     "window", "sidebar_width", "browser_height", "collapsed_sources", "volume", "muted", "audio_device",
     "audio_latency", "deck_tempo", "net_device", "setup_done", "grid_check", "field_sources_conflicts",
     "field_sources_backup", "rekordbox_xml_mtime", "traktor_nml_mtime", "itunes_xml_mtime", "mixxx_marks",
-    "traktor_marks", "export_marks", "playlist_export_marks", "navidrome_marks", "navidrome_owned",
+    "traktor_marks", "export_marks", "playlist_export_marks", "itunes_export_marks",
+    "navidrome_marks", "navidrome_owned",
     "navidrome_folder", "tidal_marks", "tidal_skip", "tidal_keep", "tidal_pushed")
 
 

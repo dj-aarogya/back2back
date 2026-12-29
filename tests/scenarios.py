@@ -1155,3 +1155,34 @@ def empty_deck(app):
     yield lambda: view.strips[0].player.position() > 0.2
     view.strips[0].deck.play_pause()
     assert view.strips[0].player.mode == "paused"
+
+
+def itunes_export(app):
+    """Playlists mit Ordnern als iTunes-XML: im Fenster, danach von selbst nach einer Änderung."""
+    import plistlib
+    import itunesexport
+    app.function("plan_itunes_xml").__globals__["ITUNES_XML_DELAY"] = 1
+    target = os.path.join(app.path(""), itunesexport.FILENAME)
+    app.window("ApplicationWindow").activate_action("menu.export_itunes", None)
+    window = yield lambda: app.window("ItunesExportWindow")
+    assert not window._start.get_sensitive()                        # noch kein Ordner
+    for item in window.sources:
+        window._tree.checked.update(window._tree.children(item))
+    window.set_folder(app.path(""))
+    window._auto.set_active(True)
+    window._start.emit("clicked")
+    yield lambda: "geschrieben" in window._status.get_label()
+
+    def names():
+        with open(target, "rb") as file:
+            return [t["Name"] for t in plistlib.load(file)["Tracks"].values()]
+    assert names(), window._status.get_label()
+    window.close()
+    track = app.library[1]
+    track.title = "Neuer Name"
+    app.function("library_changed")()
+    yield lambda: "Neuer Name" in names()
+    track.title = "Kurz vor Schluss"                                # steht beim Schließen noch aus
+    app.function("plan_itunes_xml")()
+    app.function("finish_itunes")()
+    assert "Kurz vor Schluss" in names()

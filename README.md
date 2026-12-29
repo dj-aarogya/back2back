@@ -186,6 +186,10 @@ verfügbar.
   Wellenformen, Cues und Beatgrid schreiben.
 - **Playlists (M3U)**: ausgewählte Listen als M3U-Dateien in einen Ordner, z. B. für
   Navidrome, Jellyfin oder VLC (Pfade relativ, absolut oder mit ersetztem Anfang).
+- **Playlists (iTunes-XML)**: ausgewählte Listen samt Ordnern in eine Datei im Format von iTunes, auf Wunsch nach
+  Änderungen automatisch. Gedacht für Mixxx, dessen eigene Playlists keine Ordner kennen: dort Rechtsklick auf
+  „iTunes“ → „Bibliothek auswählen …“ und die Datei „Back2Back iTunes.xml“ wählen. Die Listen sind in Mixxx nur lesbar, und
+  es liest die Datei einmal je Programmstart. Beatgrids und Cues überträgt weiter der Abgleich mit Mixxx.
 - **Etiketten drucken** mit wählbaren Spalten, Vorlagen und Album-Etiketten je Exemplar.
   Zu lange Texte werden mit automatisch gekürzt.
 
