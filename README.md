@@ -327,8 +327,8 @@ GStreamer, Python, NumPy, Mutagen) unter ihren eigenen Lizenzen. Deren Texte
 liegen im ZIP im Ordner `Lizenzen`.
 
 ## Marken
-Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Discogs, Mixxx und iTunes sind
-Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
+AlphaTheta, Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Discogs, Mixxx und iTunes
+sind Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
 keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
 nur die Kompatibilität.
 
