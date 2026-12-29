@@ -124,6 +124,9 @@ class Scenarios(unittest.TestCase):
     def test_edit_cues(self):
         self.play("edit_cues")
 
+    def test_deck_settings_wait(self):
+        self.play("deck_settings_wait")
+
     def test_slow_drawing(self):
         self.play("slow_drawing")
 

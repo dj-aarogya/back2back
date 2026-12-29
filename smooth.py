@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 
 SWITCH = 0.0005                  # s: so lange darf ein Thread rechnen, wenn ein anderer wartet (Standard 5 ms)
 XML_CHUNK = 2048                # Bytes je Aufruf des Parsers
+JSON_CHUNK, JSON_ITEMS = 32768, 400  # Zeichen je Schreibaufruf; so viele Werte höchstens auf einmal in Text wandeln
 FULL_AFTER = 5                   # volle Bereinigung nach so vielen kleineren, wenn nichts spielt …
 FULL_ALWAYS = 500                # … und spätestens dann auch, wenn etwas spielt
 WATCH_ENV = "BACK2BACK_STALLS"   # gesetzt: Halte über WATCH_MS auf stderr melden (Fehlersuche bei Aussetzern)
@@ -73,12 +74,69 @@ def load_json(fh):
     return json.loads(fh.read(), object_hook=lambda data: data)
 
 
-def dump_json(data):
-    """Wie json.dumps(data, ensure_ascii=False) für ein dict, dessen Listen Eintrag für Eintrag."""
-    encode = json.JSONEncoder(ensure_ascii=False).encode
+def write_json(file, data):
+    """Wie json.dump(data, file, ensure_ascii=False) für ein dict, in Stücken von etwa JSON_CHUNK Zeichen. file:
+    binär geöffnet. Der Text einer großen Mediathek am Stück (zig MB zusammensetzen, umwandeln, freigeben) hielt
+    sonst alles an, auf älteren Rechnern um 0,1 s – der Ton setzte aus.
 
-    def part(value):
-        if isinstance(value, list) and value:
-            return "[" + ", ".join([encode(item) for item in value]) + "]"
-        return encode(value)
-    return "{" + ", ".join([f"{encode(key)}: {part(value)}" for key, value in data.items()]) + "}"
+    Auch data selbst gibt es Stück für Stück frei: Das dict und die Listen direkt darin sind danach leer. Was
+    tiefer liegt, bleibt unberührt, es kann noch zur laufenden Mediathek gehören (z. B. die Tags eines Tracks)."""
+    encode = json.JSONEncoder(ensure_ascii=False).encode
+    parts, size = [], 0
+
+    def top():
+        start = "{"
+        for key in list(data):
+            yield f"{start}{encode(key)}: "
+            start = ", "
+            value = data.pop(key)
+            if isinstance(value, list) and value:
+                value.reverse()                             # von hinten wegnehmen kostet nichts
+                comma = "["
+                while value:
+                    yield comma
+                    comma = ", "
+                    yield from _json_parts(value.pop(), encode)
+                yield "]"
+            else:
+                yield from _json_parts(value, encode)
+        yield "{}" if start == "{" else "}"
+
+    for part in top():
+        parts.append(part)
+        size += len(part)
+        if size >= JSON_CHUNK:
+            file.write("".join(parts).encode("utf-8"))
+            parts, size = [], 0
+    file.write("".join(parts).encode("utf-8"))
+
+
+def _json_parts(value, encode):
+    """Text eines Werts in Teilen, ohne ihn zu ändern. Kleines am Stück, das ist schneller."""
+    if _count(value, JSON_ITEMS) <= JSON_ITEMS or (
+            isinstance(value, dict) and not all(isinstance(key, str) for key in value)):
+        yield encode(value)
+        return
+    if isinstance(value, dict):
+        for i, (key, item) in enumerate(value.items()):
+            yield f"{', ' if i else '{'}{encode(key)}: "
+            yield from _json_parts(item, encode)
+        yield "}"
+        return
+    for i, item in enumerate(value):
+        yield ", " if i else "["
+        yield from _json_parts(item, encode)
+    yield "]"
+
+
+def _count(value, limit):
+    """Zahl der Werte darin, auch in tieferen Ebenen; hört auf, sobald es mehr als limit sind."""
+    if not isinstance(value, (dict, list, tuple)):
+        return 0
+    count = len(value)
+    for inner in value.values() if isinstance(value, dict) else value:
+        if count > limit:
+            break
+        if isinstance(inner, (dict, list, tuple)):
+            count += _count(inner, limit - count)
+    return count
