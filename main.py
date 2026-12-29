@@ -222,14 +222,14 @@ def on_activate(app):
             p.set_volume(value)
             p.set_muted(muted)
         settings["volume"], settings["muted"] = value, muted
-        schedule_save()
+        save_when_quiet()
 
     def on_mix_tempo(index, tempo):
         values = list(settings.get("deck_tempo") or [{}, {}])[:2]
         values += [{}] * (2 - len(values))
         values[index] = tempo
         settings["deck_tempo"] = values                         # nur auf diesem Gerät
-        schedule_save()
+        save_when_quiet()
 
     def on_mix_drop(index, text):
         """Tracks aus der Tabelle auf eine Deck-Spur gezogen: den ersten dort laden."""
@@ -245,19 +245,19 @@ def on_activate(app):
 
     def on_mix_window(seconds):
         settings["deck_zoom"] = seconds                         # nur auf diesem Gerät
-        schedule_save()
+        save_when_quiet()
 
     def on_mix_remaining(on):
         settings["deck_remaining"] = on                         # nur auf diesem Gerät
-        schedule_save()
+        save_when_quiet()
 
     def on_mix_mode(_m, two):
         settings["two_decks"] = two                             # nur auf diesem Gerät
-        schedule_save()
+        save_when_quiet()
 
     def on_mix_minimized(_m, on):
         settings["decks_minimized"] = on                        # nur auf diesem Gerät
-        schedule_save()
+        save_when_quiet()
 
     try:
         from deckpanel import CUE_LIST_FULL, CUE_LIST_SMALL, DeckPanel                         # braucht numpy und Cairo
@@ -335,13 +335,13 @@ def on_activate(app):
         sl.set_collapsed([key for key in collapsed if isinstance(key, str)])
 
     # ---- Speichern: 1 s nach der letzten Änderung und beim Schließen ----
-    pending = {"id": 0}
+    pending = {"id": 0, "quiet": False, "timer": False}         # quiet: siehe save_when_quiet
     saved_hooks = []                                            # nach jedem Speichern gerufen
 
     def do_save(background=False):
         """Speichern. background: nur der Schnappschuss im Hauptthread, Schreiben im Hintergrund
         (geplantes Speichern nach Änderungen); sonst sofort und erst danach zurück."""
-        pending["id"] = 0
+        pending["id"], pending["quiet"] = 0, False
         for hook in saved_hooks:
             hook()
         try:
@@ -371,6 +371,22 @@ def on_activate(app):
         if pending["id"]:
             GLib.source_remove(pending["id"])
         pending["id"] = GLib.timeout_add_seconds(1, do_save, True)
+
+    def save_when_quiet():
+        """Deck-Einstellungen (Tempo, Keylock, Lautstärke …) sichern, sobald nichts spielt: Gespeichert wird immer
+        die ganze Mediathek, das muss nicht bei jedem Handgriff während der Wiedergabe sein. Speichert vorher
+        etwas anderes oder schließt das Fenster, gehen sie mit."""
+        def check():
+            if pending["quiet"] and any(p.mode == "playing" for p in players):
+                return GLib.SOURCE_CONTINUE
+            if pending["quiet"]:
+                schedule_save()
+            pending["timer"] = False
+            return GLib.SOURCE_REMOVE
+        pending["quiet"] = True
+        if not pending["timer"]:
+            pending["timer"] = True
+            GLib.timeout_add_seconds(2, check)
 
     def remember_window_state():
         """Fenstergröße, Breite der Seitenleiste, Höhe der Filtertabellen und Spalten merken."""

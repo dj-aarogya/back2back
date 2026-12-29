@@ -91,11 +91,10 @@ def snapshot(library, sidebar, settings=None):
 
 def write(path, data):
     """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen). Kompakt, ohne Einrückung:
-    etwa halb so groß und deutlich schneller als eingerückt."""
-    text = smooth.dump_json(data)
+    etwa halb so groß und deutlich schneller als eingerückt. `data` ist danach leer (smooth.write_json)."""
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    with open(tmp, "wb") as fh:
+        smooth.write_json(fh, data)
     os.replace(tmp, path)
 
 
@@ -130,8 +129,10 @@ class BackgroundSaver:
                 if job is None:
                     self._thread = None
                     return
+            path, data = job
+            del job                            # sonst hielte es die Daten bis zum Schluss fest
             try:
-                write(*job)
+                write(path, data)
                 self.error = None
             except OSError as err:
                 self.error = err

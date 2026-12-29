@@ -1000,3 +1000,25 @@ def _slow_ticks():
 
 
 slow_drawing.before = _slow_ticks
+
+
+def deck_settings_wait(app):
+    """Keylock während der Wiedergabe: Die ganze Mediathek wird erst gespeichert, wenn nichts mehr spielt."""
+    import json
+    file = app.path("data/back2back/library.json")
+
+    def saved():
+        with open(file, encoding="utf-8") as text:
+            return (json.load(text)["settings"].get("deck_tempo") or [{}])[0].get("keylock")
+
+    strip = app.objects("MixView")[0].strips[0]
+    strip.player.play_track(app.library[1])
+    yield lambda: strip.player.position() > 0.3
+    until = time.monotonic() + 3                    # was beim Laden noch gespeichert wird
+    yield lambda: time.monotonic() > until
+    strip.keylock.set_active(False)
+    until = time.monotonic() + 5
+    yield lambda: time.monotonic() > until
+    assert strip.player.mode == "playing" and saved() is not False
+    strip.player.toggle()
+    yield lambda: saved() is False
