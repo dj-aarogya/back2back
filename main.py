@@ -634,8 +634,16 @@ def on_activate(app):
         editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
                              show_grid=show_grid or len(tracks) == 1 and needs_check(tracks[0]),
                              cover_base=managed_base(), siblings=siblings if len(tracks) == 1 else None,
-                             on_step=browser.mark_track, snap=decks[0].snap)
+                             on_step=browser.mark_track, snap=decks[0].snap,
+                             pause_decks=pause_decks, keys_of=lambda name: shortcut_manager.keys_of(name))
         editor.present()
+
+    def pause_decks():
+        """Laufende Decks anhalten (für das Vorhören im Track-Editor); lief eines?"""
+        running = [p for p in players if p.mode == "playing"]
+        for p in running:
+            p.toggle()
+        return bool(running)
 
     def open_free_deck(track):
         """In ein Deck laden, das nicht läuft (zuerst Deck A)."""

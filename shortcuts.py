@@ -121,6 +121,10 @@ EVERYWHERE = ("preferences",)
 # Kürzel für Menüs (MENU, dazu Etiketten und Einstellungen): mit Strg gelten sie auch in Textfeldern
 
 
+def default_keys(name):
+    return next(keys for _d, keys, n in SHORTCUTS if n == name)
+
+
 class Active:
     """Stellvertreter für das gerade aktive Deck bzw. seinen Player: leitet jeden Zugriff an
     current() weiter, damit die Kürzel immer auf das aktive Deck wirken."""
@@ -299,7 +303,7 @@ class ShortcutManager:
         return data if isinstance(data, dict) else {}
 
     def default_keys(self, name):
-        return next(keys for _d, keys, n in SHORTCUTS if n == name)
+        return default_keys(name)
 
     def table(self):
         """[(Beschriftung, Tasten, Aktion)] mit den Änderungen des Nutzers."""
@@ -456,6 +460,39 @@ class ShortcutManager:
                 shortcut = Gtk.Shortcut.new(trigger, action)
                 self._controller.add_shortcut(shortcut)
                 self._added.append(shortcut)
+
+
+def attach(window, keys_of, actions, active):
+    """Einige Kürzel des Hauptfensters auch in einem anderen Fenster: actions {Aktion: Funktion(Taste)}, nur solange
+    active() gilt und weder ein Textfeld noch eine aufgeklappte Auswahl den Fokus hat."""
+    def run(function, key):
+        focus = window.get_focus()
+        if not active() or isinstance(focus, Gtk.Editable) or focus is not None and focus.get_ancestor(Gtk.Popover):
+            return False
+        function(key)
+        return True
+
+    controller = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    slots = {}                                         # Tasten mit Umschalt+Zahl: wie im ShortcutManager
+    for name, function in actions.items():
+        for key in keys_of(name):
+            if name in RAW:
+                slots[canon(key)] = (function, key)
+                continue
+            trigger = Gtk.ShortcutTrigger.parse_string(key)
+            if trigger is not None:
+                controller.add_shortcut(Gtk.Shortcut.new(trigger, Gtk.CallbackAction.new(
+                    lambda _w, _a, f=function, k=key: run(f, k))))
+    window.add_controller(controller)
+
+    def pressed(controller, keyval, keycode, state):
+        event = controller.get_current_event()
+        layout = event.get_layout() if event is not None and hasattr(event, "get_layout") else 0
+        found = slots.get(canon(key_from_event(keyval, keycode, state, layout)))
+        return found is not None and run(*found)
+    keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", pressed)
+    window.add_controller(keys)
 
 
 # ---------- Fenster ----------

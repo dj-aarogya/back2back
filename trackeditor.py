@@ -566,7 +566,8 @@ class TrackEditor(Gtk.Window):
     """
 
     def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=lambda _track: False,
-                 show_grid=False, cover_base="", siblings=None, on_step=None, snap=True):
+                 show_grid=False, cover_base="", siblings=None, on_step=None, snap=True,
+                 pause_decks=lambda: False, keys_of=shortcuts.default_keys):
         multi = len(tracks) > 1
         if title is None:
             title = f"{len(tracks)} Tracks bearbeiten" if multi else "Eigenschaften"
@@ -575,6 +576,7 @@ class TrackEditor(Gtk.Window):
         self._parent, self._multi = parent, multi
         self._on_apply, self._on_step = on_apply, on_step
         self._sound, self._needs_check, self._snap = sound, needs_check, snap
+        self._pause_decks, self._keys_of = pause_decks, keys_of
         self._cover_base = cover_base
         self._siblings, self._index = siblings or ([], 0)
         self.stepping = False
@@ -583,6 +585,12 @@ class TrackEditor(Gtk.Window):
         self._show(tracks, show_grid)
 
         self.connect("close-request", lambda _w: self._close_grid_page())
+        if sound is not None and not multi:              # beim Blättern ist es jeweils ein anderer Reiter
+            names = ("play_pause", "memory_add", "memory_prev", "memory_next", "hot_cue", "hot_cue_delete", "beat_back",
+                     "beat_forward", "bar_back", "bar_forward", "snap", "zoom_in", "zoom_out")
+            shortcuts.attach(self, keys_of, {name: lambda key, name=name: self._grid_page.press(name, key)
+                                             for name in names},
+                             lambda: self._grid_page is not None and self._grid_page.get_mapped())
         if not multi:
             coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
         _wrap_dialog(self, self._holder, self._on_ok, start=self._build_steps() if len(self._siblings) > 1 else None)
@@ -675,7 +683,8 @@ class TrackEditor(Gtk.Window):
         except ImportError:
             return
         track = self.tracks[0]
-        page = self._grid_page = GridPage(track, self._sound, self._save_and_open, self._needs_check(track), self._snap)
+        page = self._grid_page = GridPage(track, self._sound, self._save_and_open, self._needs_check(track), self._snap,
+                                          self._pause_decks, self._keys_of)
         number = notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Raster und Cues"))
 
         def switched(_notebook, _child, index):

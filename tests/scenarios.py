@@ -502,6 +502,51 @@ def downbeat_here(app):
             assert track.grid == grid, track.grid
 
 
+def grid_page_keys(app):
+    """Reiter „Raster und Cues“: Vorhören hält laufende Decks an, die Tasten des Decks, „Takt 1 hier“ nur am Raster."""
+    track = app.library[1]
+    track.grid, track.cues = {"bpm": 120.0, "offset": 0.1, "downbeat": 0}, [Cue(start=2.1), Cue(slot=0, start=0.1)]
+    decks = [strip.player for strip in app.objects("MixView")[0].strips]
+    decks[0].play_track(track)
+    yield lambda: decks[0].position() > 0.3
+    app.objects("TrackBrowser")[0].emit("edit-requested", [track])
+    window = yield lambda: app.window("TrackEditor")
+    page = window._grid_page
+    window._notebook.set_current_page(2)
+    yield lambda: page.get_mapped() and page._listen.get_sensitive()
+    page.press("play_pause", "space")                               # die Taste hält zuerst nur das Deck an
+    assert decks[0].mode == "paused" and page._wanted_at is None and page._status.get_text()
+    page.press("play_pause", "space")
+    yield lambda: page._player.mode == "playing"
+    page.press("play_pause", "space")
+    assert page._player.mode == "stopped"
+    decks[0].toggle()
+    page._listen.emit("clicked")                                    # der Knopf: beides
+    assert decks[0].mode == "paused"
+    yield lambda: page._player.mode == "playing"
+    page._on_listen()
+
+    page._go(1.0)
+    page.press("memory_next", "period")
+    assert page.time() == 2.1
+    page.press("bar_back", "x")
+    page.press("beat_forward", "x")
+    assert abs(page.time() - 0.6) < 0.001, page.time()
+    page.press("memory_add", "m")
+    page.press("hot_cue", "3")
+    page.press("hot_cue_delete", "<Shift>1")
+    assert sorted((c.slot, c.start) for c in page.cues) == [(-1, 0.6), (-1, 2.1), (2, 0.6)], page.cues
+
+    page._go(3.33)
+    page._bar.emit("clicked")
+    time_n, index = beatgrid.nearest_beat(page.grid, 3.33)
+    assert abs(time_n - 3.33) < 0.001 and beatgrid.bar_position(page.grid, index) == 0, page.grid
+    assert sorted(c.start for c in page.cues) == [0.6, 0.6, 2.1] and not page.analyzed
+    window._on_ok()
+    yield lambda: app.window("TrackEditor") is None
+    assert abs(beatgrid.nearest_beat(track.grid, 3.33)[0] - 3.33) < 0.001, track.grid
+
+
 def grid_page(app):
     """Andere Audiodatei: Hinweis, Liste „Raster prüfen“, im Reiter gemeinsam verschieben und anhören."""
     from gi.repository import Gtk

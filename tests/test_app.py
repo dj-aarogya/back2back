@@ -130,6 +130,9 @@ class Scenarios(unittest.TestCase):
     def test_downbeat_here(self):
         self.play("downbeat_here")
 
+    def test_grid_page_keys(self):
+        self.play("grid_page_keys")
+
     def test_empty_deck(self):
         self.play("empty_deck")
 
