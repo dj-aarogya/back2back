@@ -237,16 +237,16 @@ class Deck:
             self.track.grid = beatgrid.normalize(beatgrid.shifted(self.grid, seconds))
             self._done()
 
-    def downbeat_here(self, default_bpm=120.0):
+    def downbeat_here(self, default_bpm=None):
         """Das Raster so verschieben, dass genau an der Abspielposition ein Takt beginnt. Ohne Raster entsteht
-        eines mit default_bpm."""
+        eines mit default_bpm (sonst dem Tempo des Tracks oder 120)."""
         if not self.track:
             return
         self._begin()
         if self.grid:
             self.track.grid = beatgrid.with_downbeat_exactly(self.grid, self.time())
         else:
-            self.track.grid = beatgrid.make_constant(default_bpm, self.time())
+            self.track.grid = beatgrid.make_constant(default_bpm or self.track.bpm or 120.0, self.time())
         self._done()
 
     def clear_grid(self):

@@ -561,7 +561,7 @@ def grid_page_keys(app):
     assert sorted((c.slot, c.start) for c in page.cues) == [(-1, 0.6), (-1, 2.1), (2, 0.6)], page.cues
 
     page._go(3.33)
-    page._bar.emit("clicked")
+    page.press("downbeat", "<Shift>g")
     time_n, index = beatgrid.nearest_beat(page.grid, 3.33)
     assert abs(time_n - 3.33) < 0.001 and beatgrid.bar_position(page.grid, index) == 0, page.grid
     assert sorted(c.start for c in page.cues) == [0.6, 0.6, 2.1] and not page.analyzed

@@ -587,7 +587,7 @@ class TrackEditor(Gtk.Window):
         self.connect("close-request", lambda _w: self._close_grid_page())
         if sound is not None and not multi:              # beim Blättern ist es jeweils ein anderer Reiter
             names = ("play_pause", "memory_add", "memory_prev", "memory_next", "hot_cue", "hot_cue_delete", "beat_back",
-                     "beat_forward", "bar_back", "bar_forward", "snap", "zoom_in", "zoom_out")
+                     "beat_forward", "bar_back", "bar_forward", "downbeat", "snap", "zoom_in", "zoom_out")
             actions = {name: lambda key, name=name: self._grid_page.press(name, key) for name in names}
             actions["cue_button"] = (lambda _key: self._grid_page.cue_press(),
                                      lambda: self._grid_page is not None and self._grid_page.cue_release())

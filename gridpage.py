@@ -139,14 +139,16 @@ class GridPage(Gtk.Box):
         self._shift_label.add_css_class("numeric")
         self._shift_buttons = [self._button(label, lambda dt=dt: self._shift(self._offset + dt)) for label, dt in
                                (("−10 ms", -0.010), ("−1 ms", -0.001), ("+1 ms", 0.001), ("+10 ms", 0.010))]
-        self._reset = self._button("Zurücksetzen", self._on_reset)
+        self._reset = self._button("Zurücksetzen", self._on_reset, "Alle Änderungen in diesem Reiter verwerfen: Raster, "
+                                   "Analyse, Verschiebung, Cues und Loops wie zuletzt gesichert")
         self.append(Gtk.Label(xalign=0, label="Raster, Cues und Loops gemeinsam verschieben"))
         self.append(self._row(*self._shift_buttons, self._shift_label, Gtk.Box(hexpand=True), self._reset))
 
         self._analyze = self._button("Neu analysieren", self._on_analyze, "Tempo und Raster aus der Datei neu "
                                      "bestimmen; Cues und Loops bleiben, wo sie sind")
         self._bar = self._button("Takt 1 hier", self._bar_here, "Das Raster so verschieben, dass genau an der Linie in "
-                                 "der Mitte der erste Schlag eines Takts liegt; Cues und Loops bleiben, wo sie sind")
+                                 "der Mitte der erste Schlag eines Takts liegt; Cues und Loops bleiben, wo sie sind"
+                                 + key("downbeat"))
         self._open = self._button("Sichern und im Deck öffnen", on_open, "Für die Feinarbeit an Raster, Cues und Loops")
         self._status = Gtk.Label(xalign=0, wrap=True, hexpand=True)
         self._status.add_css_class("dim-label")
@@ -442,6 +444,8 @@ class GridPage(Gtk.Box):
             self._on_step(None, 1 if name.endswith("forward") else -1, name.startswith("bar"))
         elif name in ("zoom_in", "zoom_out"):
             self._zoom(ZOOM_STEP if name == "zoom_out" else 1 / ZOOM_STEP)
+        elif name == "downbeat" and self._bar.get_sensitive():
+            self._bar_here()
         elif name == "snap" and self._snap.get_sensitive():
             self._snap.set_active(not self._snap.get_active())
         elif name == "memory_add":
