@@ -349,10 +349,9 @@ class PlayerBar(Gtk.Box):
             self._resume_here()
 
     def _resume_here(self):
-        """Mit Flush an die aktuelle Stelle springen (Keylock umgeschaltet). Spielt ein anderes
-        Deck, setzt der Ton im Takt dort wieder ein, wo er ohne Sprung wäre: Die Stelle wird für
-        den Zeitpunkt nach dem Vorlauf der Engine vorausberechnet. Allein geht es sofort weiter
-        (die Laufzeit der Pipeline beginnt dann neu, ein Zeitpunkt davor gälte nicht mehr)."""
+        """Mit Flush an die aktuelle Stelle springen (Keylock umgeschaltet). Der Ton setzt im Takt
+        dort wieder ein, wo er ohne Sprung wäre: Die Stelle wird für den Zeitpunkt nach dem Vorlauf
+        der Engine vorausberechnet."""
         channel = self._channel
         now = channel.engine.running_time()
         at = None if now is None else now + channel.engine.margin * 1_000_000   # wie jeder Sprung
@@ -360,8 +359,6 @@ class PlayerBar(Gtk.Box):
         if position is None:
             self._seek_to(self.position())
             return
-        if not channel.engine.others_playing(channel):
-            at = None
         channel.set_loop(*(self._loop or (None, None)))
         channel.seek(position, self._rate, True, at, bridge=True)
 
@@ -488,8 +485,7 @@ class PlayerBar(Gtk.Box):
             self.emit("loop-changed")
         self._jumped = (channel, clock, target)
         channel.set_loop(*(self._loop or (None, None)))
-        channel.seek(target, self._rate, True, at if channel.engine.others_playing(channel) else None,
-                     bridge=True)
+        channel.seek(target, self._rate, True, at, bridge=True)
 
     # ---------- Schleifen ----------
     def set_loop(self, start, end, from_position=None):

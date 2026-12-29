@@ -191,8 +191,11 @@ class Resampler:
         return out.astype(np.float32, copy=False)
 
 
+CAPS = f"audio/x-raw,format=F32LE,layout=interleaved,channels=2,rate={RATE}"
+
+
 def _caps():
-    return Gst.Caps.from_string(f"audio/x-raw,format=F32LE,layout=interleaved,channels=2,rate={RATE}")
+    return Gst.Caps.from_string(CAPS)
 
 
 class Engine:
@@ -215,9 +218,14 @@ class Engine:
         mixer = Gst.ElementFactory.make("audiomixer", "mixer")
         if mixer.find_property("force-live") is not None:
             mixer = Gst.parse_launch("audiomixer name=mixer force-live=true")
-            silence = None
-        else:                                    # ältere GStreamer: eine stille Live-Quelle
-            silence = Gst.parse_launch("audiotestsrc is-live=true wave=silence")
+            live = "false"
+        else:                                    # ältere GStreamer: die Live-Quelle gibt den Takt vor
+            live = "true"
+        # Ein stiller Eingang, der immer läuft. Ohne ihn wäre ein einzelnes Deck der einzige aktive: Der Mixer
+        # reichte jeden Sprung (Flush) bis zum Audiogerät durch, leerte dessen Vorrat (rund 0,25 s Stille), und
+        # nach dem Anlaufen ging die Uhr des Geräts nach – Sekunden später sprang es noch einmal (Knacken)
+        silence = Gst.parse_bin_from_description(
+            f"audiotestsrc is-live={live} wave=silence samplesperbuffer=480 ! capsfilter caps={CAPS}", True)
         if mixer.find_property("ignore-inactive-pads") is not None:
             mixer.set_property("ignore-inactive-pads", True)
         # Spielraum: wartet der Mixer kurz auf ein Deck (Pause, Sprung), kommt die Ausgabe
@@ -243,11 +251,9 @@ class Engine:
         convert.link(resample)
         resample.link(pace)
         pace.link(sink)
-        if silence is not None:
-            pipeline.add(silence)
-            silence.link(mixer)
-        if sys.platform == "win32":
-            capsfilter.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._clear_gap)
+        pipeline.add(silence)
+        silence.link(mixer)
+        capsfilter.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._clear_gap)
         bus = pipeline.get_bus()
         bus.add_signal_watch()
         # „Segment fertig“ (Ende einer Schleife) kommt nicht über den Bus: die Pipeline fasst diese
@@ -266,10 +272,10 @@ class Engine:
 
     @staticmethod
     def _clear_gap(_pad, info):
-        """Windows: Stille des Mixers als normalen Ton weitergeben. Bei einem als Lücke (GAP) markierten
-        Puffer wartet der Ausgang, bis die Lücke zu hören wäre, und der ganze Vorrat ist verbraucht.
-        Was danach kommt, ist zu spät; der Mixer holt hastig auf, findet dabei am Deck noch keine
-        Daten und gibt die nächste Lücke aus: Von der Wiedergabe blieben nur Bruchstücke."""
+        """Stille des Mixers als normalen Ton weitergeben (zuerst unter Windows aufgefallen). Bei einem
+        als Lücke (GAP) markierten Puffer wartet der Ausgang, bis die Lücke zu hören wäre, und der ganze
+        Vorrat ist verbraucht. Was danach kommt, ist zu spät; der Mixer holt hastig auf, findet dabei am
+        Deck noch keine Daten und gibt die nächste Lücke aus: Von der Wiedergabe blieben nur Bruchstücke."""
         buffer = info.get_buffer()
         if buffer is not None:
             buffer.unset_flags(Gst.BufferFlags.GAP)
@@ -393,12 +399,6 @@ class Engine:
 
     def remove_channel(self, channel):
         self._channels.discard(channel)
-
-    def others_playing(self, channel):
-        """Spielt außer `channel` noch ein Zweig? Nur dann bleibt die Laufzeit über einen Sprung
-        von `channel` gleich: Ist er der einzige aktive Eingang, reicht der Mixer dessen Flush bis
-        zum Ausgang durch, und die Laufzeit der Pipeline beginnt von vorn."""
-        return any(other is not channel and other.playing for other in self._channels)
 
     def _channel_of(self, message):
         for channel in self._channels:
@@ -946,8 +946,7 @@ class Channel:
             # bridge: Die Stelle geht nahtlos weiter (Keylock umgeschaltet) – bis der neue Ton zu
             # hören ist, gilt für die Anzeige der bisherige Plan weiter, statt auf die Zielstelle
             # zu springen und dort zu warten
-            # Gemerkt in Uhrzeit (Laufzeit + Basiszeit der Pipeline): Ist dieser Zweig der einzige
-            # aktive Eingang, beginnt die Laufzeit mit dem Sprung neu (siehe others_playing)
+            # Gemerkt in Uhrzeit (Laufzeit + Basiszeit der Pipeline)
             now = self.engine.running_time() if bridge else None
             entry = self._entry(self._map, now) if now is not None else None
             self._bridge = None if entry is None else (
