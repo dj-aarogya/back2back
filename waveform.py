@@ -191,6 +191,8 @@ class WaveformView(Gtk.DrawingArea):
         "scrub-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
     }
 
+    _b2b_tip_help = True                      # tips.HELP_ATTR: Der Tooltip erklärt nur die Maus
+
     def __init__(self, detail=False, window=8.0, height=100):
         super().__init__(hexpand=True, content_height=height)
         self.detail = detail
