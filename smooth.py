@@ -27,6 +27,9 @@ WATCH_ENV = "BACK2BACK_STALLS"   # gesetzt: Halte über WATCH_MS auf stderr meld
 WATCH_MS = 40
 
 
+_SIMPLE = frozenset((int, float, str, bool, type(None)))
+
+
 def setup():
     """Beim Programmstart, bevor etwas spielt und nachdem die Mediathek geladen ist: Was jetzt da ist, bleibt;
     die Speicherbereinigung sieht es nicht mehr durch. Volle Durchgänge macht nur noch tidy()."""
@@ -74,10 +77,12 @@ def load_json(fh):
     return json.loads(fh.read(), object_hook=lambda data: data)
 
 
-def write_json(file, data):
+def write_json(file, data, pause=lambda: None):
     """Wie json.dump(data, file, ensure_ascii=False) für ein dict, in Stücken von etwa JSON_CHUNK Zeichen. file:
     binär geöffnet. Der Text einer großen Mediathek am Stück (zig MB zusammensetzen, umwandeln, freigeben) hielt
     sonst alles an, auf älteren Rechnern um 0,1 s – der Ton setzte aus.
+
+    pause: wird nach jedem Stück gerufen (im Hintergrund: kurz schlafen, damit die Oberfläche Vortritt hat).
 
     Auch data selbst gibt es Stück für Stück frei: Das dict und die Listen direkt darin sind danach leer. Was
     tiefer liegt, bleibt unberührt, es kann noch zur laufenden Mediathek gehören (z. B. die Tags eines Tracks)."""
@@ -108,6 +113,7 @@ def write_json(file, data):
         if size >= JSON_CHUNK:
             file.write("".join(parts).encode("utf-8"))
             parts, size = [], 0
+            pause()
     file.write("".join(parts).encode("utf-8"))
 
 
@@ -123,10 +129,20 @@ def _json_parts(value, encode):
             yield from _json_parts(item, encode)
         yield "}"
         return
+    if flat(value):                                         # Zahlen (Beats, Track-ids), Texte
+        for i in range(0, len(value), JSON_ITEMS):
+            yield ("," if i else "[") + encode(value[i:i + JSON_ITEMS])[1:-1]
+        yield "]"
+        return
     for i, item in enumerate(value):
         yield ", " if i else "["
         yield from _json_parts(item, encode)
     yield "]"
+
+
+def flat(values):
+    """Nur einfache Werte in der Liste (Zahlen, Texte …)? Schnell auch bei langen."""
+    return _SIMPLE.issuperset(map(type, values))
 
 
 def _count(value, limit):

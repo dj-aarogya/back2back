@@ -418,12 +418,13 @@ def on_activate(app):
     win.connect("close-request", on_close)
 
     # ---- Änderungen an der Mediathek ----
-    def library_changed(check_files=True):
+    def library_changed(check_files=True, save=True, tracks=None):
         """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen.
         check_files: danach prüfen, ob die Audiodateien noch da sind (nicht nötig, wenn sich nur
-        Angaben wie Favorit oder Tags geändert haben)."""
+        Angaben wie Favorit oder Tags geändert haben). save: gleich speichern (nicht nötig nach save_edit).
+        tracks: nur diese haben sich geändert (geht bei einer großen Mediathek schneller)."""
         if check_files:                     # allgemeine Änderung: Suchtext/Filterwerte neu ableiten
-            for track in library.values():
+            for track in library.values() if tracks is None else tracks:
                 track.forget_derived()
         refresh_groups()
         if check_files:
@@ -436,7 +437,8 @@ def on_activate(app):
         else:
             browser.clear()
         refresh_inventory()
-        schedule_save()
+        if save:
+            schedule_save()
 
     def show_info(message, detail=""):
         dialog = Gtk.AlertDialog()
@@ -492,7 +494,7 @@ def on_activate(app):
                 setattr(track, name, value)
             if assigned:
                 save_edit()
-                library_changed()
+                library_changed(save=False)
             if error is not None:
                 show_info("Einsortieren fehlgeschlagen", str(error))
                 return
@@ -618,7 +620,7 @@ def on_activate(app):
                     and any(name in importer.ORGANIZE_FIELDS for name in changes)):
                 organize(tracks)                                # Dateien folgen den neuen Daten
             save_edit()
-            library_changed()                                   # Exemplare bestimmen die Gruppen
+            library_changed(save=False, tracks=tracks)              # Exemplare bestimmen die Gruppen
 
         editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
                              show_grid=show_grid or len(tracks) == 1 and needs_check(tracks[0]),
@@ -2589,7 +2591,7 @@ def on_activate(app):
         for track in inventory.tracks_of(units):
             track.update_summary()
         save_edit()
-        library_changed()
+        library_changed(save=False)
 
     def on_inventory_edit(units):
         copies = [c for u in units for c in u.copies]
