@@ -23,6 +23,7 @@ import analysis
 import beatgrid
 import keys
 import shortcuts
+import tips
 from deck import CUE_AT_TOLERANCE, CUE_BUTTON_TOLERANCE, JUMP_EPSILON, LOOP_SIZES, MIN_LOOP_SECONDS
 from deckcontrols import size_label
 from deckpanel import _hex, fmt_time
@@ -123,10 +124,11 @@ class GridPage(Gtk.Box):
 
         def key(name):
             return f" ({shortcuts.pretty(keys_of(name)[0])})" if keys_of(name) else ""
-        self._listen = self._button("Vorhören", self._on_listen, "Ab der Linie in der Mitte abspielen; über "
+        self._listen = self._button("Vorhören", self._on_listen, "Abspielen; ab der Linie in der Mitte, über "
                                     "dasselbe Ausgabegerät wie die Decks; laufende Decks halten an" + key("play_pause"))
         self._click = Gtk.CheckButton(label="Metronom", active=True,
                                       tooltip_text="Klick auf jedem Beat beim Vorhören; am Taktanfang höher")
+        setattr(self._click, tips.HELP_ATTR, True)       # „Metronom“ sagt schon alles
         self._click.connect("toggled", lambda _b: self._changed(rebuild=False))
         self._time = Gtk.Label(xalign=0, width_chars=9)
         self._time.add_css_class("numeric")
@@ -146,8 +148,8 @@ class GridPage(Gtk.Box):
 
         self._analyze = self._button("Neu analysieren", self._on_analyze, "Tempo und Raster aus der Datei neu "
                                      "bestimmen; Cues und Loops bleiben, wo sie sind")
-        self._bar = self._button("Takt 1 hier", self._bar_here, "Taktanfang an die Linie: das Raster wird so verschoben, "
-                                 "dass genau dort der erste Schlag eines Takts liegt; Cues und Loops bleiben, wo sie sind"
+        self._bar = self._button("Takt 1 hier", self._bar_here, "Taktanfang an Abspielposition: das Raster wird so "
+                                 "verschoben, dass genau an der Linie in der Mitte der erste Schlag eines Takts liegt; Cues und Loops bleiben, wo sie sind"
                                  + key("downbeat"))
         self._open = self._button("Sichern und im Deck öffnen", on_open, "Für die Feinarbeit an Raster, Cues und Loops")
         self._status = Gtk.Label(xalign=0, wrap=True, hexpand=True)

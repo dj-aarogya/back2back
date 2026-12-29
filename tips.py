@@ -53,7 +53,7 @@ GRID_TIPS = {
     "Tonart analysieren": "Tonart des Tracks bestimmen",
     "−10 ms": "Raster 10 ms früher", "−1 ms": "Raster 1 ms früher",
     "+1 ms": "Raster 1 ms später", "+10 ms": "Raster 10 ms später",
-    "Takt 1 hier": "Taktanfang an die Abspielposition: das Raster wird so verschoben, dass genau hier der erste "
+    "Takt 1 hier": "Taktanfang an Abspielposition: das Raster wird so verschoben, dass genau hier der erste "
                    "Schlag eines Takts liegt",
     "Loop-In": "Loop-Anfang an der Abspielposition setzen",
     "Loop-Out": "Loop-Ende setzen; mit gesetztem Anfang startet der Loop",
