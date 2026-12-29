@@ -139,6 +139,9 @@ class Scenarios(unittest.TestCase):
     def test_column_menus(self):
         self.play("column_menus")
 
+    def test_tempo_popover_keeps_shortcuts(self):
+        self.play("tempo_popover_keeps_shortcuts")
+
     def test_bpm_buttons_keep_shortcuts(self):
         self.play("bpm_buttons_keep_shortcuts")
 

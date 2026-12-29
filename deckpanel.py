@@ -15,7 +15,7 @@ import beatgrid
 import keys
 import tips
 from deck import LOOP_SIZES
-from deckcontrols import size_label
+from deckcontrols import focus_for_typing_only, size_label
 from models import HOT_CUE_COUNT, MEMORY_CUE_COUNT
 from waveform import cue_color, cue_letter
 
@@ -34,30 +34,6 @@ def _hex(rgb):
 
 CUE_LIST_SMALL = 120                # Cue-Listen: etwa drei Zeilen bleiben immer zu sehen, siehe set_cue_limit
 CUE_LIST_FULL = 480                 # mehr brauchen acht Zeilen nicht
-
-
-def focus_for_typing_only(spin):
-    """GTK setzt den Fokus auch bei „+“ und „−“ ins Textfeld, und die Tastenkürzel schweigen dann. Er geht danach
-    dorthin zurück, wo er war; auch die Eingabetaste verlässt das Feld."""
-    def leave(target=None):
-        root = spin.get_root()
-        if root is not None and root.get_focus() is not None and root.get_focus().is_ancestor(spin):
-            root.set_focus(target)
-        return GLib.SOURCE_REMOVE
-
-    def pressed(_gesture, _n, x, y):
-        text, at = spin.get_delegate(), spin.pick(x, y, Gtk.PickFlags.DEFAULT)
-        if at is None or at is spin or at is text or at.is_ancestor(text):
-            return
-        before = spin.get_root().get_focus()
-        if before is not None and before.is_ancestor(spin):
-            before = None                                   # war beim Tippen: Der Wert ist mit dem Klick übernommen
-        GLib.idle_add(leave, before, priority=GLib.PRIORITY_HIGH_IDLE)
-
-    click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
-    click.connect("pressed", pressed)
-    spin.add_controller(click)
-    spin.get_delegate().connect_after("activate", lambda _t: GLib.idle_add(leave) and None)
 
 
 class DeckPanel(Gtk.Box):

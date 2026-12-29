@@ -1184,10 +1184,24 @@ def column_menus(app):
     yield from stays_open(inventory_view._column_popover, lambda: inventory_view.popup_column_menu(40, 30))
 
 
+def tempo_popover_keeps_shortcuts(app):
+    """Das Tempo-Fenster am Deck öffnet ohne Fokus im Textfeld (GTK setzt ihn sonst ins erste)."""
+    from gi.repository import Gtk
+    window, strip = app.window("ApplicationWindow"), app.objects("MixView")[0].strips[0]
+    strip._tempo.popup()
+    popover = strip._percent_spin.get_ancestor(Gtk.Popover)
+    yield popover.get_mapped
+    yield lambda: not isinstance(window.get_focus(), Gtk.Editable)
+    until = time.monotonic() + 0.3
+    yield lambda: time.monotonic() > until
+    assert popover.get_mapped() and not isinstance(window.get_focus(), Gtk.Editable)
+    popover.popdown()
+
+
 def bpm_buttons_keep_shortcuts(app):
     """„+“ am BPM-Feld lässt den Fokus, wo er war (sonst schweigen die Tastenkürzel); das Textfeld selbst nimmt ihn."""
     from gi.repository import Gtk
-    from deckpanel import focus_for_typing_only
+    from deckcontrols import focus_for_typing_only
     spin, other = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01), Gtk.Button(label="x")
     focus_for_typing_only(spin)
     box = Gtk.Box()
