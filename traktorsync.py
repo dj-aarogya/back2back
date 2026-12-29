@@ -288,7 +288,9 @@ def _key_format(old):
 
 def location_of(path, root_volume=DEFAULT_ROOT_VOLUME):
     """Dateipfad -> (VOLUME, DIR, FILE) wie in der collection.nml (Gegenstück zu path_from_traktor)."""
-    text = (path or "").replace("\\", "/")
+    text = path or ""
+    if os.sep == "\\" or re.match(r"^[A-Za-z]:\\", text):    # sonst ist „\\“ ein Zeichen im Namen
+        text = text.replace("\\", "/")
     drive = re.match(r"^([A-Za-z]:)/(.*)$", text)
     if drive:
         volume, rest = drive.group(1).upper(), drive.group(2)
