@@ -23,7 +23,7 @@ import analysis
 import beatgrid
 import keys
 import shortcuts
-from deck import CUE_BUTTON_TOLERANCE, JUMP_EPSILON, LOOP_SIZES, MIN_LOOP_SECONDS
+from deck import CUE_AT_TOLERANCE, CUE_BUTTON_TOLERANCE, JUMP_EPSILON, LOOP_SIZES, MIN_LOOP_SECONDS
 from deckcontrols import size_label
 from deckpanel import _hex, fmt_time
 from models import HOT_CUE_COLORS, HOT_CUE_COUNT, MEMORY_CUE_COLOR, MEMORY_CUE_COUNT, Cue
@@ -160,8 +160,8 @@ class GridPage(Gtk.Box):
         self._kind = Gtk.DropDown.new_from_strings(["Cue"] + [f"Loop, {size_label(s)} Beat{'s' if s > 1 else ''}"
                                                                for s in LOOP_SIZES])
         self._kind.set_tooltip_text("Was die Knöpfe daneben an die Linie in der Mitte setzen")
-        self._memory = self._button("Memory", lambda: self._add(-1), "Memory-Cue oder Memory-Loop an die Linie "
-                                    "setzen" + key("memory_add"))
+        self._memory = self._button("Memory", self._on_memory, "Memory-Cue oder Memory-Loop an die Linie "
+                                    "setzen; löschen, wenn die Linie darauf steht" + key("memory_add"))
         self._pads = []
         pads = Gtk.Box()
         pads.add_css_class("linked")
@@ -444,8 +444,8 @@ class GridPage(Gtk.Box):
             self._zoom(ZOOM_STEP if name == "zoom_out" else 1 / ZOOM_STEP)
         elif name == "snap" and self._snap.get_sensitive():
             self._snap.set_active(not self._snap.get_active())
-        elif name == "memory_add" and self._memory.get_sensitive():
-            self._add(-1)
+        elif name == "memory_add":
+            self._on_memory()
         elif name in ("memory_prev", "memory_next"):
             now, starts = self.time(), sorted(cue.start for cue in self.cues if cue.slot < 0)
             if name == "memory_next":
@@ -611,7 +611,7 @@ class GridPage(Gtk.Box):
         for _item, _label, buttons in self._cue_rows:
             for button in buttons:
                 button.set_sensitive(ready)
-        self._memory.set_sensitive(ready and sum(i.cue.slot < 0 for i in self._items) < MEMORY_CUE_COUNT)
+        self._memory.set_sensitive(ready)
         for pad in self._pads:
             pad.set_sensitive(ready)
         self._snap.set_sensitive(bool(self._base_grid))
@@ -699,20 +699,25 @@ class GridPage(Gtk.Box):
             now = max(0.0, beatgrid.nearest_beat(self.grid, now)[0])
         return round(now, 3)
 
+    def _loop_end(self, start):
+        """Ende des links gewählten Loops ab start; None, wenn dort „Cue“ steht."""
+        choice, grid = self._kind.get_selected(), self.grid
+        if not choice:
+            return None
+        beats = LOOP_SIZES[choice - 1]
+        if grid and beats >= 1:
+            return round(beatgrid.time_after_beats(grid, start, beats), 3)
+        return round(start + beats * (beatgrid.period_at(grid, start) if grid else 0.5), 3)      # ohne Raster: 120 BPM
+
     def _add(self, slot):
         """An der Linie setzen, was links gewählt ist; slot -1 = Memory."""
-        start, end, choice = self._here(), None, self._kind.get_selected()
-        if choice:
-            beats, grid = LOOP_SIZES[choice - 1], self.grid
-            if grid and beats >= 1:
-                end = beatgrid.time_after_beats(grid, start, beats)
-            else:                                        # ohne Raster wie im Deck: 120 BPM
-                end = start + beats * (beatgrid.period_at(grid, start) if grid else 0.5)
-            end = round(end, 3)
+        start = self._here()
+        end = self._loop_end(start)
+        if end is not None:
             if self._detail.duration and end > self._detail.duration:
                 self._status.set_text("Der Loop reicht über das Ende des Tracks hinaus.")
                 return
-        kind = "loop" if choice else "cue"
+        kind = "cue" if end is None else "loop"
         if slot < 0 and any(c.slot < 0 and c.kind == kind and abs(c.start - start) < MIN_LOOP_SECONDS
                             and (end is None or abs(c.end - end) < MIN_LOOP_SECONDS) for c in self.cues):
             self._status.set_text("Hier liegt schon ein Memory-Cue.")
@@ -721,6 +726,25 @@ class GridPage(Gtk.Box):
         color = HOT_CUE_COLORS[slot] if slot >= 0 else MEMORY_CUE_COLOR
         self._items.append(_Item(Cue(kind=kind, slot=slot, start=start, end=end, color=color), self._offset))
         self._cues_changed()
+
+    def _on_memory(self):
+        """Wie im Deck: Steht die Linie auf einem Memory-Cue, wird er gelöscht, sonst einer gesetzt. Ist links ein Loop
+        gewählt, zählt nur ein gleich langer."""
+        if self._player.mode != "playing" and self._wanted_at is None:
+            now, end = self.time(), self._loop_end(self._here())
+            there = [i for i in self._items if i.cue.slot < 0
+                     and abs(i.at(self._offset).start - now) < CUE_AT_TOLERANCE]
+            if end is not None:
+                there = [i for i in there if i.cue.end is not None
+                         and abs(i.at(self._offset).end - end) < CUE_AT_TOLERANCE]
+            if there:
+                self._status.set_text("")
+                self._delete(min(there, key=lambda i: i.cue.kind == "loop"))       # zuerst der Cue, dann ein Loop
+                return
+        if sum(i.cue.slot < 0 for i in self._items) >= MEMORY_CUE_COUNT:
+            self._status.set_text(f"Mehr als {MEMORY_CUE_COUNT} Memory-Cues gehen nicht.")
+            return
+        self._add(-1)
 
     def _on_pad(self, slot):
         item = next((i for i in self._items if i.cue.slot == slot), None)

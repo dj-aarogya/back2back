@@ -548,7 +548,14 @@ def grid_page_keys(app):
     page.press("bar_back", "x")
     page.press("beat_forward", "x")
     assert abs(page.time() - 0.6) < 0.001, page.time()
-    page.press("memory_add", "m")
+    for expected in (2, 1, 2):                                      # setzen, löschen, setzen
+        page.press("memory_add", "m")
+        assert sum(c.slot < 0 for c in page.cues) == expected, page.cues
+    page._kind.set_selected(4)                                      # ein Loop an derselben Stelle: beides bleibt
+    for expected in (3, 2):
+        page._memory.emit("clicked")
+        assert sum(c.slot < 0 for c in page.cues) == expected, page.cues
+    page._kind.set_selected(0)
     page.press("hot_cue", "3")
     page.press("hot_cue_delete", "<Shift>1")
     assert sorted((c.slot, c.start) for c in page.cues) == [(-1, 0.6), (-1, 2.1), (2, 0.6)], page.cues
@@ -1044,7 +1051,9 @@ def edit_cues(app):
     page._go(6.1)
     page._kind.set_selected(6)                                      # Loop, 4 Beats
     page._memory.emit("clicked")
-    page._memory.emit("clicked")                                    # dieselbe noch einmal: nein
+    page._memory.emit("clicked")                                    # noch einmal: wieder weg
+    assert len(page.cues) == 3, page.cues
+    page._memory.emit("clicked")
     assert [(c.kind, c.slot, c.start, c.end) for c in page.cues[2:]] == [
         ("cue", 1, 4.1, None), ("loop", -1, 6.1, 8.1)], page.cues
     page._go(19.0)
