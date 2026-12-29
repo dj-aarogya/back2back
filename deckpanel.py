@@ -36,6 +36,30 @@ CUE_LIST_SMALL = 120                # Cue-Listen: etwa drei Zeilen bleiben immer
 CUE_LIST_FULL = 480                 # mehr brauchen acht Zeilen nicht
 
 
+def focus_for_typing_only(spin):
+    """GTK setzt den Fokus auch bei „+“ und „−“ ins Textfeld, und die Tastenkürzel schweigen dann. Er geht danach
+    dorthin zurück, wo er war; auch die Eingabetaste verlässt das Feld."""
+    def leave(target=None):
+        root = spin.get_root()
+        if root is not None and root.get_focus() is not None and root.get_focus().is_ancestor(spin):
+            root.set_focus(target)
+        return GLib.SOURCE_REMOVE
+
+    def pressed(_gesture, _n, x, y):
+        text, at = spin.get_delegate(), spin.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if at is None or at is spin or at is text or at.is_ancestor(text):
+            return
+        before = spin.get_root().get_focus()
+        if before is not None and before.is_ancestor(spin):
+            before = None                                   # war beim Tippen: Der Wert ist mit dem Klick übernommen
+        GLib.idle_add(leave, before, priority=GLib.PRIORITY_HIGH_IDLE)
+
+    click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    click.connect("pressed", pressed)
+    spin.add_controller(click)
+    spin.get_delegate().connect_after("activate", lambda _t: GLib.idle_add(leave) and None)
+
+
 class DeckPanel(Gtk.Box):
     def __init__(self, deck, player):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10,
@@ -84,6 +108,7 @@ class DeckPanel(Gtk.Box):
         self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01)
         self._bpm_spin.set_digits(2)
         self._bpm_spin.connect("value-changed", self._on_bpm_spin)
+        focus_for_typing_only(self._bpm_spin)
         self._grid_mode = Gtk.Label(xalign=0)
         self._grid_mode.add_css_class("dim-label")
         grid_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8,

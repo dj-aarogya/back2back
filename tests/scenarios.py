@@ -1182,3 +1182,35 @@ def column_menus(app):
                                             if source_list.selection.get_item(i).get_item().key == "inventory"))
     yield inventory_view.get_mapped
     yield from stays_open(inventory_view._column_popover, lambda: inventory_view.popup_column_menu(40, 30))
+
+
+def bpm_buttons_keep_shortcuts(app):
+    """„+“ am BPM-Feld lässt den Fokus, wo er war (sonst schweigen die Tastenkürzel); das Textfeld selbst nimmt ihn."""
+    from gi.repository import Gtk
+    from deckpanel import focus_for_typing_only
+    spin, other = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01), Gtk.Button(label="x")
+    focus_for_typing_only(spin)
+    box = Gtk.Box()
+    box.append(other)
+    box.append(spin)
+    window = Gtk.Window(child=box)
+    window.present()
+    yield lambda: spin.get_width() > 0
+    click = next(c for c in spin.observe_controllers() if isinstance(c, Gtk.GestureClick)
+                 and c.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE and c.get_button() == 0)
+    text = spin.get_delegate()
+
+    def press(child):
+        _ok, bounds = child.compute_bounds(spin)
+        click.emit("pressed", 1, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2)
+        spin.grab_focus()                                       # macht GTK bei jedem Klick
+    other.grab_focus()
+    press(spin.get_last_child())
+    yield lambda: window.get_focus() is other
+    press(text)
+    until = time.monotonic() + 0.3
+    yield lambda: time.monotonic() > until
+    assert window.get_focus() is text
+    text.emit("activate")
+    yield lambda: window.get_focus() is not text
+    window.destroy()
