@@ -588,8 +588,10 @@ class TrackEditor(Gtk.Window):
         if sound is not None and not multi:              # beim Blättern ist es jeweils ein anderer Reiter
             names = ("play_pause", "memory_add", "memory_prev", "memory_next", "hot_cue", "hot_cue_delete", "beat_back",
                      "beat_forward", "bar_back", "bar_forward", "snap", "zoom_in", "zoom_out")
-            shortcuts.attach(self, keys_of, {name: lambda key, name=name: self._grid_page.press(name, key)
-                                             for name in names},
+            actions = {name: lambda key, name=name: self._grid_page.press(name, key) for name in names}
+            actions["cue_button"] = (lambda _key: self._grid_page.cue_press(),
+                                     lambda: self._grid_page is not None and self._grid_page.cue_release())
+            shortcuts.attach(self, keys_of, actions,
                              lambda: self._grid_page is not None and self._grid_page.get_mapped())
         if not multi:
             coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)

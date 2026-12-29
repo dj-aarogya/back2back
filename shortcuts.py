@@ -464,7 +464,10 @@ class ShortcutManager:
 
 def attach(window, keys_of, actions, active):
     """Einige Kürzel des Hauptfensters auch in einem anderen Fenster: actions {Aktion: Funktion(Taste)}, nur solange
-    active() gilt und weder ein Textfeld noch eine aufgeklappte Auswahl den Fokus hat."""
+    active() gilt und weder ein Textfeld noch eine aufgeklappte Auswahl den Fokus hat. Für Aktionen aus RAW darf es
+    ein Paar sein: (gedrückt, losgelassen)."""
+    held = {}                                          # Tastencode -> Funktion beim Loslassen (oder None)
+
     def run(function, key):
         focus = window.get_focus()
         if not active() or isinstance(focus, Gtk.Editable) or focus is not None and focus.get_ancestor(Gtk.Popover):
@@ -486,13 +489,30 @@ def attach(window, keys_of, actions, active):
     window.add_controller(controller)
 
     def pressed(controller, keyval, keycode, state):
+        if keycode in held:                            # Tastenwiederholung beim Halten
+            return True
         event = controller.get_current_event()
         layout = event.get_layout() if event is not None and hasattr(event, "get_layout") else 0
         found = slots.get(canon(key_from_event(keyval, keycode, state, layout)))
-        return found is not None and run(*found)
+        if found is None:
+            return False
+        function, key = found
+        press, release = function if isinstance(function, tuple) else (function, None)
+        if not run(press, key):
+            return False
+        held[keycode] = release
+        return True
+
+    def released(*codes):
+        for code in codes:
+            release = held.pop(code, None)
+            if release:
+                release()
     keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
     keys.connect("key-pressed", pressed)
+    keys.connect("key-released", lambda _c, _keyval, keycode, _state: released(keycode))
     window.add_controller(keys)
+    window.connect("notify::is-active", lambda w, _p: w.is_active() or released(*list(held)))
 
 
 # ---------- Fenster ----------

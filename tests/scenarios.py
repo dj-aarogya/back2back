@@ -527,6 +527,22 @@ def grid_page_keys(app):
     page._on_listen()
 
     page._go(1.0)
+    page.cue_press()                                                # neuer Cue-Punkt, bleibt stehen
+    page.cue_release()
+    assert page._player.mode != "playing" and page.time() == 1.1 and len(page.cues) == 2, page.time()
+    page.cue_press()                                                # gehalten: vorhören
+    yield lambda: page._player.mode == "playing" and page.time() > 1.4
+    page.cue_release()
+    assert page._player.mode == "stopped" and page.time() == 1.1
+    page.cue_press()
+    page.press("play_pause", "space")                               # dazu Play: läuft weiter
+    page.cue_release()
+    yield lambda: page._player.mode == "playing" and page.time() > 1.4
+    page.cue_press()                                                # beim Vorhören: zurück zum Cue
+    page.cue_release()
+    assert page._player.mode == "stopped" and page.time() == 1.1
+
+    page._go(1.0)
     page.press("memory_next", "period")
     assert page.time() == 2.1
     page.press("bar_back", "x")

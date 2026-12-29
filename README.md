@@ -77,8 +77,8 @@ verfügbar.
   und Loops landen auf dem nächsten Beat, ein frisch geladener Track steht am ersten Cue.
 - Deck-Leiste unten zum Vorhören, mit Übersicht und zoombarem Ausschnitt der Wellenform
   (Mausrad oder +/−). „Details“ klappt Beatgrid, Loops und Cues zum Bearbeiten auf.
-- Rechtsklick → Eigenschaften → „Raster und Cues“: mit Klick auf den Beats vorhören, Memory Cues, Hot Cues und Loops
-  setzen, benennen und löschen, Raster, Cues und Loops gemeinsam verschieben. Leertaste, M, 1–8 und die Sprungtasten
+- Rechtsklick → Eigenschaften → „Raster und Cues“: mit Metronom vorhören, Memory Cues, Hot Cues und Loops
+  setzen, benennen und löschen, Raster, Cues und Loops gemeinsam verschieben. Leertaste, C, M, 1–8 und die Sprungtasten
   gelten dort wie im Deck; Vorhören hält laufende Decks an. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
   er unter „Abgleich → Dateien → Raster prüfen“.
 - Liegt die Analyse daneben: im Deck „Rückgängig“ (Strg+Z) für Raster, Tempo und Tonart, später und für mehrere Tracks
