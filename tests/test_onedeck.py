@@ -35,7 +35,7 @@ class OneDeck(unittest.TestCase):
             gaps.append(buffer.has_flags(Gst.BufferFlags.GAP))
             return Gst.PadProbeReturn.OK
 
-        # hinter dem Mixer, nach _clear_gap
+        # hinter dem Mixer
         pad = engine.mixer.get_static_pad("src").get_peer().get_parent_element().get_static_pad("src")
         pad.add_probe(Gst.PadProbeType.EVENT_FLUSH, lambda *_: flushes.append(1) or Gst.PadProbeReturn.OK)
         pad.add_probe(Gst.PadProbeType.BUFFER, buffers)

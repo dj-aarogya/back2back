@@ -224,8 +224,11 @@ class Engine:
         # Ein stiller Eingang, der immer läuft. Ohne ihn wäre ein einzelnes Deck der einzige aktive: Der Mixer
         # reichte jeden Sprung (Flush) bis zum Audiogerät durch, leerte dessen Vorrat (rund 0,25 s Stille), und
         # nach dem Anlaufen ging die Uhr des Geräts nach – Sekunden später sprang es noch einmal (Knacken)
+        # Fast stumm (-200 dB) statt wave=silence: Reine Stille trüge die Marke „Lücke“, und der Ausgang gäbe sie
+        # nicht weiter, sein Vorrat liefe leer. Sie erst hinter dem Mixer zu entfernen (_clear_gap) hieße, dass
+        # dort jeder Puffer auf Python wartet
         silence = Gst.parse_bin_from_description(
-            f"audiotestsrc is-live={live} wave=silence samplesperbuffer=480 ! capsfilter caps={CAPS}", True)
+            f"audiotestsrc is-live={live} wave=sine volume=1e-10 samplesperbuffer=480 ! capsfilter caps={CAPS}", True)
         if mixer.find_property("ignore-inactive-pads") is not None:
             mixer.set_property("ignore-inactive-pads", True)
         # Spielraum: wartet der Mixer kurz auf ein Deck (Pause, Sprung), kommt die Ausgabe
@@ -253,7 +256,8 @@ class Engine:
         pace.link(sink)
         pipeline.add(silence)
         silence.link(mixer)
-        capsfilter.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._clear_gap)
+        if sys.platform == "win32":
+            capsfilter.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._clear_gap)
         bus = pipeline.get_bus()
         bus.add_signal_watch()
         # „Segment fertig“ (Ende einer Schleife) kommt nicht über den Bus: die Pipeline fasst diese
@@ -272,7 +276,7 @@ class Engine:
 
     @staticmethod
     def _clear_gap(_pad, info):
-        """Stille des Mixers als normalen Ton weitergeben (zuerst unter Windows aufgefallen). Bei einem
+        """Windows: Stille des Mixers als normalen Ton weitergeben. Bei einem
         als Lücke (GAP) markierten Puffer wartet der Ausgang, bis die Lücke zu hören wäre, und der ganze
         Vorrat ist verbraucht. Was danach kommt, ist zu spät; der Mixer holt hastig auf, findet dabei am
         Deck noch keine Daten und gibt die nächste Lücke aus: Von der Wiedergabe blieben nur Bruchstücke."""
