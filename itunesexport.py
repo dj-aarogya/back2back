@@ -2,7 +2,9 @@
 
 Vor allem für Mixxx: Dessen eigene Playlists kennen keine Ordner, seine iTunes-Verknüpfung schon. Aufbau wie die XML
 von iTunes; Mixxx liest der Reihe nach und braucht darum Name und Nummer vor den Einträgen und jeden Ordner vor
-seinem Inhalt. Ganze Zahlen sind im Format vorgeschrieben, auch bei den BPM.
+seinem Inhalt.
+
+Ohne BPM: Das Format kennt nur ganze Zahlen, und Mixxx legte neue Tracks damit samt falschem Beatgrid an.
 
 Geschrieben wird immer FILENAME im gewählten Ordner, und nur, wenn dort keine fremde Datei liegt (MARK am Ende).
 """
@@ -79,7 +81,7 @@ def _track(track):
         "Track ID": track.id, "Name": track.title, "Artist": track.artist, "Album Artist": track.album_artist,
         "Album": track.album, "Genre": track.genre.replace(";", ","), "Total Time": int(track.duration) * 1000,
         "Disc Number": disc, "Track Number": number, "Year": int(year) if year.isascii() and year.isdigit() else 0,
-        "BPM": round(track.bpm), "Date Added": _date(track.date_added), "Comments": track.comment,
+        "Date Added": _date(track.date_added), "Comments": track.comment,
         "Rating": track.rating * 20, "Compilation": track.compilation, "Loved": track.favorite,
         "Persistent ID": _persistent_id("track " + track.uid), "Track Type": "File",
         "Location": Path(os.path.abspath(track.path)).as_uri()}

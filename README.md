@@ -189,7 +189,8 @@ verfügbar.
 - **Playlists (iTunes-XML)**: ausgewählte Listen samt Ordnern in eine Datei im Format von iTunes, auf Wunsch nach
   Änderungen automatisch. Gedacht für Mixxx, dessen eigene Playlists keine Ordner kennen: dort Rechtsklick auf
   „iTunes“ → „Bibliothek auswählen …“ und die Datei „Back2Back iTunes.xml“ wählen. Die Listen sind in Mixxx nur lesbar, und
-  es liest die Datei einmal je Programmstart. Beatgrids und Cues überträgt weiter der Abgleich mit Mixxx.
+  es liest die Datei einmal je Programmstart. BPM, Beatgrids und Cues überträgt weiter der Abgleich mit Mixxx (das
+  Format kennt nur gerundete BPM, darum fehlen sie).
 - **Etiketten drucken** mit wählbaren Spalten, Vorlagen und Album-Etiketten je Exemplar.
   Zu lange Texte werden mit automatisch gekürzt.
 

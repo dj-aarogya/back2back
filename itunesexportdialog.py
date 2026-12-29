@@ -55,8 +55,8 @@ class ItunesExportWindow(Gtk.Window):
         self._auto = Gtk.CheckButton(label="Nach Änderungen automatisch aktualisieren",
                                      active=bool(settings.get(ie.AUTO_SETTING, False)))
         box.append(self._auto)
-        note = _label("Neue Tracks zuerst mit Mixxx abgleichen, dann haben sie dort schon Beatgrid und Cues: "
-                      "Über diese Datei kommen nur Titel, Interpret, Album, Jahr, Genre und gerundete BPM.")
+        note = _label("Die BPM stehen nicht in der Datei, weil das Format sie nur gerundet kennt. Neue Tracks am besten zuerst "
+                      "mit Mixxx abgleichen, dann haben sie dort schon Tempo, Beatgrid und Cues.")
         note.add_css_class("dim-label")
         box.append(note)
         self._status = _label(selectable=True)

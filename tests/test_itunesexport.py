@@ -75,6 +75,7 @@ class ItunesExport(unittest.TestCase):
 
         data = externalsync.read_itunes(report["path"])         # Hin und zurück
         first = data.records[1]
+        self.assertEqual(first.bpm, 0)                          # gerundet wären sie falsch
         self.assertEqual((first.title, first.artist, first.path, first.rating, first.favorite, first.date_added),
                          ("Käse & <Brot>", "ÄB", "/Musik/ä b#1%.mp3", 4, True, "2022-11-05"))
         self.assertEqual(externalsync.playlist_nodes(data, {1: 1, 2: 2})[0], {
