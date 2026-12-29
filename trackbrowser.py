@@ -14,7 +14,7 @@ import shortcuts
 import tips
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH, refresh_decks
 from searchresults import SearchResults
-from dnd import DropIndicator, enable_header_drag, make_popover, popup_at, row_of, set_drag_card, text_drop_target
+from dnd import DropIndicator, check_list, enable_header_drag, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMAT_LABELS, FORMATS, RATING_MAX, TRACK_COLORS,
                     GENRE_SEPARATOR, Copy, Track, color_label, format_bpm, format_rating, normalize_genres,
                     normalize_rating, parse_genres)
@@ -652,7 +652,8 @@ class TrackBrowser(Gtk.Paned):
             check.connect("toggled", lambda c, attr=attr: self.set_column_visible(
                 attr, c.get_active()))
             self._column_checks[attr] = check
-            box.append(check)
+        self._column_list = check_list(list(self._column_checks.values()), columns=3)
+        box.append(self._column_list)
 
         show_all = Gtk.Button(label="Alle einblenden")
         show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
@@ -720,7 +721,7 @@ class TrackBrowser(Gtk.Paned):
     def _popup_column_menu(self, x, y):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-        popup_at(self._popovers["columns"], rect)
+        popup_at(self._popovers["columns"], rect, self._column_list)
 
     # ---------- Suche ----------
     def _global_results(self):
@@ -982,7 +983,8 @@ class TrackBrowser(Gtk.Paned):
             check = Gtk.CheckButton(label=title, active=attr in self._shown_filters)
             check.connect("toggled", lambda c, attr=attr: self._toggle_filter(attr, c.get_active()))
             self._filter_checks[attr] = check
-            box.append(check)
+        listed = check_list(list(self._filter_checks.values()))
+        box.append(listed)
         standard = Gtk.Button(label="Standard")
         standard.connect("clicked", lambda b: self.set_shown_filters(DEFAULT_FILTERS))
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
@@ -993,17 +995,20 @@ class TrackBrowser(Gtk.Paned):
         popover = Gtk.Popover(child=box, has_arrow=False, halign=Gtk.Align.START)
         popover.set_parent(area)
         done.connect("clicked", lambda b: popover.popdown())
-        self._filter_popover = popover
+        self._filter_popover, self._filter_list = popover, listed
 
         def pressed(gesture, _n, x, y):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-            rect = Gdk.Rectangle()
-            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-            popup_at(popover, rect)
+            self._popup_filter_menu(x, y)
         click = Gtk.GestureClick(button=3)
         click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         click.connect("pressed", pressed)
         area.add_controller(click)
+
+    def _popup_filter_menu(self, x, y):
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popup_at(self._filter_popover, rect, self._filter_list)
 
     # ---------- Zustand der Track-Tabelle (für die Einstellungen) ----------
     def table_state(self):

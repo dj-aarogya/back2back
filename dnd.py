@@ -2,9 +2,11 @@
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gtk, Gdk, GLib, GObject, Pango
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gtk, Gdk, GLib, GObject, Graphene, Pango
 
 ACCENT = "#3584e4"
+POPOVER_EDGE = 30                   # Rand und Schatten eines Popovers samt etwas Luft
 
 CSS = f"""
 /* Das Theme zeichnet Drop-Ziele von sich aus mit einem Rahmen (:drop(active)), hier also um
@@ -110,20 +112,41 @@ def _fit_short_menu(widget):
     return False
 
 
-def popup_at(popover, rect):
+def popup_at(popover, rect, shrink=None):
     """Zeigt das Popover an der Stelle rect (Gdk.Rectangle in Koordinaten seines Elternwidgets).
 
     Der Aufruf erfolgt erst im Leerlauf, also nachdem GTK die Mausereignisse des Klicks (Auswahl,
     Fokus, Gesten der Liste) fertig verarbeitet hat. Öffnet man das Popover mitten im Ereignis,
     kann GTK den "aktiv"-Zustand von Widgets nicht sauber verbuchen ("Broken accounting of
     active state").
+
+    shrink: Gtk.ScrolledWindow im Popover, der bei wenig Platz niedriger wird. Ist ein Popover zu hoch für den Platz
+    über oder unter der Stelle, schließt GTK es sofort wieder, ohne Meldung.
     """
     def show():
+        if shrink is not None:
+            root = popover.get_parent().get_root()
+            ok, point = popover.get_parent().compute_point(root, Graphene.Point().init(rect.x, rect.y))
+            space = max(point.y, root.get_height() - point.y) if ok else root.get_height() / 2
+            vertical = Gtk.Orientation.VERTICAL
+            shrink.set_max_content_height(-1)
+            rest = popover.get_child().measure(vertical, -1)[1] - shrink.measure(vertical, -1)[1]
+            shrink.set_max_content_height(max(int(space) - rest - POPOVER_EDGE, 60))
         popover.set_pointing_to(rect)
         popover.popup()
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(show, priority=GLib.PRIORITY_HIGH_IDLE)        # vor dem Zeichnen (siehe audioengine.NOTIFY)
+
+
+def check_list(checks, columns=1):
+    """Haken für ein Popover in Spalten, von oben nach unten gelesen; als shrink für popup_at."""
+    grid = Gtk.Grid(column_spacing=18)
+    rows = -(-len(checks) // columns)
+    for i, check in enumerate(checks):
+        grid.attach(check, i // rows, i % rows, 1, 1)
+    return Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                              propagate_natural_width=True)
 
 
 def enable_header_drag(view, fill=None):

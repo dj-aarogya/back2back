@@ -16,7 +16,7 @@ import tips
 import coverinput
 import covers
 from coverstrip import CoverStrip, STRIP_WIDTH
-from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
+from dnd import check_list, enable_header_drag, make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
 from sourcelist import INVENTORY_DND_PREFIX
 
@@ -371,7 +371,8 @@ class InventoryView(Gtk.Box):
             check = Gtk.CheckButton(label=title, active=key in self._shown)
             check.connect("toggled", lambda c, key=key: self.set_column_visible(key, c.get_active()))
             self._column_checks[key] = check
-            box.append(check)
+        self._column_list = check_list(list(self._column_checks.values()), columns=2)
+        box.append(self._column_list)
         show_all = Gtk.Button(label="Alle einblenden")
         show_all.connect("clicked", lambda _b: [c.set_active(True) for c in self._column_checks.values()])
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
@@ -420,7 +421,7 @@ class InventoryView(Gtk.Box):
     def popup_column_menu(self, x, y):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-        popup_at(self._column_popover, rect)
+        popup_at(self._column_popover, rect, self._column_list)
 
     def _on_filter_changed(self, *_a):
         self._fmt = inventory.FORMAT_FILTERS[self._fmt_drop.get_selected()][0]

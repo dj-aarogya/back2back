@@ -136,6 +136,9 @@ class Scenarios(unittest.TestCase):
     def test_empty_deck(self):
         self.play("empty_deck")
 
+    def test_column_menus(self):
+        self.play("column_menus")
+
     def test_slow_drawing(self):
         self.play("slow_drawing")
 

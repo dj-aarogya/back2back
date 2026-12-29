@@ -1155,3 +1155,30 @@ def empty_deck(app):
     yield lambda: view.strips[0].player.position() > 0.2
     view.strips[0].deck.play_pause()
     assert view.strips[0].player.mode == "paused"
+
+
+def column_menus(app):
+    """Spalten- und Filtermenü passen auf den Bildschirm: Zu hohe Popover schließt GTK sofort wieder."""
+    import theme
+    browser, inventory_view = app.objects("TrackBrowser")[0], app.objects("InventoryView")[0]
+
+    def stays_open(popover, open_it):
+        open_it()
+        yield popover.get_mapped
+        until = time.monotonic() + 0.5
+        yield lambda: time.monotonic() > until
+        assert popover.get_mapped(), "Menü ging gleich wieder zu"
+        popover.popdown()
+        yield lambda: not popover.get_mapped()
+
+    app.window("ApplicationWindow").set_default_size(1200, 700)
+    for scale in (100, 160):
+        theme.set_text_scale(scale)
+        yield from stays_open(browser._popovers["columns"], lambda: browser._popup_column_menu(40, 30))
+        yield from stays_open(browser._filter_popover, lambda: browser._popup_filter_menu(40, 30))
+    theme.set_text_scale(100)
+    source_list = app.objects("SourceList")[0]
+    source_list.selection.set_selected(next(i for i in range(source_list.selection.get_n_items())
+                                            if source_list.selection.get_item(i).get_item().key == "inventory"))
+    yield inventory_view.get_mapped
+    yield from stays_open(inventory_view._column_popover, lambda: inventory_view.popup_column_menu(40, 30))
