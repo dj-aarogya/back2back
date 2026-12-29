@@ -26,13 +26,11 @@ import minidecks
 from deckcontrols import DeckControls
 from dnd import text_drop_target
 import tips
-from waveform import WaveformView
+from waveform import WaveformView, zoom_on_scroll
 
 NAMES = ("A", "B")
 WINDOW = 8.0                    # Sekunden im Ausschnitt der Spuren (Standard)
 ZOOM_RANGE = (2.0, 30.0)        # so weit lässt sich der Ausschnitt zoomen (Sekunden)
-ZOOM_STEP = 1.25                # Faktor je Raste / Tastendruck
-TOUCHPAD_PIXELS_PER_STEP = 40   # Touchpad: so viel Wischstrecke ergibt eine Zoomstufe
 PITCH_RANGES = (8, 16)          # Bereiche des Pitch-Faders in Prozent
 PITCH_LIMIT = 50                # Tempo höchstens so viel % schneller/langsamer (Eingabe, Sync)
 NUDGE = 0.04                    # Anschieben/Abbremsen: so viel schneller/langsamer, solange gedrückt
@@ -216,13 +214,11 @@ class DeckStrip(Gtk.Box):
             view.connect("seek-requested", lambda _v, t: self.seek(t))
             view.connect("scrub-changed", self._on_scrub)
         self.view.connect("step-requested", self._on_step)
-        # Strg+Mausrad auf der Wellenform zoomt den Ausschnitt (beide Decks gemeinsam)
         self.view.playing = lambda: self.player.mode == "playing"
         self.view.set_tooltip_text("Klick: Beat vor/zurück (Umschalt: Takt) · Ziehen: verschieben · "
-                                   "Rechtsklick: hierhin · +/− oder Strg+Mausrad: zoomen")
-        zoom = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
-        zoom.connect("scroll", self._on_zoom_scroll, on_zoom)
-        self.view.add_controller(zoom)
+                                   "Rechtsklick: hierhin · +/− oder Mausrad: zoomen")
+        if on_zoom is not None:                  # beide Decks gemeinsam
+            zoom_on_scroll(self.view, on_zoom)
         waves = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
         for widget in ((self.view, self.overview) if index else (self.overview, self.view)):
             waves.append(widget)
@@ -393,21 +389,6 @@ class DeckStrip(Gtk.Box):
             return
         self.set_percent((spin.get_value() / bpm - 1.0) * 100.0)
         self._sync_bpm_spin()
-
-    def _on_zoom_scroll(self, controller, _dx, dy, on_zoom):
-        if on_zoom is None or not controller.get_current_event_state() & (
-                Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK):          # Strg, Mac: auch ⌘
-            return False
-        # Mausrad: eine Stufe je Raste (feine Räder melden Bruchteile). Touchpad: stufenlos nach
-        # Wischstrecke, sonst zoomt jedes der vielen kleinen Ereignisse eine volle Stufe
-        if controller.get_unit() == Gdk.ScrollUnit.SURFACE:
-            steps = dy / TOUCHPAD_PIXELS_PER_STEP
-        else:
-            steps = dy
-        steps = max(-2.0, min(2.0, steps))
-        if steps:
-            on_zoom(ZOOM_STEP ** steps)                             # nach unten: mehr Zeit sehen
-        return True
 
     def set_window(self, seconds):
         """Ausschnitt in Echtzeit-Sekunden. Gezeigt wird entsprechend mehr oder weniger vom Track,

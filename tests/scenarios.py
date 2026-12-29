@@ -479,6 +479,29 @@ def sync_over_tempo_change(app):
     assert abs(seen[-1] - (150 / 142 * 100 - 100)) < 0.1, seen[-1]
 
 
+def _wheels(widget):
+    from gi.repository import Gtk
+    return [c for c in widget.observe_controllers() if isinstance(c, Gtk.EventControllerScroll)]
+
+
+def downbeat_here(app):
+    """„Takt 1 hier“ legt Beat und Taktanfang genau an die Abspielposition, auch mit Einrasten und ohne Raster."""
+    strip, track = app.objects("MixView")[0].strips[0], app.library[1]
+    deck, times = strip.deck, [3.13]
+    strip.player.load_track(track)
+    yield lambda: strip.player.track is track
+    deck.time = lambda: times[0]
+    for grid, bpm in (({"bpm": 120.0, "offset": 0.1, "downbeat": 0}, 120.0), (None, 99.0)):
+        for snap in (True, False):
+            track.grid, deck.snap = grid and dict(grid), snap
+            deck.downbeat_here(99.0)
+            time_n, index = beatgrid.nearest_beat(track.grid, 3.13)
+            assert abs(time_n - 3.13) < 0.001 and beatgrid.bar_position(track.grid, index) == 0, track.grid
+            assert track.grid["bpm"] == bpm
+            deck.undo()
+            assert track.grid == grid, track.grid
+
+
 def grid_page(app):
     """Andere Audiodatei: Hinweis, Liste „Raster prüfen“, im Reiter gemeinsam verschieben und anhören."""
     from gi.repository import Gtk
@@ -541,8 +564,16 @@ def grid_page(app):
     page._on_listen()
     assert page._player.mode == "stopped"
 
+    assert page._tempo.get_text() == "120,00 BPM" and page._loop_hint.get_visible(), page._tempo.get_text()
+    page._base_grid["bpm"] = 60.0
     page._on_analyze()                                              # findet dieselbe Stelle; Cues bleiben
     yield lambda: page.analyzed
+    assert page._tempo.get_text().startswith("120,"), page._tempo.get_text()
+    for view in (page._detail, app.objects("MixView")[0].strips[0].view):       # Mausrad ohne Strg
+        size = view.window
+        for dy, compare in ((-1.0, size.__gt__), (1.0, lambda now, size=size: abs(now - size) < 0.01)):
+            _wheels(view)[0].emit("scroll", 0.0, dy)
+            assert compare(view.window), (size, view.window)
     assert abs(page.grid["bpm"] - 120) < 0.1 and abs(beatgrid.nearest_beat(page.grid, 5.35)[0] - 5.35) < 0.012, page.grid
     assert page.cues[0].start == 0.35
     window._save_and_open()

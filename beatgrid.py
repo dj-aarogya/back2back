@@ -151,13 +151,6 @@ def with_bpm(grid, new_bpm, anchor_time):
             "downbeat": (m - pos) % BEATS_PER_BAR}
 
 
-def with_beat_at(grid, t):
-    """Raster so verschieben, dass bei t ein Beat liegt (Tempo bleibt; dynamisch -> konstant)."""
-    p = period(grid)
-    new = {"bpm": grid["bpm"], "offset": round(t % p, 4), "downbeat": grid.get("downbeat", 0)}
-    return new
-
-
 def with_downbeat_at(grid, t):
     """Der Beat, der t am nächsten liegt, wird Taktanfang."""
     nearest = nearest_beat(grid, t)

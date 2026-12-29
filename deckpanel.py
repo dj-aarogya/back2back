@@ -108,8 +108,7 @@ class DeckPanel(Gtk.Box):
             self._button("−1 ms", lambda: self.deck.nudge(-0.001)),
             self._button("+1 ms", lambda: self.deck.nudge(0.001)),
             self._button("+10 ms", lambda: self.deck.nudge(0.010)),
-            self._button("Beat hier", lambda: self.deck.beat_here(self._bpm_spin.get_value())),
-            self._button("Takt 1 hier", lambda: self.deck.downbeat_here())))
+            self._button("Takt 1 hier", lambda: self.deck.downbeat_here(self._bpm_spin.get_value()))))
         # Beatgrid und Tonart braucht man vor allem anfangs: ganz unten, nach Loops und Cues
         grid_frame = Gtk.Frame(label="Beatgrid und Tonart", child=grid_box)
 
