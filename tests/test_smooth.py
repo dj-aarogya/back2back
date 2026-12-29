@@ -1,9 +1,12 @@
 """Speichern in kleinen Stücken (smooth.write_json), damit der Ton dabei weiterläuft."""
 import io
 import json
+import os
+import tempfile
 import unittest
 
 import smooth
+import storage
 
 
 class Pieces(io.BytesIO):
@@ -44,6 +47,21 @@ class WriteJson(unittest.TestCase):
         _back, longest = written(data)
         self.assertLess(longest, 3 * smooth.JSON_CHUNK)
         self.assertEqual(data, {})
+
+
+class Background(unittest.TestCase):
+    def test_finish_reports(self):
+        """finish() wartet und meldet den Fehler; ein gelungenes Speichern danach erledigt ihn."""
+        with tempfile.TemporaryDirectory() as folder:
+            saver = storage.BackgroundSaver()
+            saver.save(os.path.join(folder, "fehlt", "x.json"), {"a": 1})
+            with self.assertRaises(OSError):
+                saver.finish()
+            path = os.path.join(folder, "x.json")
+            saver.save(path, {"a": 1})
+            saver.finish()
+            with open(path, encoding="utf-8") as file:
+                self.assertEqual(json.load(file), {"a": 1})
 
 
 if __name__ == "__main__":

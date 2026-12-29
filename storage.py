@@ -107,6 +107,7 @@ def save(path, library, sidebar, settings=None):
     data = snapshot(library, sidebar, settings)
     background.wait()
     write(path, data)
+    background.error = None                # ein früherer Fehler im Hintergrund ist damit erledigt
 
 
 class BackgroundSaver:
@@ -154,6 +155,13 @@ class BackgroundSaver:
             self._wait()
         finally:
             self._hurry = False
+
+    def finish(self):
+        """Aus einem anderen Thread: warten, bis alles geschrieben ist; wirft den Fehler (OSError), wenn es nicht
+        ging. Der Hauptthread läuft dabei weiter, auch wenn die Festplatte lange braucht."""
+        self._wait()
+        if self.error is not None:
+            raise self.error
 
     def _wait(self):
         while True:

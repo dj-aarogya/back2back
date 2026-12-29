@@ -109,10 +109,9 @@ class PlayerBar(Gtk.Box):
         "loop-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
-    def __init__(self, default_track=None):
+    def __init__(self):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6,
                          margin_start=12, margin_end=12)
-        self._default_track = default_track     # Funktion: Track für "Abspielen" ohne Titel
         self.track = None
         self._loaded_path = None                # Datei von track beim Laden (track.path kann sich ändern)
         self._channel = None                    # Zweig in der gemeinsamen Engine
@@ -562,11 +561,11 @@ class PlayerBar(Gtk.Box):
         return True
 
     def toggle(self):
-        """Abspielen / Pause. Ohne geladenen Titel wird der markierte (sonst erste) gespielt."""
-        if self.track is None or self._channel is None:
-            track = self.track or (self._default_track() if self._default_track else None)
-            if track is not None:
-                self.play_track(track)
+        """Abspielen / Pause. Ohne geladenen Track geschieht nichts."""
+        if self.track is None:
+            return
+        if self._channel is None:
+            self.play_track(self.track)
             return
         if self._mode == "playing":
             self._channel.pause()

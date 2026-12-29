@@ -1261,13 +1261,6 @@ class TrackBrowser(Gtk.Paned):
         bits = self.selection.get_selection()
         return [self.selection.get_item(bits.get_nth(i)) for i in range(bits.get_size())]
 
-    def current_track(self):
-        """Erster markierter Track, sonst die erste Zeile (für den Abspielen-Knopf)."""
-        tracks = self._selected_tracks()
-        if tracks:
-            return tracks[0]
-        return self.selection.get_item(0)
-
     # ---------- Drag & Drop ----------
     def _on_view_drag_prepare(self, source, x, y):
         _widget, list_item = self._row_at(x, y)

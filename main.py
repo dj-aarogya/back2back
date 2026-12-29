@@ -179,7 +179,7 @@ def on_activate(app):
 
     suggest.use(library.values)
     browser = TrackBrowser(library)
-    player = PlayerBar(default_track=browser.current_track)
+    player = PlayerBar()
     player.set_volume(settings.get("volume", 80))
     player.set_muted(settings.get("muted", False))
     set_latency_mode(settings.get(LATENCY_SETTING, "normal"))
@@ -189,7 +189,7 @@ def on_activate(app):
     # Deck B (zum Vorbereiten von Übergängen): Lautstärke, Stummschaltung und Ausgabegerät wie
     # Deck A, gemischt wird mit dem Crossfader. Die Player dienen nur als Wiedergabe; bedient werden
     # sie über die Deck-Leiste (mixview), ohne numpy/Cairo über die Leiste von Player A.
-    player_b = PlayerBar(default_track=browser.current_track)
+    player_b = PlayerBar()
     player_b.set_volume(player.volume)
     player_b.set_muted(player.muted)
     player_b.set_output_device(settings.get(DEVICE_SETTING, ""))
@@ -359,6 +359,15 @@ def on_activate(app):
             GLib.source_remove(pending["id"])
             pending["id"] = 0
         storage.save(DATA_FILE, library, sl, settings)
+
+    def save_ahead():
+        """Stand festhalten und im Hintergrund schreiben. Was erst danach geschehen darf, läuft in einem eigenen
+        Thread und beginnt mit storage.background.finish(): Auf eine beschäftigte Festplatte kann das Umbenennen
+        der Datei Sekunden warten, das Fenster stünde so lange."""
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+            pending["id"] = 0
+        storage.save_in_background(DATA_FILE, library, sl, settings)
 
     def save_edit():
         """Von Hand Bearbeitetes gleich im Hintergrund sichern, bevor die Ansicht neu aufgebaut wird: Es
@@ -736,6 +745,11 @@ def on_activate(app):
         if pending["id"]:
             GLib.source_remove(pending["id"])
         do_save()
+        return copy_backup()
+
+    def copy_backup():
+        """Kopie der zuletzt gespeicherten Datenbank (auch aus einem anderen Thread, nach save_ahead)."""
+        storage.background.finish()
         folder = backup_folder
         os.makedirs(folder, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1111,15 +1125,13 @@ def on_activate(app):
         if side["running"]():
             show_info("Abgleich abgebrochen", f"{name} läuft. Bitte {name} beenden und erneut abgleichen.")
             return
-        try:
-            backup = make_backup()
-        except OSError as err:
-            show_info("Abgleich abgebrochen", f"Die Sicherung ist fehlgeschlagen: {err}")
-            return
+        save_ahead()
         title, state = f"Mit {name} abgleichen", {}
 
         # Hintergrund: Sicherung und Audiodateien; bis hierher ist nichts geändert, Abbrechen also möglich
         def read(progress, cancelled):
+            progress("Sichere die Mediathek …", None)
+            state["backup"] = copy_backup()
             progress(f"Sichere die Daten von {name} …", None)
             return side["backup"](base), mixxxsync.read_files(plan, side["backend"], progress, cancelled)
 
@@ -1162,7 +1174,7 @@ def on_activate(app):
                 sl.sync_tree(folder, nodes)
 
         def written(_result, error):
-            job, their_backup = state["job"], state["their_backup"]
+            job, backup, their_backup = state["job"], state["backup"], state["their_backup"]
             if error is not None:
                 library_changed()
                 show_info(f"Abgleich mit {name} fehlgeschlagen",
@@ -1195,12 +1207,9 @@ def on_activate(app):
 
             def save_state(progress, _cancelled):
                 progress("Speichere den Stand des Abgleichs …", None)
+                storage.background.finish()                     # erst die Mediathek, dann der Stand
                 mixxxsync.save_base(side["base_file"], new_base)
-            try:
-                save_now()                                      # erst die Mediathek, dann der Stand
-            except OSError as err:
-                finished(None, err)
-                return
+            save_ahead()
             busy.run(title, save_state, finished, cancellable=False)
 
         busy.run(title, read, was_read)
@@ -1600,16 +1609,15 @@ def on_activate(app):
 
     def clean_import_folder(copied, seen, lines, report):
         """Übernommene Dateien in den Papierkorb legen; vorher ist die Mediathek mit den Kopien gesichert."""
-        try:
-            save_now()
-        except OSError as err:
-            lines.append(f"Nicht aufgeräumt, weil das Sichern der Mediathek fehlschlug: {err}")
-            report()
-            return
+        save_ahead()
         places = importfolder.sources(settings)
         taking["busy"] = True
 
         def work(progress, _cancelled):
+            try:
+                storage.background.finish()
+            except OSError as err:
+                raise OSError(f"Das Sichern der Mediathek schlug fehl ({err}), alle Dateien bleiben liegen") from err
             progress("Lege übernommene Dateien in den Papierkorb …", None)
             return importfolder.clean_up([(source, dest) for _t, source, dest in copied], places)
 
@@ -2067,11 +2075,16 @@ def on_activate(app):
                     track.favorite, track.rating = fav, stars
         library_changed()
         if ratings:
-            try:
-                save_now()                                      # erst die Mediathek, dann der Stand
+            def save_state(progress, _cancelled):
+                progress("Speichere den Stand des Abgleichs …", None)
+                storage.background.finish()                     # erst die Mediathek, dann der Stand
                 save_navidrome_state(key, ratings["base"])
-            except OSError as err:
-                print("Mediathek oder Stand des Navidrome-Abgleichs nicht gespeichert:", err)
+
+            def saved(_result, error):
+                if error is not None:
+                    print("Mediathek oder Stand des Navidrome-Abgleichs nicht gespeichert:", error)
+            save_ahead()
+            busy.run("Mit Navidrome abgleichen", save_state, saved, cancellable=False)
 
     def auto_navidrome(announce=False):
         """Automatischer Abgleich mit der gemerkten Auswahl, ohne Fenster. Ist der Server nicht

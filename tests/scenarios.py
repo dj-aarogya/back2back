@@ -2,7 +2,10 @@
 import io
 import json
 import os
+import threading
 import time
+
+from gi.repository import GLib
 
 import beatgrid
 import busy
@@ -599,7 +602,18 @@ def _wait_for(cancelled):
 
 
 def auto_mixxx(app):
-    """Erster Abgleich mit Mixxx beim Start: Das Lesen der Dateien dauert, das Fenster lebt und zeigt es."""
+    """Erster Abgleich mit Mixxx beim Start: Das Lesen der Dateien dauert, das Fenster lebt und zeigt es,
+    auch wenn die Festplatte beim Speichern der Mediathek auf sich warten lässt."""
+    import storage
+    beats, waits, replace = [time.monotonic()], [], os.replace
+
+    def slow_disk(source, target):
+        if str(target).endswith("library.json"):
+            waits.append(threading.current_thread() is threading.main_thread())
+            time.sleep(1.2)
+        replace(source, target)
+    storage.os.replace = slow_disk
+    GLib.timeout_add(20, lambda: beats.append(time.monotonic()) or True)
     import mixxxdb
     quick, done = mixxxdb.audio_info, []
 
@@ -613,6 +627,9 @@ def auto_mixxx(app):
     yield lambda: len(mixxxdb.read(app.path("mixxxdb.sqlite")).tracks) == 2
     yield lambda: app.library[1].rating == 4 and _saved(app)[1].get("rating") == 4
     yield lambda: os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    os.replace = replace
+    assert waits and not any(waits), waits           # nie im Hauptthread
+    assert max(after - before for before, after in zip(beats[1:], beats[2:])) < 1.0
 
 
 def edit_is_saved(app):
@@ -1022,3 +1039,18 @@ def deck_settings_wait(app):
     assert strip.player.mode == "playing" and saved() is not False
     strip.player.toggle()
     yield lambda: saved() is False
+
+
+def empty_deck(app):
+    """Abspielen ohne geladenen Track startet nichts, auch wenn in der Tabelle einer markiert ist."""
+    view = app.objects("MixView")[0]
+    app.objects("TrackBrowser")[0].selection.select_item(0, True)
+    for strip in view.strips:
+        strip.deck.play_pause()
+    until = time.monotonic() + 1
+    yield lambda: time.monotonic() > until
+    assert all(strip.player.track is None and strip.player.mode != "playing" for strip in view.strips)
+    view.strips[0].player.play_track(app.library[1])
+    yield lambda: view.strips[0].player.position() > 0.2
+    view.strips[0].deck.play_pause()
+    assert view.strips[0].player.mode == "paused"
