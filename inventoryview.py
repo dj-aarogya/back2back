@@ -147,11 +147,13 @@ class InventoryView(Gtk.Box):
         self.view.add_css_class("data-table")
         self.selection = Gtk.MultiSelection(model=self._store)
         self.view.set_model(self.selection)
+        self._bound = {}                     # (Zelle, Spalte) -> Text der Spalte; nur was gerade angelegt ist
         self._columns = {}
         for key, title, text, sort_key, _vis in COLUMNS:
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._setup_cell, key, text)
             factory.connect("bind", self._bind_cell, key, text)
+            factory.connect("unbind", lambda _f, list_item, key=key: self._bound.pop((list_item, key), None))
             column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True,
                                           visible=key in self._shown)
             # nur für Klick und Pfeil im Spaltenkopf, sortiert wird in _refill
@@ -561,6 +563,11 @@ class InventoryView(Gtk.Box):
         self.view.add_tick_callback(tick)
 
     def _bind_cell(self, _factory, list_item, key, text):
+        self._bound[list_item, key] = text
+        self._show_cell(list_item, key, text)
+
+    @staticmethod
+    def _show_cell(list_item, key, text):
         unit = list_item.get_item().unit
         if key == "cover":
             list_item.get_child().show_sources(covers.unit_sources(unit))
@@ -593,7 +600,6 @@ class InventoryView(Gtk.Box):
         und noch zu sehen ist, bleibt markiert."""
         if self._load_id:                                        # load() füllt sie gleich
             return
-        selected = {id(c) for u in self.selected_units() for c in u.copies}
         items = [item for item in self._items if self._match(item)]
         sorter = self.view.get_sorter()
         names = {column: key for key, column in self._columns.items()}
@@ -603,13 +609,28 @@ class InventoryView(Gtk.Box):
             if sort_key is not None:
                 items.sort(key=lambda item, f=sort_key: f(item.unit),
                            reverse=order == Gtk.SortType.DESCENDING)
-        self._store.splice(0, self._store.get_n_items(), items)
-        if selected:
-            self.selection.unselect_all()
-            for pos, item in enumerate(items):
-                if any(id(c) in selected for c in item.unit.copies):
-                    self.selection.select_item(pos, False)
+        self._replace_rows(items)
         self._update_footer()
+
+    def _replace_rows(self, items):
+        """Tauscht nur den Bereich aus, in dem sich Zeilen geändert haben: Alles neu zu füllen, dauert bei großen
+        Mediatheken Sekunden, und die Tabelle verliert dabei Fokus und Stelle."""
+        old = list(self._store)
+        most = min(len(old), len(items))
+        start = next((i for i in range(most) if old[i] is not items[i]), most)
+        end = next((i for i in range(most - start) if old[-1 - i] is not items[-1 - i]), most - start)
+        if start == len(old) == len(items):
+            return
+        selected = {id(old[p]) for p in self._selected_positions()}
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        focused = focus is not None and focus.is_ancestor(self.view)
+        self._store.splice(start, len(old) - end - start, items[start:len(items) - end])
+        again = [pos for pos in range(start, len(items) - end) if id(items[pos]) in selected]
+        for pos in again:
+            self.selection.select_item(pos, False)
+        if again and focused:                                    # sonst landet der Fokus in der Seitenleiste
+            self._scroll_later(items[again[0]])
 
     def load(self, get_tracks):
         """Beim Wechsel ins Inventar: get_tracks() liefert die Tracks. Bei einer großen Mediathek
@@ -654,15 +675,35 @@ class InventoryView(Gtk.Box):
         return inventory.matches(item.unit, self._fmt, self._status, self.search.get_text())
 
     def show_tracks(self, tracks):
-        """Neu aufbauen; die Auswahl bleibt erhalten, soweit die Exemplare noch da sind."""
+        """Auffrischen; Zeilen, deren Exemplare noch da sind, bleiben samt Auswahl und Stelle erhalten."""
         if self._load_id:
             return                                               # gleich lädt load() ohnehin alles
-        self._items = [UnitItem(u) for u in inventory.build_units(tracks)]
+        known = {id(copy): item for item in self._items for copy in item.unit.copies}
+        items, used = [], set()
+        for unit in inventory.build_units(tracks):
+            item = next((known[id(c)] for c in unit.copies if id(c) in known and id(known[id(c)]) not in used), None)
+            if item is None:
+                item = UnitItem(unit)
+            used.add(id(item))
+            items.append((item, unit))
+        for item, unit in items:                                 # erst jetzt: known zählt auf die alten Exemplare
+            item.unit = unit
+        self._items = [item for item, _unit in items]
         self._refill()
+        self.refresh_cells()
+
+    def refresh_cells(self):
+        """Die sichtbaren Zeilen neu beschriften, ohne die Tabelle anzufassen (auch nach neuen Bildern)."""
+        for (list_item, key), text in list(self._bound.items()):
+            if list_item.get_item() is not None:
+                self._show_cell(list_item, key, text)
+
+    def _selected_positions(self):
+        bitset = self.selection.get_selection()
+        return [bitset.get_nth(i) for i in range(bitset.get_size())]
 
     def selected_units(self):
-        bitset = self.selection.get_selection()
-        return [self._store.get_item(bitset.get_nth(i)).unit for i in range(bitset.get_size())]
+        return [self._store.get_item(pos).unit for pos in self._selected_positions()]
 
     def visible_units(self):
         return [item.unit for item in self._store]

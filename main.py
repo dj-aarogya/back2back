@@ -576,7 +576,7 @@ def on_activate(app):
     def show_covers():
         """Ein Bild hat sich geändert oder ist dazugekommen: alle Ansichten neu."""
         browser.refresh_covers()
-        refresh_inventory()
+        inventory_view.refresh_cells()
         return GLib.SOURCE_REMOVE
 
     def cover_album(track):
@@ -2813,7 +2813,7 @@ def on_activate(app):
         for unit in units:
             for copy in unit.copies:
                 copy.cover = name
-        units_touched(units)
+        save_edit()                                             # sonst hängt nichts von den Bildern ab
         show_covers()
 
     def cover_failed(text):

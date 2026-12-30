@@ -211,6 +211,9 @@ class Scenarios(unittest.TestCase):
     def test_discogs_link(self):
         self.play("discogs_link")
 
+    def test_inventory_keeps_rows(self):
+        self.play("inventory_keeps_rows")
+
     def test_enter_positions(self):
         self.play("enter_positions")
 

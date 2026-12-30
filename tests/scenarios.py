@@ -243,6 +243,35 @@ def discogs_link(app):
     assert saved["discogs_fixed"] is True and "position" not in saved, saved
 
 
+def inventory_keeps_rows(app):
+    """Cover und Bearbeiten fassen die Tabelle nicht an: Zeilen, Auswahl und Fokus bleiben; nur Geändertes wandert."""
+    from gi.repository import Gdk, GLib
+    from models import Copy
+    for i, track in app.library.items():
+        track.album, track.album_artist, track.copies = f"Platte {i}", "Band", [Copy(format="vinyl")]
+        track.update_summary()
+    source_list, view = app.objects("SourceList")[0], app.objects("InventoryView")[0]
+    source_list.select_source("inventory")
+    yield lambda: view.get_mapped() and view._store.get_n_items() == len(app.library)
+    rows, spliced = list(view._store), []
+    view._store.connect("items-changed", lambda *change: spliced.append(change[1:]))
+    view.selection.select_item(1, True)
+    unit = view.selected_units()[0]
+    pixels = GLib.Bytes.new(bytes(range(192)))
+    image = Gdk.MemoryTexture.new(8, 8, Gdk.MemoryFormat.R8G8B8, pixels, 24).save_to_png_bytes().get_data()
+    app.function("set_inventory_cover")([unit], image)
+    assert unit.copies[0].cover and not spliced
+    unit.copies[0].label = "Neues Label"
+    app.function("units_touched")([unit])
+    assert not spliced and list(view._store) == rows
+    shown = [item.get_child().get_text() for (item, key) in view._bound if key == "label" and item.get_position() == 1]
+    assert shown == ["Neues Label"], shown
+    unit.tracks[0].album = "Zuletzt"                            # sortiert sich ans Ende
+    app.function("units_touched")([unit])
+    assert [u.title for u in view.visible_units()][-1] == "Zuletzt" and spliced and spliced[0][0] == 1, spliced
+    assert [u.copies[0] is unit.copies[0] for u in view.selected_units()] == [True]
+
+
 def enter_positions(app):
     """Positionen einer Platte: leeres Feld zeigt die Track-Nr., Eingabetaste geht weiter, gesichert wird am Exemplar."""
     from models import Copy
