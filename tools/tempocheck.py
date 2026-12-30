@@ -26,6 +26,11 @@ RATIOS = (("1/2", 1 / 2), ("2/3", 2 / 3), ("3/4", 3 / 4), ("4/5", 4 / 5), ("5/4"
           ("3/2", 3 / 2), ("2x", 2.0))
 EXACT, CLOSE = "genau", "knapp daneben"
 MIN_DURATION = 60.0
+# Zum Ausprobieren neben der eingebauten Fassung: Vorliebe beim halben oder doppelten Tempo (Mitte in BPM, Breite in
+# Oktaven) und woraus die Lage der Beats kommt
+TEMPO_TRIALS = {"130": (130, 1.0), "140": (140, 1.0), "150": (150, 1.0), "130 eng": (130, 0.7), "140 eng": (140, 0.7),
+                "150 eng": (150, 0.7)}
+PHASE_NAMES = ("bisher (Bässe)", "neu (Schläge)", "alle Einsätze", "Bässe und alle", "Mitten")
 
 
 def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
@@ -70,21 +75,35 @@ def phase_error(offset, reference_offset, bpm):
     return ((offset - reference_offset) * bpm / 60.0 + 0.5) % 1.0 - 0.5
 
 
+def middle_error(bpm, offset, grid, duration):
+    """phase_error in der Mitte des Tracks: Am Anfang zählte sonst mit, was sich bis dahin am Tempo unterscheidet."""
+    beat = round((duration / 2 - offset) * bpm / 60.0)
+    return phase_error(offset + beat * 60.0 / bpm, grid["offset"], grid["bpm"])
+
+
 def check(job):
     """(Pfad, Raster aus Rekordbox) -> Ergebnis als dict oder Fehlertext."""
     path, grid = job
     analysis.background_priority()
     try:
         samples = analysis.decode_mono(path)
-        onset, onset_low, _bands = analysis.spectral_features(samples)
-        env, low = analysis.prepare_onset(onset), analysis.prepare_onset(onset_low)
+        onsets = analysis.spectral_features(samples)[:3]
+        env, low, mid = (analysis.prepare_onset(onset) for onset in onsets)
+        hits = analysis.hit_onset(low, mid)
         duration = len(samples) / analysis.SR
         found = {}
         for name, coarse in (("alt", old_tempo(env)), ("neu", analysis.estimate_tempo(env, env_low=low))):
-            bpm, phase, _quality, _low = analysis.refine_grid(env, coarse, env_low=low)
-            found[name] = (bpm, verdict(bpm, grid["bpm"], duration),
-                           phase_error(phase - analysis.ONSET_DELAY, grid["offset"], grid["bpm"]))
-        return path, {"soll": grid["bpm"], "dauer": duration, **found}, ""
+            bpm = analysis.refine_grid(env, coarse, env_hit=hits)[0]
+            found[name] = (bpm, verdict(bpm, grid["bpm"], duration))
+        trials = {name: verdict(analysis.estimate_tempo(env, env_low=low, centre=centre, spread=spread), grid["bpm"],
+                                duration) for name, (centre, spread) in TEMPO_TRIALS.items()}
+        phases = {}
+        if found["neu"][1] == EXACT:
+            both = env / (env.max() or 1.0) + low / (low.max() or 1.0)
+            for name, curve in zip(PHASE_NAMES, (low, hits, env, both, mid)):
+                bpm, phase, _quality, _used = analysis.refine_grid(env, found["neu"][0], env_hit=curve)
+                phases[name] = middle_error(bpm, phase - analysis.ONSET_DELAY, grid, duration)
+        return path, {"soll": grid["bpm"], "dauer": duration, "tempo": trials, "lage": phases, **found}, ""
     except Exception as err:                                    # eine kaputte Datei hält die Prüfung nicht auf
         return path, None, str(err) or type(err).__name__
 
@@ -134,11 +153,22 @@ def report(results, failed):
         if group:
             right = sum(r["neu"][1] in (EXACT, CLOSE) for r in group)
             lines.append(f"  {low:3}–{low + 20:3} BPM: {right} von {len(group)}")
-    phases = [abs(r["neu"][2]) for r in results if r["neu"][1] == EXACT]
+    lines += ["", "Vorliebe beim halben oder doppelten Tempo (richtiges / halbes / doppeltes Tempo):"]
+    for name in TEMPO_TRIALS:
+        found = [r["tempo"][name] for r in results]
+        lines.append(f"  {name:8} {sum(v in (EXACT, CLOSE) for v in found):4} / {found.count('1/2')} / {found.count('2x')}")
+    phases = [r for r in results if r["lage"]]
     if phases:
-        lines += ["", "Lage der Beats bei genauem Tempo: "
-                  f"{sum(p <= 0.1 for p in phases)} passend, {sum(0.1 < p < 0.4 for p in phases)} verschoben, "
-                  f"{sum(p >= 0.4 for p in phases)} zwischen den Beats"]
+        lines += ["", "Lage der Beats bei genauem Tempo (passend / verschoben / zwischen den Beats, mittlere Abweichung "
+                  "der passenden):"]
+        for name in PHASE_NAMES:
+            errors = [(r["lage"][name], r["soll"]) for r in phases]
+            fits = [e * 60000 / bpm for e, bpm in errors if abs(e) <= 0.1]
+            lines.append(f"  {name:15} {len(fits):4} / {sum(0.1 < abs(e) < 0.4 for e, _b in errors)} / "
+                         f"{sum(abs(e) >= 0.4 for e, _b in errors)}, {np.median(fits) if fits else 0:+.0f} ms")
+        lines.append("  neu, Abweichung in Zehntelbeats: " + ", ".join(
+            f"{i / 10:+.1f}: {n}" for i in range(-5, 6)
+            if (n := sum(round(r["lage"][PHASE_NAMES[1]] * 10) == i for r in phases))))
     wrong = [f"{r['soll']:.1f}→{r['neu'][0]:.1f}" for r in results if r["neu"][1] not in (EXACT, CLOSE)]
     if wrong:
         lines += ["", "Neu noch falsch (Rekordbox→Back2Back): " + ", ".join(sorted(wrong)[:60])]

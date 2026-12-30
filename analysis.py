@@ -23,7 +23,7 @@ BAND_FLUX_WEIGHTS = (1.5, 1.0, 0.5)         # Tiefen (Bassdrum) zählen für das
 # Zeitversatz zwischen dem Maximum des Onset-Verlaufs und dem tatsächlichen Einsatz (Sekunden);
 # mit synthetischen Klicks ausgemessen (siehe Tests)
 ONSET_DELAY = -0.0085
-LOW_PHASE_MIN_QUALITY = 2.0   # ab dieser Schärfe bestimmen die Bässe die Lage der Beats
+HIT_MIN_QUALITY = 2.0         # ab dieser Schärfe bestimmen die Schläge (hit_onset) die Lage der Beats
 
 
 # ---------- Dekodieren ----------
@@ -105,11 +105,12 @@ def decode_mono(path, rate=SR, progress=None, start=0.0, length=None):
 
 # ---------- Spektrum, Wellenform, Onset-Verlauf ----------
 def spectral_features(samples):
-    """Gibt (onset, onset_low, bands) zurück.
+    """Gibt (onset, onset_low, onset_mid, bands) zurück.
 
     onset:     Verlauf der Einsätze (positive Änderung des Spektrums, gewichtet nach Bändern),
                ein Wert pro Bild
-    onset_low: dasselbe nur für die tiefen Frequenzen (Bassdrum)
+    onset_low: dasselbe nur für die tiefen Frequenzen (Bassdrum, Bass)
+    onset_mid: dasselbe nur für die mittleren (Anschlag der Bassdrum, Snare)
     bands:     Form (Bilder, 3) mit der Lautstärke je Band (tief, mittel, hoch)
     """
     window = np.hanning(NFFT).astype(np.float32)
@@ -118,6 +119,7 @@ def spectral_features(samples):
     n = len(frames)
     onset = np.zeros(n, dtype=np.float32)
     onset_low = np.zeros(n, dtype=np.float32)
+    onset_mid = np.zeros(n, dtype=np.float32)
     bands = np.zeros((n, len(BANDS)), dtype=np.float32)
     prev = None
     chunk = 2048
@@ -134,7 +136,8 @@ def spectral_features(samples):
             onset[start:start + len(block)] += weight * diff[:, lo:hi].sum(axis=1)
             bands[start:start + len(block), b] = np.sqrt((mag[:, lo:hi] ** 2).sum(axis=1))
         onset_low[start:start + len(block)] = diff[:, BANDS[0][0]:BANDS[0][1]].sum(axis=1)
-    return onset, onset_low, bands
+        onset_mid[start:start + len(block)] = diff[:, BANDS[1][0]:BANDS[1][1]].sum(axis=1)
+    return onset, onset_low, onset_mid, bands
 
 
 def make_waveform(samples, bands):
@@ -160,6 +163,12 @@ def prepare_onset(onset, fps=FPS):
     return env
 
 
+def hit_onset(env_low, env_mid):
+    """Verlauf der Schläge: Einsätze, die tief und in der Mitte zugleich kommen. Das tut die Bassdrum mit ihrem Anschlag;
+    ein Bass zwischen den Beats ist nur tief, eine Hi-Hat oder Stimme nur weiter oben."""
+    return np.sqrt(env_low / (np.percentile(env_low, 95) or 1.0) * env_mid / (np.percentile(env_mid, 95) or 1.0))
+
+
 # ---------- Tempo und Raster ----------
 def _autocorrelation(env):
     x = np.convolve(env, (0.25, 0.5, 0.25), mode="same")           # etwas breitere Spitzen: Swing, von Hand gespielt
@@ -170,7 +179,8 @@ def _autocorrelation(env):
     return ac / ac[0] if ac[0] > 0 else None
 
 
-def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None):
+def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None, centre=130.0,
+                   spread=1.0):
     """Grobes Tempo (BPM) aus der Autokorrelation des Onset-Verlaufs (env_low: der tiefen Frequenzen, zählt halb mit).
 
     Ein Beat dauert selten eine ganze Zahl von Bildern (135 BPM: 44,4). Die Abstände laufen deshalb in Zwanzigstelbildern;
@@ -189,7 +199,7 @@ def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None):
     for beats, weight in ((1, 0.5), (2, 0.5), (4, 1.0), (8, 1.0)):
         score += weight * np.interp(lags * beats, frames, ac, right=0.0)
     bpm = 60.0 * fps / lags
-    score *= np.exp(-0.5 * np.log2(bpm / 130.0) ** 2)               # halbes oder doppeltes Tempo: lieber um 130 BPM
+    score *= np.exp(-0.5 * (np.log2(bpm / centre) / spread) ** 2)   # halbes oder doppeltes Tempo: lieber um centre
     return float(bpm[int(np.argmax(score))])
 
 
@@ -207,13 +217,13 @@ def _fold(env_up, bpm, fps_up):
     return smooth, period
 
 
-def refine_grid(env, bpm0, env_low=None, fps=FPS, upsample=4):
+def refine_grid(env, bpm0, env_hit=None, fps=FPS, upsample=4):
     """Feintuning von Tempo und Phase des konstanten Rasters.
 
     Sucht das Tempo (um bpm0 herum), bei dem die Einsätze am besten auf ein gleichmäßiges
     Raster fallen. Die Phase (wo die Beats liegen) bestimmt, wenn möglich, der Verlauf der
-    tiefen Frequenzen: Bassdrums liegen auf dem Beat, Hi-Hats oft dazwischen.
-    Gibt (bpm, Zeit des ersten Beats in Sekunden, Güte, Bässe_verwendet) zurück.
+    Schläge (env_hit, siehe hit_onset): Bassdrums liegen auf dem Beat, Hi-Hats und Bässe oft dazwischen.
+    Gibt (bpm, Zeit des ersten Beats in Sekunden, Güte, Schläge_verwendet) zurück.
     """
     n = len(env)
     grid = np.arange(n * upsample) / upsample
@@ -238,15 +248,14 @@ def refine_grid(env, bpm0, env_low=None, fps=FPS, upsample=4):
 
     value, k, period, smooth = score(best[1])
     quality = float(value / (smooth.mean() or 1.0))
-    low_used = False
-    if env_low is not None:
-        low_up = np.interp(grid, np.arange(n), env_low)
-        smooth_low, _ = _fold(low_up, best[1], fps_up)
-        if smooth_low.max() / (smooth_low.mean() or 1.0) >= LOW_PHASE_MIN_QUALITY:
-            smooth, k = smooth_low, int(np.argmax(smooth_low))
-            low_used = True
+    hit_used = False
+    if env_hit is not None:
+        smooth_hit, _ = _fold(np.interp(grid, np.arange(n), env_hit), best[1], fps_up)
+        if smooth_hit.max() / (smooth_hit.mean() or 1.0) >= HIT_MIN_QUALITY:
+            smooth, k = smooth_hit, int(np.argmax(smooth_hit))
+            hit_used = True
     phase = (k + 0.5) / len(smooth) * period / fps_up                 # Sekunden
-    return float(best[1]), phase, quality, low_used
+    return float(best[1]), phase, quality, hit_used
 
 
 def analyze_samples(samples, bpm_range=(70.0, 180.0)):
@@ -255,18 +264,19 @@ def analyze_samples(samples, bpm_range=(70.0, 180.0)):
     Gibt ein dict zurück: duration, waveform (uint8, Bilder x 4), bpm, offset (Zeit des ersten
     Beats, Sekunden), quality, key = (Tonhöhenklasse, Moll?, Sicherheit) sowie beat_env, den
     Onset-Verlauf für dynamic_beats(): der der
-    tiefen Frequenzen, wenn diese die Lage der Beats bestimmt haben, sonst der gesamte.
+    Schläge, wenn diese die Lage der Beats bestimmt haben, sonst der gesamte.
     """
-    onset, onset_low, bands = spectral_features(samples)
+    onset, onset_low, onset_mid, bands = spectral_features(samples)
     env = prepare_onset(onset)
     env_low = prepare_onset(onset_low)
+    env_hit = hit_onset(env_low, prepare_onset(onset_mid))
     coarse = estimate_tempo(env, bpm_min=bpm_range[0], bpm_max=bpm_range[1], env_low=env_low)
-    bpm, phase, quality, low_used = refine_grid(env, coarse, env_low=env_low)
+    bpm, phase, quality, hit_used = refine_grid(env, coarse, env_hit=env_hit)
     period = 60.0 / bpm
     offset = (phase - ONSET_DELAY) % period
     key_pitch, key_minor, key_confidence = estimate_key(samples)
     return {"duration": len(samples) / SR, "waveform": make_waveform(samples, bands),
-            "beat_env": env_low if low_used else env, "bpm": bpm, "offset": offset,
+            "beat_env": env_hit if hit_used else env, "bpm": bpm, "offset": offset,
             "quality": quality, "key": (key_pitch, key_minor, key_confidence)}
 
 

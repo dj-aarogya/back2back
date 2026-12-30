@@ -16,7 +16,6 @@ from tools import tempocheck
 SR = analysis.SR
 # Schläge je Takt in 16teln: Bassdrum, Snare, Hi-Hat, Bass
 HOUSE = ((0, 4, 8, 12), (4, 12), (2, 6, 10, 14), (2, 3, 6, 7, 10, 11, 14, 15))
-PLAIN = ((0, 4, 8, 12), (4, 12), (2, 6, 10, 14), (0,))
 AGAINST = ((0, 4, 8, 12), (), (2, 10), (0, 3, 6, 9, 12))        # Bass im Dreiviertel-Abstand gegen den Beat
 BREAK = ((0, 2, 10, 11), (4, 7, 9, 12, 15), range(0, 16, 2), (0, 3, 10))
 
@@ -52,6 +51,13 @@ class Tempo(unittest.TestCase):
             with self.subTest(bpm=bpm):
                 self.assertAlmostEqual(self.analyze(pattern, bpm), bpm, delta=0.05)
 
+    def test_beats_not_on_the_bass(self):
+        """Ein Bass zwischen den Schlägen verschiebt das Raster nicht um einen halben Beat."""
+        for pattern in (HOUSE, AGAINST):
+            result = analysis.analyze_samples(rhythm(pattern, 128, offset=0.3))
+            error = tempocheck.phase_error(result["offset"], 0.3, 128)
+            self.assertLess(abs(error), 0.05, pattern)
+
     def test_silence_and_short(self):
         for samples in (np.zeros(SR * 3, np.float32), rhythm(HOUSE, 120, 2)):
             self.assertTrue(60 < analysis.analyze_samples(samples)["bpm"] < 190)
@@ -83,7 +89,7 @@ class Check(unittest.TestCase):
             name = os.path.join(folder, "Geheimer Titel.wav")
             with wave.open(name, "wb") as file:
                 file.setparams((1, 2, SR, 0, "NONE", ""))
-                file.writeframes((rhythm(PLAIN, 134.9, 61) * 32767).astype("<i2").tobytes())
+                file.writeframes((rhythm(HOUSE, 134.9, 61) * 32767).astype("<i2").tobytes())
             xml = os.path.join(folder, "r.xml")
             with open(xml, "w", encoding="utf-8") as file:
                 file.write('<DJ_PLAYLISTS><COLLECTION><TRACK TrackID="1" Name="x" TotalTime="62" '
@@ -94,7 +100,7 @@ class Check(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("1 Tracks geprüft, 0 nicht lesbar", done.stdout)
         self.assertRegex(done.stdout, r"genau +0 \(  0 %\) +1 \(100 %\)")
-        self.assertIn("1 passend, 0 verschoben", done.stdout)
+        self.assertRegex(done.stdout, r"neu \(Schläge\) +1 / 0 / 0")
         self.assertNotIn("Geheim", done.stdout)
 
 
