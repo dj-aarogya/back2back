@@ -309,8 +309,7 @@ def on_activate(app):
             for copy in track.copies:
                 if copy.status == "owned":
                     if copy.format in autolists.FORMAT_SOURCES:
-                        entries[copy.format].append(autolists.Entry(track, (track.copy_date(copy),),
-                                                                    copy.label or track.label))
+                        entries[copy.format].append(autolists.Entry(track, (track.copy_date(copy),)))
                     if not track.path and copy.format in UNDIGITIZED_SOURCES:
                         ids = undigitized.setdefault(copy.format, [])
                         if track.id not in ids:
@@ -321,7 +320,7 @@ def on_activate(app):
                 wanted.append(track.id)
             if track.is_wanted():                               # nur auf der Wunschliste
                 continue
-            entry = autolists.Entry(track, track.acquisition_dates(), track.label)
+            entry = autolists.Entry(track, track.acquisition_dates())
             entries["library"].append(entry)
             if track.favorite:
                 entries["favorites"].append(entry)
@@ -441,7 +440,7 @@ def on_activate(app):
     # ---- Änderungen an der Mediathek ----
     def lists_depend_on(names):
         """Bestimmen diese Felder der Tracks eine Liste oder Gruppe der Seitenleiste?"""
-        by_year = any("decade" in autolists.groups_of(settings, key) for key in autolists.GROUPED_SOURCES)
+        by_year = any(autolists.RELEASED in autolists.groups_of(settings, key) for key in autolists.GROUPED_SOURCES)
         return not LISTS_IGNORE.issuperset(names) or by_year and "year" in names
 
     def library_changed(check_files=True, save=True, tracks=None):

@@ -97,7 +97,7 @@ GROUPS = (
         "theme": _choice("system", "light", "dark"), "text_scale": _number(50, 300), "tooltips": _text,
         "key_format": _text, "waveform_scheme": _text, "waveform_colors": _texts, "color_names": _text_table,
         "expert_mode": _flag, "used_parts": _texts, "medium": _choice("vinyl", "digital", "both"),
-        "hidden_sources": _texts, "list_groups": _text_lists}),
+        "hidden_sources": _texts, "source_groups": _text_lists}),
     ("tables", "Tabellen", "Spalten, Breiten, Sortierung und Filter der Tracks und des Inventars", {
         "table": _track_table, "browser_filters": _flag, "inventory_view": _unit_table}),
     ("library", "Mediathek und Import", "Umgang mit Dateien, Import-Regeln, Artist-Ausnahmen, Standorte", {

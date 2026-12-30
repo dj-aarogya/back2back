@@ -471,8 +471,9 @@ class PreferencesWindow(Gtk.Window):
         """Je Source ankreuzen, wonach ihre automatischen Listen unterteilt sind (autolists.groups_of)."""
         grid = Gtk.Grid(row_spacing=2, column_spacing=14)
         columns = [(key, title, "") for key, title, _empty in autolists.GROUPINGS]
-        columns.insert(columns.index((autolists.GENRE, "Genre", "")) + 1, (
-            autolists.GENRE_YEARS, "… je Jahr", "Jedes Genre noch einmal nach Jahren aufteilen"))
+        columns.append((autolists.SPLIT, "Lange aufteilen",
+                        f"Listen mit mehr als {autolists.THRESHOLD} Tracks werden Ordner mit Jahren, lange Jahre mit "
+                        "Monaten. Der Ordner zeigt weiterhin alle Tracks."))
         for col, (_key, title, tip) in enumerate(columns, 1):
             grid.attach(Gtk.Label(label=title, tooltip_text=tip or None, css_classes=["dim-label"]), col, 0, 1, 1)
         self._group_checks = {}
@@ -485,15 +486,13 @@ class PreferencesWindow(Gtk.Window):
                 check.update_property([Gtk.AccessibleProperty.LABEL], [f"{SOURCE_LABELS[source]}: {title}"])
                 check.connect("toggled", self._on_group_toggled)
                 grid.attach(check, col, row, 1, 1)
-            checks[autolists.GENRE].bind_property("active", checks[autolists.GENRE_YEARS], "sensitive",
-                                                  GObject.BindingFlags.SYNC_CREATE)
         self._groups_note = _note("")
         self._groups_note.set_visible(False)
         return grid
 
     def _groups(self):
         """{Source: Unterteilungen}, wie angekreuzt."""
-        return {source: [key for key in (*autolists.GROUP_KEYS, autolists.GENRE_YEARS) if checks[key].get_active()]
+        return {source: [key for key in autolists.GROUP_KEYS if checks[key].get_active()]
                 for source, checks in self._group_checks.items()}
 
     def _group_values(self):

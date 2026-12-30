@@ -503,7 +503,7 @@ def group_lists(app):
         store = lists.sources[key].children
         return [store.get_item(i).title for i in range(store.get_n_items())]
     first, second = list(app.library.values())[:2]
-    first.genre, first.favorite, first.label, second.favorite = "House", True, "Warp", True
+    first.genre, first.favorite, second.favorite = "House", True, True
     app.function("library_changed")()
     assert titles("favorites") == ["Datum", "Genre"], titles("favorites")       # wie vor der Einstellung
 
@@ -511,18 +511,17 @@ def group_lists(app):
         lists._ctx_item = lists.sources[key]
         lists._group_actions[kind].activate(None)
     toggle("favorites", "date")
-    toggle("favorites", "genre_years")
     assert titles("favorites") == ["House", "Ohne Genre"] and not asked
     toggle("favorites", "genre")                                # ohne Unterteilung bleibt die Source stehen
     assert titles("favorites") == [] and lists.sources["favorites"] in lists.visible_sources()
     toggle("favorites", "genre")
     settings["mixxx_marks"] = {"Favoriten\x1fHouse": True}
-    toggle("favorites", "label")
+    toggle("favorites", "rating")
     assert len(asked) == 1 and "Mixxx" in asked[0] and titles("favorites") == ["House", "Ohne Genre"], asked
     answer[0] = 1
-    toggle("favorites", "label")
-    assert titles("favorites") == ["Genre", "Label"]
-    yield lambda: _settings(app).get("list_groups", {}).get("favorites") == ["genre", "label"]
+    toggle("favorites", "rating")
+    assert titles("favorites") == ["Genre", "Bewertung"]
+    yield lambda: _settings(app).get("source_groups", {}).get("favorites") == ["genre", "rating", "split"]
 
     app.function("open_preferences")(tab="display")
     window = yield lambda: app.window("PreferencesWindow")
@@ -531,7 +530,7 @@ def group_lists(app):
     window._group_checks["library"]["rating"].set_active(True)
     assert not window._groups_note.get_visible()
     settings["mixxx_marks"]["Favoriten\x1fGenre\x1fHouse"] = True
-    window._group_checks["favorites"]["label"].set_active(False)
+    window._group_checks["favorites"]["rating"].set_active(False)
     assert "Mixxx" in window._groups_note.get_label() and window._groups_note.get_visible()
     window._on_take()
     assert titles("library")[-1] == "Ohne Bewertung" and titles("favorites") == ["House", "Ohne Genre"], titles("library")

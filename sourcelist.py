@@ -3,7 +3,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
-from autolists import GENRE, GENRE_YEARS, GROUPED_SOURCES, GROUPINGS, time_nodes
+from autolists import GROUPED_SOURCES, GROUPINGS, GROUP_KEYS, SPLIT, time_nodes
 from externalsync import IMPORT_FOLDERS, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
@@ -554,7 +554,7 @@ class SourceList(Gtk.ListView):
             action.connect("activate", cb)
             group.add_action(action)
         self._group_actions = {}
-        for key in (*(k for k, _t, _e in GROUPINGS), GENRE_YEARS):
+        for key in GROUP_KEYS:
             action = Gio.SimpleAction.new_stateful("by-" + key, None, GLib.Variant("b", False))
             action.connect("activate", self._on_group, key)
             group.add_action(action)
@@ -578,7 +578,7 @@ class SourceList(Gtk.ListView):
         hide = section(("Ausblenden", "src.hide"))
         by = Gio.Menu()
         by.append_section(None, section(*((title, "src.by-" + key) for key, title, _empty in GROUPINGS)))
-        by.append_section(None, section(("Genres nach Jahren aufteilen", "src.by-" + GENRE_YEARS)))
+        by.append_section(None, section(("Lange Listen aufteilen", "src.by-" + SPLIT)))
         library = Gio.Menu()
         library.append_submenu("Unterteilen nach", by)
         grouped = Gio.Menu()
@@ -654,7 +654,6 @@ class SourceList(Gtk.ListView):
             chosen = self._groups_of(item.key)
             for key, action in self._group_actions.items():
                 action.set_state(GLib.Variant("b", key in chosen))
-            self._group_actions[GENRE_YEARS].set_enabled(GENRE in chosen)
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
 
         ok, pt = (origin or gesture.get_widget()).compute_point(self, Graphene.Point().init(x, y))
@@ -705,7 +704,7 @@ class SourceList(Gtk.ListView):
         if item is not None and item.is_source:
             chosen = list(self._groups_of(item.key))
             (chosen.remove if key in chosen else chosen.append)(key)
-            self.emit("groups-requested", item.key, chosen)
+            self.emit("groups-requested", item.key, [k for k in GROUP_KEYS if k in chosen])
 
     def _on_delete(self):
         item = self._ctx_item
@@ -1071,7 +1070,7 @@ class SourceList(Gtk.ListView):
             if spec.children is None:
                 self._add_node(parent, spec.title, "entry", leaf_icon, track_ids=spec.ids)
             else:
-                node = self._add_node(parent, spec.title, "group", spec.icon)
+                node = self._add_node(parent, spec.title, "group", "folder-symbolic")
                 self._add_specs(node, spec.children, leaf_icon)
 
     def rebuild_groups(self, grouped, gone, undigitized=None, wanted=None, favorites=False, tag_specs=(),

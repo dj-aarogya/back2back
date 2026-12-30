@@ -50,8 +50,8 @@ SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_i
                    "deck_analyze_key", "deck_autoplay", "deck_loop_beats", "deck_snap", "default_format",
                    "delete_files", "expert_mode", "export_copy", "export_sync", "field_ignore",
                    "field_sources", "hidden_sources",
-                   "inventory_locations", "key_format", "list_groups",
-                   "mp3_offset_ms", "reorganize", "save_covers", "shortcuts",
+                   "inventory_locations", "key_format",
+                   "mp3_offset_ms", "reorganize", "save_covers", "shortcuts", "source_groups",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
                    "sync_rekordbox", "sync_rekordbox_modes",
                    "sync_traktor", "sync_traktor_modes", "sync_traktor_both")
@@ -139,8 +139,8 @@ def local_state(library, playlist_nodes, settings, base, net_audio=""):
     """Der Stand dieses Geräts im Format des Austauschordners."""
     uid_of = {t.id: t.uid for t in library.values()}
     shared = {k: settings[k] for k in SHARED_SETTINGS if k in settings}
-    if not shared.get("list_groups"):                   # noch nichts gewählt: der Stand der anderen Geräte gilt
-        shared.pop("list_groups", None)
+    if not shared.get("source_groups"):                   # noch nichts gewählt: der Stand der anderen Geräte gilt
+        shared.pop("source_groups", None)
     return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
             "settings": shared}
