@@ -235,6 +235,9 @@ class Scenarios(unittest.TestCase):
     def test_mixxx_settings(self):
         self.play("mixxx_settings")
 
+    def test_traktor_settings(self):
+        self.play("traktor_settings")
+
     def test_sync_traktor_both_ways(self):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("sync_traktor_both_ways")

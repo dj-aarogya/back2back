@@ -930,7 +930,10 @@ def on_activate(app):
         if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
             return GLib.SOURCE_REMOVE
         path = syncdialog.saved_xml(settings, kind)
-        start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
+        if kind == "traktor" and mode == "ask" and traktor_both_ways():
+            open_traktor_both(path)
+        else:
+            start_sync(kind, path=path, auto=mode == "auto")   # "ask": Fenster mit Vorschau
         return GLib.SOURCE_REMOVE
 
     def notice_sources():
@@ -2238,7 +2241,7 @@ def on_activate(app):
                 after()
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
-                          mixxx_tree, sl.hideable_sources(), backup_now=make_backup,
+                          mixxx_tree, traktor_both_ways(), sl.hideable_sources(), backup_now=make_backup,
                           on_setup=open_setup, on_import=take_file, notice=notice).present()
 
     def open_setup():

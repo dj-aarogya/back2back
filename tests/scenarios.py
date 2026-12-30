@@ -456,6 +456,30 @@ def mixxx_settings(app):
     assert saved["sync_mixxx"]["playlists_export"] is False
 
 
+def traktor_settings(app):
+    """Einstellungen → Traktor: Richtung und dazu passende Optionen; ohne Änderung bleibt beides ungespeichert."""
+    def opened():
+        app.function("open_preferences")(tab="traktor")
+        return (yield lambda: app.window("PreferencesWindow"))
+    window = yield from opened()
+    options = window._tk_opts
+    yield lambda: window._tk["added"].get_mapped()
+    assert not options.get_mapped()
+    window._on_ok()
+    yield lambda: app.window("PreferencesWindow") is None and "sync_traktor" in _settings(app)
+    assert "sync_traktor_both" not in _settings(app) and "traktor_both" not in _settings(app)
+    window = yield from opened()
+    options = window._tk_opts
+    window._tk_direction.set_selected(1)
+    yield lambda: options.get_mapped() and not window._tk["added"].get_mapped()
+    assert options._import_playlists.get_mapped() and options._playlist_box.get_mapped()
+    options._playlists.set_active(False)                        # nur aus Traktor importieren
+    window._on_ok()
+    yield lambda: _settings(app).get("traktor_both") is True
+    saved = _settings(app)["sync_traktor_both"]
+    assert saved["playlists_import"] and not saved["playlists_export"], saved
+
+
 def sync_network(app):
     os.makedirs(app.path("netz"))
     app.function("start_net")()

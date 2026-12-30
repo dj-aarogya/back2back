@@ -128,7 +128,7 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, sources=(), backup_now=None, on_setup=None, on_import=None, notice=""):
+                 mixxx_tree=None, traktor_both=False, sources=(), backup_now=None, on_setup=None, on_import=None, notice=""):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 760)
         self._on_apply = on_apply
@@ -140,7 +140,8 @@ class PreferencesWindow(Gtk.Window):
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
         self._expert = expert.ExpertSwitch(settings.get(expert.KEY, False))
-        self._mixxx_tree = mixxx_tree
+        self._mixxx_tree = mixxx_tree    # Funktion(more, marks, side): Playlist-Auswahl für Mixxx bzw. Traktor
+        self._traktor_both = traktor_both                # geltende Richtung, auch wenn nie eine gewählt wurde
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
         self._on_import = on_import      # Funktion([settingsfile.Group], gewählte Gruppen): übernimmt und öffnet neu
         self._notice = notice            # Meldung unter „Export und Import“
@@ -541,6 +542,11 @@ class PreferencesWindow(Gtk.Window):
         self._expert.watch(self._mp3_ms, "value-changed")
 
         self._tk = self._dj_checks(settings, "traktor", "Traktor")
+        self._tk_side = mixxxdialog.traktor_side()
+        tree = self._mixxx_tree
+        self._tk_opts = self._two_way_options(settings, self._tk_side, None if tree is None else
+                                              lambda more, marks: tree(more, marks, self._tk_side))
+        self._tk_before = self._tk_choice()
 
         # Gemerkte XML-Dateien und Prüfung beim Start
         self._rb_xml, self._rb_auto, xml_row = self._xml_rows(settings, "rekordbox")
@@ -560,10 +566,52 @@ class PreferencesWindow(Gtk.Window):
                   _heading("Übernehmen"), *self._rb.values(), self._sources_link(), ms_row),
             _page(self._expert.note("traktor"), _heading("Abgleich"), tk_xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._tk_auto), tk_note,
-                  _heading("Übernehmen"), *self._tk.values(), self._sources_link()),
+                  self._traktor_direction()),
             _page(self._expert.note("itunes"), _heading("Abgleich"), it_xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
                   _heading("Übernehmen"), self._it_added, self._it_playlists, self._sources_link()))
+
+    def _traktor_direction(self):
+        """Richtung des Traktor-Abgleichs, darunter nur die Optionen, die dafür gelten."""
+        row = syncdialog.direction_row("Traktor", self._traktor_both, lambda _window, _both: show())
+        self._tk_direction = row.choice
+        both_box = _box(_heading("Was abgeglichen wird"), _note("Dieselbe Auswahl wie im Abgleich-Fenster. Traktor muss "
+                                                                "beim Abgleich geschlossen sein."), self._tk_opts)
+        take_box = _box(_heading("Übernehmen"), *self._tk.values(), self._sources_link())
+        auto_note = _note("Beim Programmstart „ohne Fenster“ wird nur von Traktor übernommen; in beide Richtungen geht "
+                          "es mit Fenster oder von Hand.")
+
+        def show(*_args):
+            both = self._tk_direction.get_selected() == 1
+            silent = syncdialog.AUTO_MODES[self._tk_auto.get_selected()][0] == "auto"
+            both_box.set_visible(both)
+            auto_note.set_visible(both and silent)
+            take_box.set_visible(not both or silent)
+        self._tk_auto.connect("notify::selected", show)
+        show()
+        return _box(row, auto_note, both_box, take_box)
+
+    def _tk_choice(self):
+        """Die Auswahl für beide Richtungen, wie sie gesichert würde."""
+        chosen = {}
+        self._tk_opts.store(chosen)
+        return chosen
+
+    def _traktor_values(self):
+        """Nur Geändertes: Sonst gälte Traktor mit dem ersten „Sichern“ als schon abgeglichen (fieldsources)."""
+        both, chosen = self._tk_direction.get_selected() == 1, self._tk_choice()
+        return {**({syncdialog.TRAKTOR_BOTH_SETTING: both} if both != self._traktor_both else {}),
+                **(chosen if chosen != self._tk_before else {})}
+
+    def _two_way_options(self, settings, side, tree):
+        """Optionen für Mixxx oder Traktor; ein geänderter Basis-Pfad (Mediathek) zieht die Vorgabe für unbekannte
+        Tracks mit."""
+        options = mixxxdialog.MixxxOptions(settings, tree, expert_switch=self._expert, side=side)
+        base_now = lambda *_a: options.set_base_folder(
+            self._folder.get_text().strip() if self._managed.get_active() else "")
+        self._managed.connect("toggled", base_now)
+        self._folder.connect("changed", base_now)
+        return options
 
     def _sources_page(self, settings):
         self._sources_box = sourcespage.SourcesPage(settings, self._expert)
@@ -608,12 +656,7 @@ class PreferencesWindow(Gtk.Window):
                 "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
         self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
                                            active=bool(settings.get("mixxx_autosync", False)))
-        self._mixxx_opts = mixxxdialog.MixxxOptions(settings, self._mixxx_tree, expert_switch=self._expert)
-        # Basis-Pfad unter Mediathek geändert: Vorgabe für unbekannte Mixxx-Tracks mitziehen
-        base_now = lambda *_a: self._mixxx_opts.set_base_folder(
-            self._folder.get_text().strip() if self._managed.get_active() else "")
-        self._managed.connect("toggled", base_now)
-        self._folder.connect("changed", base_now)
+        self._mixxx_opts = self._two_way_options(settings, mixxxdialog.MIXXX, self._mixxx_tree)
         database = self._expert.only(
             _box(_heading("Datenbank"), row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")),
             "mixxx", lambda: bool(self._mixxx_db.get_text().strip()))
@@ -1472,4 +1515,5 @@ class PreferencesWindow(Gtk.Window):
         mixxx = {}
         self._mixxx_opts.store(mixxx)
         values.update(mixxx)
+        values.update(self._traktor_values())
         return values
