@@ -164,6 +164,9 @@ class Scenarios(unittest.TestCase):
         tone(self.path("woanders/ton3.wav"), 500, seconds=12)
         self.play("found_file_differs")
 
+    def test_file_moved_by_hand(self):
+        self.play("file_moved_by_hand")
+
     def test_auto_mixxx(self):
         make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
         self.play("auto_mixxx", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"))

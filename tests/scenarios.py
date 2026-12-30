@@ -866,6 +866,29 @@ def found_file_differs(app):
     app.function("search")(app.path("woanders"), [3])
     yield lambda: lists.import_folder("files") and lists.sync_lists(lists.import_folder("files")) == {"check": [3]}
     assert app.library[3].duration == 12 and app.library[3].path.endswith("woanders/ton3.wav")
+    browser = app.objects("TrackBrowser")[0]
+    browser.selection.select_all()
+    browser._popup_menu(50, 50)
+    assert browser._grid_checked_action.get_enabled()
+    browser.view.activate_action("tracks.grid-checked", None)
+    yield lambda: lists.import_folder("files") is None
+    browser._popup_menu(50, 50)
+    assert not browser._grid_checked_action.get_enabled()
+
+
+def file_moved_by_hand(app):
+    """Von Hand den neuen Ort derselben Datei eingetragen: Raster und Cues stehen nicht zur Prüfung an."""
+    track = app.library[1]
+    assert track.grid or track.cues
+    new = app.path("umgezogen/" + os.path.basename(track.path))
+    os.makedirs(os.path.dirname(new))
+    os.rename(track.path, new)
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    window._form.widget("path").set_text(new)
+    window._on_ok()
+    assert track.path == new and app.function("grid_checks")() == []
+    yield lambda: True
 
 
 def _wait_for(cancelled):

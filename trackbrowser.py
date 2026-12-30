@@ -374,6 +374,7 @@ class TrackBrowser(Gtk.Paned):
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "analysis-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Raster und Tonart der Tracks wie vor der letzten Analyse haben
+        "grid-checked": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "analysis-undo-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "tags-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
@@ -1557,6 +1558,7 @@ class TrackBrowser(Gtk.Paned):
             ("deck_b", lambda a, p: self._request_deck(self._selected_tracks(), 1)),
             ("bulk-analyze", lambda a, p: self._request_analysis(self._selected_tracks())),
             ("undo-analysis", lambda a, p: self.emit("analysis-undo-requested", self._selected_tracks())),
+            ("grid-checked", lambda a, p: self.emit("grid-checked", self._selected_tracks())),
             ("read-tags", lambda a, p: self._request_tags(self._selected_tracks())),
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
@@ -1569,6 +1571,8 @@ class TrackBrowser(Gtk.Paned):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        self.grid_checks = lambda: ()       # ids der Tracks unter „Raster prüfen“ (setzt main)
+        self._grid_checked_action = group.lookup_action("grid-checked")
         self._organize_action = group.lookup_action("organize")
         self._undo_analysis_action = group.lookup_action("undo-analysis")    # wählbar je nach Auswahl
         # mit Parameter: tracks.rating(3), tracks.color('red')
@@ -1621,6 +1625,9 @@ class TrackBrowser(Gtk.Paned):
         menu.append_section(None, load)
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
+        checked = Gio.MenuItem.new("Raster als geprüft markieren", "tracks.grid-checked")
+        checked.set_attribute_value("hidden-when", GLib.Variant.new_string("action-disabled"))
+        edit.append_item(checked)                         # nur für Tracks unter „Raster prüfen“
         copies = Gio.Menu()
         for key, label in FORMATS:
             item = Gio.MenuItem.new(label, None)
@@ -1770,6 +1777,8 @@ class TrackBrowser(Gtk.Paned):
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
         self._undo_analysis_action.set_enabled(any(map(analysisundo.can_undo, self._selected_tracks())))
+        waiting = set(self.grid_checks())
+        self._grid_checked_action.set_enabled(any(t.id in waiting for t in self._selected_tracks()))
         popup_at(self._popovers[in_playlist], rect)
 
     # ---------- Exemplare ----------

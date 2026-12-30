@@ -81,7 +81,8 @@ verfügbar.
 - Rechtsklick → Eigenschaften → „Raster und Cues“: mit Metronom vorhören, Memory Cues, Hot Cues und Loops
   setzen, benennen und löschen, Raster, Cues und Loops gemeinsam verschieben. Leertaste, C, M, 1–8 und die Sprungtasten
   gelten dort wie im Deck; Vorhören hält laufende Decks an. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
-  er unter „Abgleich → Dateien → Raster prüfen“.
+  er unter „Abgleich → Dateien → Raster prüfen“. Passt es bei mehreren ohnehin: markieren, Rechtsklick → „Raster als
+  geprüft markieren“.
 - Liegt die Analyse daneben: im Deck „Rückgängig“ (Strg+Z) für Raster, Tempo und Tonart, später und für mehrere Tracks
   Rechtsklick → „Analyse → Analyse rückgängig machen“ (bis zum Beenden des Programms). Cues und Loops bleiben.
 - Doppelklick auf einen Track lädt ihn in Deck A, läuft es, in Deck B. Ob er gleich spielt, steht unter
@@ -181,7 +182,8 @@ verfügbar.
   Rechnern im Netzwerk abgleichen.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
   alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
-- **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden.
+- **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden; bei
+  gleichen Dateinamen entscheiden die Ordner darüber.
 
 **Export**
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt

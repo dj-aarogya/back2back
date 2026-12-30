@@ -547,6 +547,17 @@ def on_activate(app):
         except OSError:                                         # die alte gibt es nicht mehr
             return False
 
+    def only_moved(track, old):
+        """Datei nur umgezogen? Die alte gibt es nicht mehr, Dateiname und Länge sind gleich. Vor dem Übernehmen der
+        neuen Länge fragen."""
+        if not old or os.path.exists(old) or os.path.basename(old).casefold() != os.path.basename(track.path).casefold():
+            return False
+        length = importer.read_length(track.path)
+        return bool(length and track.duration and abs(length - track.duration) <= 1)
+
+    def on_grid_checked(_browser, tracks):
+        set_grid_check(tracks, False)
+
     def reload_decks(track):
         """Der Track hat eine andere Audiodatei: angehaltene Decks laden sie; laufende spielen weiter."""
         for p, d in zip(players, decks):
@@ -615,7 +626,8 @@ def on_activate(app):
                 cover_album(single)
             if analyzed_before is not None:
                 analysisundo.remember(single, analyzed_before)
-            new_file = "path" in changes and single.path and not same_file(before, single.path)
+            new_file = "path" in changes and single.path and not (
+                same_file(before, single.path) or only_moved(single, before))
             if new_file:
                 single.duration = importer.read_length(single.path) or single.duration
                 if (single.grid or single.cues) and not editor.grid_checked:
@@ -1336,8 +1348,8 @@ def on_activate(app):
                 sl.remove_item(folder)
 
     def find_missing():
-        """Fehlende Dateien in einem Ordner (Voreinstellung: Basis-Pfad) suchen: Wo genau eine
-        Datei mit demselben Namen liegt, wird der Pfad des Tracks umgestellt."""
+        """Fehlende Dateien in einem Ordner (Voreinstellung: Basis-Pfad) suchen und die Pfade umstellen, wo die
+        Zuordnung eindeutig ist (importer.match_moved)."""
         dialog = Gtk.FileDialog(title="Fehlende Dateien suchen in …")
         start = settings.get("library_folder", "")
         if start and os.path.isdir(start):
@@ -1356,38 +1368,24 @@ def on_activate(app):
         if not lost:
             show_info("Fehlende Dateien suchen", "Alle Audiodateien sind vorhanden.")
             return
-        wanted = {}
-        for tid in lost:
-            track = library.get(tid)
-            if track is not None:
-                wanted.setdefault(os.path.basename(track.path).casefold(), []).append(track)
+        tracks = [library[tid] for tid in lost if tid in library]
 
         def work():
-            found = {}
-            for folder, _dirs, files in os.walk(root):
-                for name in files:
-                    key = name.casefold()
-                    if key in wanted:
-                        found.setdefault(key, []).append(os.path.join(folder, name))
-            lengths = {key: importer.read_length(hits[0]) for key, hits in found.items()
-                       if len(hits) == 1 and len(wanted[key]) == 1}
-            GLib.idle_add(finish, found, lengths, priority=GLib.PRIORITY_DEFAULT)
+            files = [os.path.join(folder, name) for folder, _dirs, files in os.walk(root) for name in files]
+            found, unclear = importer.match_moved(tracks, files)
+            lengths = {path: importer.read_length(path) for _track, path in found}
+            GLib.idle_add(finish, found, unclear, lengths, priority=GLib.PRIORITY_DEFAULT)
 
-        def finish(found, lengths):
-            moved, unclear, differ = 0, 0, []
-            for key, tracks in wanted.items():
-                hits = found.get(key, [])
-                if len(hits) == 1 and len(tracks) == 1:
-                    track, length = tracks[0], lengths.get(key)
-                    track.path = hits[0]
-                    if length and track.duration and abs(length - track.duration) > 1:
-                        track.duration = length
-                        if track.grid or track.cues:
-                            differ.append(track)
-                    reload_decks(track)
-                    moved += 1
-                elif hits:
-                    unclear += len(tracks)
+        def finish(found, unclear, lengths):
+            moved, unclear, differ = len(found), len(unclear), []
+            for track, path in found:
+                length = lengths[path]
+                track.path = path
+                if length and track.duration and abs(length - track.duration) > 1:
+                    track.duration = length
+                    if track.grid or track.cues:
+                        differ.append(track)
+                reload_decks(track)
             rest = len(lost) - moved
             if differ:
                 set_grid_check(differ, True)
@@ -1395,7 +1393,7 @@ def on_activate(app):
                 library_changed()
             detail = f"Wiedergefunden: {moved} · weiterhin fehlend: {rest}"
             if unclear:
-                detail += (f"\n{unclear} davon mehrdeutig (gleicher Dateiname mehrfach) – bitte im "
+                detail += (f"\n{unclear} davon mehrdeutig (gleicher Dateiname mehrfach, auch die Ordner entscheiden es nicht) – bitte im "
                            "Track-Editor von Hand zuordnen.")
             if differ:
                 detail += (f"\nAndere Länge als bisher: {len(differ)} – Beatgrid und Cues können daneben liegen. "
@@ -2550,6 +2548,8 @@ def on_activate(app):
 
     browser.connect("analysis-requested", on_analysis_requested)
     browser.connect("analysis-undo-requested", on_analysis_undo)
+    browser.connect("grid-checked", on_grid_checked)
+    browser.grid_checks = grid_checks
     browser.connect("tags-requested", lambda _w, tracks: read_tags(tracks))
     browser.set_organize_enabled(bool(settings.get("library_folder")))
 
