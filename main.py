@@ -91,6 +91,8 @@ DECK_SMALLEST = 120                     # … und mindestens so hoch, auch auf k
 DATE_SOURCES = ("vinyl", "cd", "cassette", "file")
 UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nicht digitalisiert“
 FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
+# Track-Felder, die weder Listen noch Gruppen der Seitenleiste bestimmen (siehe TrackBrowser.depends_on)
+LISTS_IGNORE = frozenset(("number", "title", "comment", "isrc", "year"))
 
 def as_int(value, default):
     try:
@@ -501,9 +503,10 @@ def on_activate(app):
         def done(result, error):
             for track, name, value in assigned:                 # erst jetzt, im Hauptthread
                 setattr(track, name, value)
-            if assigned:
-                save_edit()
-                library_changed(save=False)
+            if assigned:                                        # an den Listen ändert ein anderer Pfad nichts
+                schedule_save()                                 # bis dahin kennt movelog die neuen Orte
+                schedule_file_check()
+                show_covers()
             if error is not None:
                 show_info("Einsortieren fehlgeschlagen", str(error))
                 return
@@ -629,7 +632,10 @@ def on_activate(app):
                     and any(name in importer.ORGANIZE_FIELDS for name in changes)):
                 organize(tracks)                                # Dateien folgen den neuen Daten
             save_edit()
-            library_changed(save=False, tracks=tracks)              # Exemplare bestimmen die Gruppen
+            if LISTS_IGNORE.issuperset(changes) and not browser.depends_on(changes):
+                refresh_inventory()
+            else:
+                library_changed(save=False, tracks=tracks)          # Exemplare bestimmen die Gruppen
 
         editor = TrackEditor(win, tracks, apply, sound=lambda: (player.volume, player.muted), needs_check=needs_check,
                              show_grid=show_grid or len(tracks) == 1 and needs_check(tracks[0]),
@@ -2803,6 +2809,40 @@ def on_activate(app):
     def on_inventory_positions(units):
         inventorydialogs.PositionsDialog(win, units[0], lambda: units_touched(units)).present()
 
+    def copy_cover_to_folders(unit):
+        """Das Bild der Platte als cover.png in die Ordner ihrer Audiodateien; Vorhandenes erst nach Rückfrage."""
+        source = next((path for kind, path in covers.unit_sources(unit) if kind == "file" and os.path.isfile(path)), "")
+        folders = covers.folders_of(unit.tracks)
+        if not source or not folders:
+            show_info("Cover nicht kopiert", "Zu diesem Exemplar gibt es kein eigenes Cover." if not source else
+                      "Zu den Tracks dieses Exemplars gibt es keine Audiodateien.")
+            return
+
+        def copy():
+            try:
+                covers.copy_to_folders(source, folders)
+            except OSError as err:
+                show_info("Cover nicht kopiert", str(err))
+            show_covers()
+        there = [f for f in folders if os.path.exists(os.path.join(f, covers.COVER_NAME))]
+        if not there:
+            copy()
+            return
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Vorhandene cover.png ersetzen?")
+        dialog.set_detail("\n".join(there[:5] + ([f"… und {len(there) - 5} weitere"] if len(there) > 5 else [])))
+        dialog.set_buttons(["Abbrechen", "Ersetzen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(1)
+
+        def done(dlg, result):
+            try:
+                if dlg.choose_finish(result) == 1:
+                    copy()
+            except GLib.Error:
+                pass
+        dialog.choose(win, None, done)
+
     def set_inventory_cover(units, data):
         """Bilddaten als Cover der Exemplare; leer = entfernen."""
         try:
@@ -2826,6 +2866,8 @@ def on_activate(app):
             coverinput.choose(win, assign, cover_failed)
         elif action == "paste":
             coverinput.paste(win, assign, cover_failed)
+        elif action == "folder":
+            copy_cover_to_folders(units[0])
         else:
             assign(b"")
 

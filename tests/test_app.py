@@ -217,6 +217,15 @@ class Scenarios(unittest.TestCase):
     def test_cover_for_several(self):
         self.play("cover_for_several")
 
+    def test_edit_copies(self):
+        self.play("edit_copies")
+
+    def test_number_edit_is_light(self):
+        self.play("number_edit_is_light")
+
+    def test_cover_to_folder(self):
+        self.play("cover_to_folder")
+
     def test_enter_positions(self):
         self.play("enter_positions")
 

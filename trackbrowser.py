@@ -563,6 +563,21 @@ class TrackBrowser(Gtk.Paned):
         self._refresh(0)
         self._update_results()
 
+    def depends_on(self, names):
+        """Hängt von diesen Feldern der Tracks ab, was die Tabelle zeigt oder in welcher Reihenfolge? Die Zellen
+        selbst folgen einer Änderung von allein."""
+        if self._query or self.match_active:
+            return True
+        names = set(names)
+        if "number" in names:
+            names.add("copy_position")
+        if "year" in names:
+            names.add("date_released")
+        sorter = self.view.get_sorter()
+        used = {self._column_attrs.get(sorter.get_nth_sort_column(i)[0]) for i in range(sorter.get_n_sort_columns())}
+        used.update(col.attr for col in self._visible_columns())
+        return bool(names & used)
+
     # ---------- Sortieren ----------
     def _sort_key(self, attr):
         kind = self._sort_kinds.get(attr)

@@ -299,6 +299,93 @@ def cover_for_several(app):
     yield lambda: not _saved(app)[1].get("cover")
 
 
+def edit_copies(app):
+    """Reiter „Exemplare“: Das markierte Exemplar steht gleich daneben; Eingaben überstehen den Wechsel."""
+    from models import Copy
+    track = app.library[1]
+    track.copies = [Copy(format="vinyl", label="Eins"), Copy(format="file")]
+    track.update_summary()
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    field = lambda name: window._copy_form.widget(name)
+    window._form.focus("title")
+    window._notebook.set_current_page(1)
+    assert window._selected_index() == 0
+    rows = lambda: window._list.get_row_at_index
+    assert field("label").get_text() == "Eins"
+    field("position").set_text("A1")
+    window._list.select_row(rows()(1))
+    assert field("label").get_text() == "" and window._copies[0].position == "A1"
+    field("date_purchased").set_text("31.2.22")                 # ungültig: bleibt bei diesem Exemplar
+    window._list.select_row(rows()(0))
+    assert window._selected_index() == 1 and field("date_purchased").has_css_class("error")
+    window._on_ok()
+    assert app.window("TrackEditor") is window and window._notebook.get_current_page() == 1
+    field("date_purchased").set_text("")
+    window._duplicate_copy()
+    window._add_copy()
+    assert len(window._copies) == 4 and window._selected_index() == 3
+    window._remove_copy()
+    window._move_copy(-1)
+    field("label").set_text("Zwei")
+    assert window._collect()["copies"][1].label == "Zwei"
+    field("label").set_text("")                                 # wieder zurückgenommen
+    window._on_ok()
+    yield lambda: len(_saved(app)[1]["copies"]) == 3
+    assert [c.format for c in track.copies] == ["vinyl", "file", "file"]
+    assert track.copies[0].position == "A1" and not track.copies[1].label
+
+
+def number_edit_is_light(app):
+    """Eine neue Track-Nr. baut weder Seitenleiste noch Tabelle neu auf; hängt die Reihenfolge daran, doch."""
+    browser, track = app.objects("TrackBrowser")[0], app.library[1]
+    yield lambda: browser.track_store.get_n_items() == 3
+    spliced = []
+    browser.track_store.connect("items-changed", lambda *change: spliced.append(change[1:]))
+
+    def edit(number):
+        app.function("edit_tracks")([track])
+        window = yield lambda: app.window("TrackEditor")
+        window._form.widget("number").set_text(number)
+        window._on_ok()
+        yield lambda: _saved(app)[1]["number"] == number and app.window("TrackEditor") is None
+    yield from edit("7")
+    assert not spliced and track.copy_position == "7"
+    column = next(c for c, attr in browser._column_attrs.items() if attr == "copy_position")
+    browser.view.sort_by_column(column, 0)
+    spliced.clear()
+    yield from edit("8")
+    assert spliced
+
+
+def cover_to_folder(app):
+    """Ein Cover der Ablage auf Wunsch als cover.png in den Ordner der Audiodatei, aus Eigenschaften und Inventar."""
+    import covers
+    from gi.repository import Gdk, GLib
+    from models import Copy
+    pixels = GLib.Bytes.new(bytes(range(192)))
+    image = Gdk.MemoryTexture.new(8, 8, Gdk.MemoryFormat.R8G8B8, pixels, 24).save_to_png_bytes().get_data()
+    track = app.library[1]
+    folder = app.path("album")
+    os.makedirs(folder)
+    track.path = os.path.join(folder, "a.wav")
+    track.cover = covers.store(image)
+    target = os.path.join(folder, "cover.png")
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    assert window._cover_folder.get_visible() and not window._cover_folder.get_active()
+    window._cover_folder.set_active(True)
+    window._on_ok()
+    assert os.path.exists(target) and track.cover
+    yield lambda: app.window("TrackEditor") is None
+    os.remove(target)
+    track.copies = [Copy(format="vinyl", cover=track.cover)]
+    track.cover = ""
+    unit = next(u for u in inventory.build_units(app.library.values()) if track in u.tracks)
+    app.function("copy_cover_to_folders")(unit)
+    assert os.path.exists(target)
+
+
 def enter_positions(app):
     """Positionen einer Platte: leeres Feld zeigt die Track-Nr., Eingabetaste geht weiter, gesichert wird am Exemplar."""
     from models import Copy
@@ -904,7 +991,7 @@ def step_through_tracks(app):
     assert window.tracks == [shown[1]] and entry("date_added").has_css_class("error")
     entry("date_added").set_text("")
     window._notebook.set_current_page(1)
-    window._copies[0].merchant = "Laden"
+    window._copy_form.widget("merchant").set_text("Laden")
     window._next.emit("clicked")
     assert shown[1].copies[0].merchant == "Laden" and shown[1].date_added == ""
     assert window._notebook.get_current_page() == 1 and not window._next.get_sensitive()

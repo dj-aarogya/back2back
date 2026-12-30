@@ -64,7 +64,8 @@ verfügbar.
   erscheinen passende Einträge anderer Tracks, auch bei Tippfehlern (↓ und Eingabe übernehmen). Ein Datum geht als
   5.11.22, 11/2022, Nov 2022 oder „gestern“.
 - Cover: Im Basis-Pfad liegen sie als `cover.png` neben den Dateien (auch Navidrome zeigt sie), alle anderen in
-  einer eigenen Ablage; andere Musikordner bleiben unverändert. Im Inventar kann jede Platte, CD oder Kassette
+  einer eigenen Ablage; andere Musikordner bleiben unverändert. Auf Wunsch kommt ein
+  Cover der Ablage als `cover.png` in den Albumordner (Häkchen in den Eigenschaften oder Rechtsklick im Inventar). Im Inventar kann jede Platte, CD oder Kassette
   ein eigenes Bild bekommen: aus dem Browser oder Dateimanager auf die Zeile ziehen, kopieren und mit Strg+V einfügen
   oder per Rechtsklick wählen. Im Track-Editor geht das genauso.
 

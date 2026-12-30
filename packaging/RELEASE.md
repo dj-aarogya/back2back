@@ -21,7 +21,7 @@ Decks:
 Tracks und Inventar:
 - Track-Editor: neuer Reiter „Raster und Cues“ mit Vorhören und Metronom, Blättern zum nächsten Track, Vorschläge beim
   Tippen, freie Datumseingabe. Eine Analyse lässt sich rückgängig machen.
-- Cover hereinziehen oder einfügen, auch je Exemplar. Außerhalb des Basis-Pfads schreibt Back2Back keine `cover.png` mehr.
+- Cover hereinziehen oder einfügen, auch je Exemplar. Außerhalb des Basis-Pfads schreibt Back2Back eine `cover.png` nur noch auf Wunsch.
 - Ein Import-Ordner für alles Neue; seine Unterordner bestimmen Händler oder Tonträger.
 
 Abgleich und Einstellungen:

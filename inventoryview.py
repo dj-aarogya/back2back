@@ -234,6 +234,7 @@ class InventoryView(Gtk.Box):
                                ("positions", self._on_positions),
                                ("cover", lambda units: self._on_cover(units, "choose")),
                                ("cover-paste", lambda units: self._on_cover(units, "paste")),
+                               ("cover-folder", lambda units: self._on_cover(units, "folder")),
                                ("cover-remove", lambda units: self._on_cover(units, "remove"))):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
@@ -265,6 +266,7 @@ class InventoryView(Gtk.Box):
         images = Gio.Menu()
         images.append("Cover wählen …", "inv.cover")
         images.append("Cover einfügen", "inv.cover-paste")
+        images.append("Cover als cover.png in den Ordner", "inv.cover-folder")
         images.append("Cover entfernen", "inv.cover-remove")
         menu.append_section(None, images)
         online = Gio.Menu()
@@ -347,6 +349,9 @@ class InventoryView(Gtk.Box):
             return
         self._actions["discogs"].set_enabled(any(u.value("discogs_id") for u in units))
         self._actions["cover-paste"].set_enabled(coverinput.can_paste(self))
+        self._actions["cover-folder"].set_enabled(
+            len(units) == 1 and any(t.path for t in units[0].tracks)
+            and any(kind == "file" for kind, _path in covers.unit_sources(units[0])))
         self._actions["cover-remove"].set_enabled(any(u.value("cover") for u in units))
         for name in ("discogs-link", "positions"):
             self._actions[name].set_enabled(len(units) == 1 and units[0].format != "file")
