@@ -49,6 +49,10 @@ def _texts(value):
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _text_lists(value):
+    return isinstance(value, dict) and all(_texts(v) for v in value.values())
+
+
 def _table(value):
     return isinstance(value, dict)
 
@@ -93,7 +97,7 @@ GROUPS = (
         "theme": _choice("system", "light", "dark"), "text_scale": _number(50, 300), "tooltips": _text,
         "key_format": _text, "waveform_scheme": _text, "waveform_colors": _texts, "color_names": _text_table,
         "expert_mode": _flag, "used_parts": _texts, "medium": _choice("vinyl", "digital", "both"),
-        "hidden_sources": _texts}),
+        "hidden_sources": _texts, "list_groups": _text_lists}),
     ("tables", "Tabellen", "Spalten, Breiten, Sortierung und Filter der Tracks und des Inventars", {
         "table": _track_table, "browser_filters": _flag, "inventory_view": _unit_table}),
     ("library", "Mediathek und Import", "Umgang mit Dateien, Import-Regeln, Artist-Ausnahmen, Standorte", {
@@ -118,7 +122,7 @@ GROUPS = (
         "label_paper_rows": _number(1, 1000), "label_paper_scale": _number(1, 1000), "label_paper_color": _flag,
         "label_uniform": _flag}),
     ("shortcuts", "Tastenkürzel", "alle geänderten Kürzel", {
-        "shortcuts": lambda v: isinstance(v, dict) and all(_texts(keys) for keys in v.values())}),
+        "shortcuts": _text_lists}),
     ("services", "Zugänge", "Adresse und Benutzer von Navidrome, Client-ID von Tidal; ohne Passwörter und Anmeldungen", {
         "navidrome_url": _text, "navidrome_user": _text, "tidal_client_id": _text, "tidal_redirect": _text}),
     ("paths", "Ordner und Dateien", "Basis-Pfad, Import-Ordner, Dateien der DJ-Programme, Netzwerk", {

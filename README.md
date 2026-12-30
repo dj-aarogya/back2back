@@ -39,9 +39,12 @@ verfügbar.
   - je Format „Nicht digitalisiert“,
   - „Abgegeben“ nach Jahr,
   - die „Wunschliste“ für gesuchte Tracks,
-  - „Favoriten“ nach Datum und Genre,
+  - „Favoriten“ nach Genre,
   - „Tags“ mit einer Liste je Tag (Rechtsklick: Tag in der ganzen Mediathek umbenennen,
     zusammenführen oder entfernen).
+
+  Mediathek, Formate und Favoriten lassen sich auch anders unterteilen: nach Datum, Genre, Label, Jahrzehnt, Bewertung
+  oder Farbe, auf Wunsch nach mehreren zugleich (Rechtsklick → „Unterteilen nach“ oder Einstellungen → Anzeige).
 
   Einzelne Quellen der Seitenleiste lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
 - Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,

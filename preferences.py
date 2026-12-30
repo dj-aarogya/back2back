@@ -7,6 +7,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk, Gio, GLib, GObject, Pango
 
+import autolists
 import expert
 import firstrun
 import importfolder
@@ -33,7 +34,7 @@ import waveform
 from deck import LOOP_SIZES
 from models import COLOR_NAME_MAX, FORMATS, MP3_OFFSET_MS, TRACK_COLORS
 from trackeditor import _wrap_dialog
-from sourcelist import HIDDEN_SETTING
+from sourcelist import HIDDEN_SETTING, SOURCE_LABELS
 
 # Seitenleiste: (Gruppe oder "", [(Seite, Titel)])
 SIDEBAR = (("Allgemein", (("display", "Anzeige"), ("library", "Mediathek"), ("audio", "Audio"),
@@ -129,7 +130,7 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, traktor_both=False, sources=(), backup_now=None, on_setup=None, on_import=None, notice=""):
+                 mixxx_tree=None, traktor_both=False, sources=(), backup_now=None, lost_lists=None, on_setup=None, on_import=None, notice=""):
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 760)
         self._on_apply = on_apply
@@ -137,6 +138,7 @@ class PreferencesWindow(Gtk.Window):
         self._manager = manager
         self._backup_folder = backup_folder
         self._backup_now = backup_now    # Funktion: jetzt sichern, gibt den Pfad der Sicherung zurück
+        self._lost_lists = lost_lists    # Funktion({Source: Unterteilungen}): Hinweis auf wegfallende angehakte Listen
         self._saved = False
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
@@ -458,11 +460,53 @@ class PreferencesWindow(Gtk.Window):
             self._source_checks[key] = check
             source_box.append(check)
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
+        sidebar += [_note("Listen unterteilen nach:"), self._groups_grid(settings), self._groups_note]
 
         display = _page(_heading("Darstellung"), look_grid, *sidebar, *self._parts_rows(settings))
         library = _page(_heading("Mediathek-Ordner"), library_box,
                         _heading("Import"), import_grid, artists_expert)
         return display, library
+
+    def _groups_grid(self, settings):
+        """Je Source ankreuzen, wonach ihre automatischen Listen unterteilt sind (autolists.groups_of)."""
+        grid = Gtk.Grid(row_spacing=2, column_spacing=14)
+        columns = [(key, title, "") for key, title, _empty in autolists.GROUPINGS]
+        columns.insert(columns.index((autolists.GENRE, "Genre", "")) + 1, (
+            autolists.GENRE_YEARS, "… je Jahr", "Jedes Genre noch einmal nach Jahren aufteilen"))
+        for col, (_key, title, tip) in enumerate(columns, 1):
+            grid.attach(Gtk.Label(label=title, tooltip_text=tip or None, css_classes=["dim-label"]), col, 0, 1, 1)
+        self._group_checks = {}
+        for row, source in enumerate(autolists.GROUPED_SOURCES, 1):
+            grid.attach(Gtk.Label(label=SOURCE_LABELS[source], xalign=0), 0, row, 1, 1)
+            chosen = autolists.groups_of(settings, source)
+            checks = self._group_checks[source] = {}
+            for col, (key, title, tip) in enumerate(columns, 1):
+                check = checks[key] = Gtk.CheckButton(active=key in chosen, halign=Gtk.Align.CENTER, tooltip_text=tip or None)
+                check.update_property([Gtk.AccessibleProperty.LABEL], [f"{SOURCE_LABELS[source]}: {title}"])
+                check.connect("toggled", self._on_group_toggled)
+                grid.attach(check, col, row, 1, 1)
+            checks[autolists.GENRE].bind_property("active", checks[autolists.GENRE_YEARS], "sensitive",
+                                                  GObject.BindingFlags.SYNC_CREATE)
+        self._groups_note = _note("")
+        self._groups_note.set_visible(False)
+        return grid
+
+    def _groups(self):
+        """{Source: Unterteilungen}, wie angekreuzt."""
+        return {source: [key for key in (*autolists.GROUP_KEYS, autolists.GENRE_YEARS) if checks[key].get_active()]
+                for source, checks in self._group_checks.items()}
+
+    def _group_values(self):
+        """Nur, was gespeichert ist oder abweicht: Sonst stünde die Vorgabe mit jedem „Sichern“ fest."""
+        saved = self._settings.get(autolists.GROUPS_SETTING)
+        saved = saved if isinstance(saved, dict) else {}
+        return {**saved, **{source: groups for source, groups in self._groups().items()
+                            if tuple(groups) != autolists.groups_of(self._settings, source)}}
+
+    def _on_group_toggled(self, _check):
+        text = self._lost_lists(self._groups()) if self._lost_lists is not None else ""
+        self._groups_note.set_label(text)
+        self._groups_note.set_visible(bool(text))
 
     def _parts_rows(self, settings):
         """Genutzte Programmteile (Experteneinstellung) und der Knopf für den Einrichtungs-Assistenten."""
@@ -1470,6 +1514,7 @@ class PreferencesWindow(Gtk.Window):
         self._traktor_both, self._tk_before = self._tk_direction.get_selected() == 1, self._tk_choice()
         self._on_apply(values)
         self._values_before = self._values()
+        self._on_group_toggled(None)                            # der Hinweis hat sich erledigt
         return True
 
     def _values(self):
@@ -1493,6 +1538,7 @@ class PreferencesWindow(Gtk.Window):
             "text_scale": theme.TEXT_SCALES[self._text_scale.get_selected()],
             **({HIDDEN_SETTING: [k for k, c in self._source_checks.items() if not c.get_active()]}
                if self._source_checks else {}),
+            autolists.GROUPS_SETTING: self._group_values(),
             "backup_keep": int(self._backup_keep.get_value()),
             player.DEVICE_SETTING: self._audio_choice(),
             player.LATENCY_SETTING: player.LATENCY_CHOICES[self._latency.get_selected()][0],

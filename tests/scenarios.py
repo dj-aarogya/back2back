@@ -487,6 +487,58 @@ def expert_settings(app):
     assert window._match(window._rows["rekordbox"]) == "page"
 
 
+def group_lists(app):
+    """„Unterteilen nach“: per Rechtsklick und in den Einstellungen; Warnung, wenn angehakte Listen wegfallen."""
+    from sourcelist import SourceList
+    asked, answer = [], [0]
+
+    def choose(dialog, _parent, _cancel, done):
+        asked.append(dialog.get_detail())
+        done(type("Answer", (), {"choose_finish": lambda _self, _result: answer[0]})(), None)
+    Gtk.AlertDialog.choose = choose
+    lists, settings = app.objects("SourceList")[0], app.objects("InventoryView")[0]._settings
+    assert isinstance(lists, SourceList)
+
+    def titles(key):
+        store = lists.sources[key].children
+        return [store.get_item(i).title for i in range(store.get_n_items())]
+    first, second = list(app.library.values())[:2]
+    first.genre, first.favorite, first.label, second.favorite = "House", True, "Warp", True
+    app.function("library_changed")()
+    assert titles("favorites") == ["Datum", "Genre"], titles("favorites")       # wie vor der Einstellung
+
+    def toggle(key, kind):
+        lists._ctx_item = lists.sources[key]
+        lists._group_actions[kind].activate(None)
+    toggle("favorites", "date")
+    toggle("favorites", "genre_years")
+    assert titles("favorites") == ["House", "Ohne Genre"] and not asked
+    toggle("favorites", "genre")                                # ohne Unterteilung bleibt die Source stehen
+    assert titles("favorites") == [] and lists.sources["favorites"] in lists.visible_sources()
+    toggle("favorites", "genre")
+    settings["mixxx_marks"] = {"Favoriten\x1fHouse": True}
+    toggle("favorites", "label")
+    assert len(asked) == 1 and "Mixxx" in asked[0] and titles("favorites") == ["House", "Ohne Genre"], asked
+    answer[0] = 1
+    toggle("favorites", "label")
+    assert titles("favorites") == ["Genre", "Label"]
+    yield lambda: _settings(app).get("list_groups", {}).get("favorites") == ["genre", "label"]
+
+    app.function("open_preferences")(tab="display")
+    window = yield lambda: app.window("PreferencesWindow")
+    assert not window._changed_values(), window._changed_values()
+    window._group_checks["library"]["date"].set_active(False)
+    window._group_checks["library"]["rating"].set_active(True)
+    assert not window._groups_note.get_visible()
+    settings["mixxx_marks"]["Favoriten\x1fGenre\x1fHouse"] = True
+    window._group_checks["favorites"]["label"].set_active(False)
+    assert "Mixxx" in window._groups_note.get_label() and window._groups_note.get_visible()
+    window._on_take()
+    assert titles("library")[-1] == "Ohne Bewertung" and titles("favorites") == ["House", "Ohne Genre"], titles("library")
+    assert not window._groups_note.get_visible()
+    window.close()
+
+
 def labels_ask_first(app):
     """Etiketten ohne Markierung: erst fragen; im Inventar gilt die Tabelle dort."""
     from models import Copy

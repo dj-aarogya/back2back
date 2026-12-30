@@ -238,6 +238,9 @@ class Scenarios(unittest.TestCase):
     def test_expert_settings(self):
         self.play("expert_settings")
 
+    def test_group_lists(self):
+        self.play("group_lists")
+
     def test_labels_ask_first(self):
         self.play("labels_ask_first")
 
