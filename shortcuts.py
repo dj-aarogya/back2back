@@ -565,8 +565,6 @@ class ShortcutPanel(Gtk.Box):
                          xalign=0, wrap=True)
         hint.add_css_class("dim-label")
         self.append(hint)
-        if expert_switch is not None:
-            self.append(expert_switch.note("shortcuts"))
         self._rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._menu_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         heading = Gtk.Label(xalign=0, margin_top=12)
@@ -575,8 +573,7 @@ class ShortcutPanel(Gtk.Box):
         menu_section.append(heading)
         menu_section.append(self._menu_rows)
         if expert_switch is not None:
-            expert_switch.only(menu_section, "shortcuts",
-                               lambda: any(manager.is_custom(n) for n in MENU))
+            expert_switch.only(menu_section, lambda: any(manager.is_custom(n) for n in MENU))
             self._expert = expert_switch
         else:
             self._expert = None
@@ -624,7 +621,7 @@ class ShortcutPanel(Gtk.Box):
                     row.append(button)
             (self._menu_rows if name in MENU else self._rows).append(row)
         if self._expert is not None:
-            self._expert.update()                       # Hinweis „weicht vom Standard ab“
+            self._expert.update()                       # eigene Kürzel zeigen die Menüs
 
     def _set(self, name, keys):
         self._manager.set_keys(name, keys)

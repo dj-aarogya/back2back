@@ -37,7 +37,6 @@ class SourcesPage(Gtk.Box):
         self._banner = self._conflict_banner()
         if self._banner is not None:
             self.append(self._banner)
-        self.append(expert_switch.note("sources"))
 
         # Zwei Knöpfe statt Gtk.Stack: Mit ungleich hohen Seiten zieht der Stack in GTK 4.14 das
         # Fenster beim Umschalten so breit, wie der längste Text ohne Umbruch wäre
@@ -126,8 +125,7 @@ class SourcesPage(Gtk.Box):
             box.append(check)
         button.set_popover(Gtk.Popover(child=box))
         update()
-        self._expert.only(button, "sources",
-                          lambda: any(n in self._ignore.get(s, ()) for s, n, _e in entries))
+        self._expert.only(button, lambda: any(n in self._ignore.get(s, ()) for s, n, _e in entries))
         return button
 
     def _track_page(self):

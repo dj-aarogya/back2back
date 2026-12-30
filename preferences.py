@@ -185,7 +185,7 @@ class PreferencesWindow(Gtk.Window):
         self._query = ""
         self._page_texts = None                      # erst bei der ersten Suche einsammeln
         self._sidebar.set_filter_func(self._sidebar_filter)
-        self._expert.on_toggle(lambda _on: self._query and self._sidebar.invalidate_filter())
+        self._expert.on_toggle(self._on_expert)
         self._search = Gtk.SearchEntry(placeholder_text="Suchen", margin_top=6, margin_bottom=6,
                                        margin_start=6, margin_end=6)
         self._search.connect("search-changed", self._on_search)
@@ -207,9 +207,14 @@ class PreferencesWindow(Gtk.Window):
         content.append(self._stack)
         tab = {"general": "display"}.get(tab, tab)
         self.show_page(tab if tab in self._rows else "display")
-        self._expert.update()
+        self._expert.ready()
         _wrap_dialog(self, content, self._on_ok, start=self._expert.widget())   # auf jeder Seite erreichbar
         self._values_before = self._values()
+
+    def _on_expert(self, _active):
+        self._page_texts = None                      # andere Texte sind zu sehen
+        if self._query:
+            self._sidebar.invalidate_filter()
 
     def show_page(self, key):
         """Seite key zeigen (und in der Seitenleiste markieren)."""
@@ -244,7 +249,7 @@ class PreferencesWindow(Gtk.Window):
     def _match(self, row):
         """None (passt nicht), "page" oder "expert" (nur in ausgeblendeten Experteneinstellungen)."""
         if self._page_texts is None:
-            experts = {id(w) for w, _when in self._expert._items}
+            experts = {id(w) for w in self._expert.hidden()}
             expert_widgets = _IdSet(experts)
             self._page_texts = {}
             for key in self._rows:
@@ -319,7 +324,7 @@ class PreferencesWindow(Gtk.Window):
                          "Track-Nr. ändern",
             active=bool(settings.get("reorganize", True)))
         managed = self._managed.get_active
-        x.only(self._reorganize, "library", lambda: managed() and not self._reorganize.get_active(),
+        x.only(self._reorganize, lambda: managed() and not self._reorganize.get_active(),
                when=managed)
         x.watch(self._reorganize, "toggled")
 
@@ -329,7 +334,7 @@ class PreferencesWindow(Gtk.Window):
         delete_row = Gtk.Box(spacing=8, margin_start=24)
         delete_row.append(Gtk.Label(label="Beim Löschen von Tracks ihre Dateien im Basis-Pfad"))
         delete_row.append(self._delete_files)
-        x.only(delete_row, "library", lambda: managed() and self._delete_files.get_selected() != 0,
+        x.only(delete_row, lambda: managed() and self._delete_files.get_selected() != 0,
                when=managed)
         x.watch(self._delete_files, "notify::selected")
 
@@ -388,7 +393,7 @@ class PreferencesWindow(Gtk.Window):
             active=bool(settings.get(tagrules.LABEL_SETTING, False)))
         for row, check in enumerate((self._comment_catalog, self._grouping_label), 2):
             import_grid.attach(check, 1, row, 2, 1)
-            x.only(check, "library", check.get_active)
+            x.only(check, check.get_active)
             x.watch(check, "toggled")
 
         # Künstler-Ausnahmen (Import)
@@ -402,7 +407,7 @@ class PreferencesWindow(Gtk.Window):
                  _note("Namen mit „&“, „/“ oder „and“, die in der Artist-Liste nicht geteilt werden, "
                        "einer pro Zeile (zusätzlich zu den vorgegebenen, z. B. Simon & Garfunkel)."),
                  frame),
-            "library", lambda: bool(self._exceptions_text().strip()))
+            lambda: bool(self._exceptions_text().strip()))
         x.watch(self._exceptions.get_buffer(), "changed")
 
         # Darstellung
@@ -451,7 +456,7 @@ class PreferencesWindow(Gtk.Window):
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
 
         display = _page(_heading("Darstellung"), look_grid, *sidebar, *self._parts_rows(settings))
-        library = _page(x.note("library"), _heading("Mediathek-Ordner"), library_box,
+        library = _page(_heading("Mediathek-Ordner"), library_box,
                         _heading("Import"), import_grid, artists_expert)
         return display, library
 
@@ -465,11 +470,10 @@ class PreferencesWindow(Gtk.Window):
             self._part_checks[key] = check
             flow.append(check)
         parts = _box(_note("Nicht angehakte Teile fehlen in den Menüs und hier in den Einstellungen."), flow)
-        self._expert.only(parts, "display",
-                          lambda: not all(c.get_active() for c in self._part_checks.values()))
+        self._expert.only(parts, lambda: not all(c.get_active() for c in self._part_checks.values()))
         for check in self._part_checks.values():
             self._expert.watch(check, "toggled")
-        rows = [_heading("Programmteile"), self._expert.note("display"), parts]
+        rows = [_heading("Programmteile"), parts]
         if self._on_setup is not None:
             again = Gtk.Button(label="Einrichtungs-Assistent …", halign=Gtk.Align.START,
                                tooltip_text="Medium und genutzte Programme neu wählen (schließt die "
@@ -532,13 +536,14 @@ class PreferencesWindow(Gtk.Window):
         self._rb = self._dj_checks(settings, "rekordbox", "Rekordbox")
         self._mp3_ms = Gtk.SpinButton.new_with_range(0, 200, 1)
         self._mp3_ms.set_value(float(settings.get("mp3_offset_ms", MP3_OFFSET_MS)))
+        self._mp3_ms.set_valign(Gtk.Align.CENTER)               # nicht so hoch wie der Text daneben
         ms_row = Gtk.Box(spacing=8)
         ms_row.append(Gtk.Label(label="MP3-Zeitkorrektur"))
         ms_row.append(self._mp3_ms)
         ms_row.append(_note(f"ms – so viel später rechnen Rekordbox und die Pioneer-Player bei "
                             f"MP3-Dateien (Standard {MP3_OFFSET_MS}). Gilt beim Abgleich mit Rekordbox "
                             f"und beim Export auf den USB-Stick."))
-        self._expert.only(ms_row, "rekordbox", lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
+        self._expert.only(ms_row, lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
         self._tk = self._dj_checks(settings, "traktor", "Traktor")
@@ -560,14 +565,14 @@ class PreferencesWindow(Gtk.Window):
         rb_note = _note("In Rekordbox: Datei › Exportieren › Sammlung im XML-Format, immer an dieselbe Stelle.")
 
         return (
-            _page(self._expert.note("mixxx"), *self._mixxx_rows(settings)),
-            _page(self._expert.note("rekordbox"), _heading("Abgleich"), xml_row,
+            _page(*self._mixxx_rows(settings)),
+            _page(_heading("Abgleich"), xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._rb_auto), rb_note,
                   _heading("Übernehmen"), *self._rb.values(), self._sources_link(), ms_row),
-            _page(self._expert.note("traktor"), _heading("Abgleich"), tk_xml_row,
+            _page(_heading("Abgleich"), tk_xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._tk_auto), tk_note,
                   self._traktor_direction()),
-            _page(self._expert.note("itunes"), _heading("Abgleich"), it_xml_row,
+            _page(_heading("Abgleich"), it_xml_row,
                   _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
                   _heading("Übernehmen"), self._it_added, self._it_playlists, self._sources_link()))
 
@@ -659,7 +664,7 @@ class PreferencesWindow(Gtk.Window):
         self._mixxx_opts = self._two_way_options(settings, mixxxdialog.MIXXX, self._mixxx_tree)
         database = self._expert.only(
             _box(_heading("Datenbank"), row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")),
-            "mixxx", lambda: bool(self._mixxx_db.get_text().strip()))
+            lambda: bool(self._mixxx_db.get_text().strip()))
         self._expert.watch(self._mixxx_db, "changed")
         return [_heading("Abgleich"), self._mixxx_auto, _heading("Was abgeglichen wird"),
                 _note("Gilt beim Programmstart und von Hand; das Fenster „Mit Mixxx abgleichen“ zeigt dieselbe Auswahl."),
@@ -705,9 +710,8 @@ class PreferencesWindow(Gtk.Window):
                 grid.attach(browse, 2, row, 1, 1)
                 widgets.append(browse)
             if expert_only:
-                for i, widget in enumerate(widgets):
-                    x.only(widget, "network",
-                           (lambda e=entry: bool(e.get_text().strip())) if i == 0 else None)
+                for widget in widgets:
+                    x.only(widget, lambda entry=entry: bool(entry.get_text().strip()))
                 x.watch(entry, "changed")
 
         self._net_audio_sync = Gtk.CheckButton(label="Audiodateien mit Netzwerk-Ordner abgleichen",
@@ -716,7 +720,6 @@ class PreferencesWindow(Gtk.Window):
                                      "verwalten“): Audiodateien werden immer dort abgelegt.")
         self._update_net_audio()
         return _page(
-            x.note("network"),
             _heading("Mehrere Geräte abgleichen"),
             _note("Der Netzwerk-Abgleich tauscht über den Austauschordner Tracks, Cues, Raster, Playlists "
                   "und gemeinsame Einstellungen. Jedes Gerät behält seine eigene Mediathek."),
@@ -793,11 +796,9 @@ class PreferencesWindow(Gtk.Window):
             _heading("Abgleich"), self._nd_ratings, self._nd_import,
             _note("Nur auf einer Seite geändert: der Wert geht hinüber. Auf beiden: es gilt die Hauptquelle (Seite „Quellen“)."),
             _heading("Scan"), self._nd_scan)
-        x.only(expert_box, "navidrome",
-               lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
-                            or not self._nd_import.get_active()))
+        x.only(expert_box, lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
+                                          or not self._nd_import.get_active()))
         return _page(
-            x.note("navidrome"),
             _heading("Navidrome-Server"),
             _note("Gespeichert wird nur ein Token aus dem Passwort, und nur auf diesem Gerät."),
             grid, self._nd_status,
@@ -1092,11 +1093,13 @@ class PreferencesWindow(Gtk.Window):
                     continue
                 grid.attach(widget, col, row[0], 1, 1)
                 if expert_only:                     # ungenutzte Programme: Zeile ausblenden
-                    self._expert.only(widget, "paths", when=check and check.get_active)
+                    self._expert.only(widget, lambda: bool(entry.get_text().strip()), check and check.get_active)
                 elif check is not None:
                     check.bind_property("active", widget, "visible", GObject.BindingFlags.SYNC_CREATE)
-            if expert_only and check is not None:
-                self._expert.watch(check, "toggled")
+            if expert_only:
+                self._expert.watch(entry, "changed")
+                if check is not None:
+                    self._expert.watch(check, "toggled")
             row[0] += 1
 
         def mixxx_found():
@@ -1259,10 +1262,9 @@ class PreferencesWindow(Gtk.Window):
                 "Wie schnell Play, Cue, Pause und Tempo hörbar greifen. „Niedrig“ reagiert am "
                 "direktesten, kann aber unter Last knacksen oder Aussetzer haben; „Hoch“ ist am "
                 "robustesten (langsame Rechner, Bluetooth). Gilt nur auf diesem Gerät.")),
-            "audio", lambda: self._latency.get_selected() != 1)
+            lambda: self._latency.get_selected() != 1)
         self._expert.watch(self._latency, "notify::selected")
-        return _page(
-            self._expert.note("audio"), _heading("Wiedergabe"), row, self._audio_status, latency)
+        return _page(_heading("Wiedergabe"), row, self._audio_status, latency)
 
     def _fill_audio_devices(self, selected):
         self._audio_names = ["", *(name for name, _d in player.output_devices())]

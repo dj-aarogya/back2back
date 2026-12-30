@@ -199,7 +199,7 @@ class MixxxOptions(Gtk.Box):
     def _expert_only(self, widget, differs, *watch):
         """widget nur im Expertenmodus zeigen, oder wenn differs() (weicht von der Vorgabe ab)."""
         if self._expert_switch is not None:
-            self._expert_switch.only(widget, self.side.page, differs)
+            self._expert_switch.only(widget, differs)
             for source, signal in watch:
                 self._expert_switch.watch(source, signal)
         else:

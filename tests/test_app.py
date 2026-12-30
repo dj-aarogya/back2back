@@ -235,6 +235,9 @@ class Scenarios(unittest.TestCase):
     def test_mixxx_settings(self):
         self.play("mixxx_settings")
 
+    def test_expert_settings(self):
+        self.play("expert_settings")
+
     def test_traktor_settings(self):
         self.play("traktor_settings")
 

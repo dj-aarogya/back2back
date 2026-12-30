@@ -456,6 +456,36 @@ def mixxx_settings(app):
     assert saved["sync_mixxx"]["playlists_export"] is False
 
 
+def expert_settings(app):
+    """Experteneinstellungen: Was vom Standard abweicht, ist auch ohne Schalter da und bleibt beim Zurückstellen
+    stehen, bis man umschaltet."""
+    app.function("open_preferences")(tab="rekordbox")
+    window = yield lambda: app.window("PreferencesWindow")
+    spin, expert = window._mp3_ms, window._expert
+    row, standard = spin.get_parent(), spin.get_value()
+    yield lambda: window._rb_xml.get_mapped()
+    assert not expert.active and not row.get_visible() and row in expert.hidden()
+    expert.switch.set_active(True)
+    assert row.get_visible() and row not in expert.hidden()
+    spin.set_value(standard + 5)
+    assert row.get_tooltip_text() is None
+    expert.switch.set_active(False)
+    assert row.get_visible() and expert.MARK in row.get_tooltip_text()
+    spin.set_value(standard)                                    # verschwindet nicht unter der Maus
+    assert row.get_visible() and row.get_tooltip_text() is None
+    expert.switch.set_active(True)
+    expert.switch.set_active(False)
+    assert not row.get_visible()
+    spin.set_value(standard + 5)
+    window._on_ok()
+    yield lambda: _settings(app).get("mp3_offset_ms") == standard + 5 and app.window("PreferencesWindow") is None
+    app.function("open_preferences")(tab="rekordbox")
+    window = yield lambda: app.window("PreferencesWindow")
+    yield lambda: window._mp3_ms.get_mapped()
+    window._query = "zeitkorrektur"                             # die Suche nennt sie dann nicht „Experte“
+    assert window._match(window._rows["rekordbox"]) == "page"
+
+
 def traktor_settings(app):
     """Einstellungen → Traktor: Richtung und dazu passende Optionen; ohne Änderung bleibt beides ungespeichert."""
     def opened():
