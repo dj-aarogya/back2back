@@ -925,15 +925,18 @@ def on_activate(app):
 
     def check_xml(kind):
         """Beim Start: Ist die gemerkte rekordbox.xml, collection.nml bzw. iTunes-Mediathek neuer als beim letzten
-        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen."""
+        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen. Traktor in beide Richtungen
+        vergleicht immer: Geändert haben kann sich auch etwas in Back2Back."""
         mode = syncdialog.auto_mode(settings, kind)
+        if mode != "off" and kind == "traktor" and traktor_both_ways():
+            path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
+            if path:
+                auto_traktor(path, window=mode == "ask")
+            return GLib.SOURCE_REMOVE
         if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
             return GLib.SOURCE_REMOVE
         path = syncdialog.saved_xml(settings, kind)
-        if kind == "traktor" and mode == "ask" and traktor_both_ways():
-            open_traktor_both(path)
-        else:
-            start_sync(kind, path=path, auto=mode == "auto")   # "ask": Fenster mit Vorschau
+        start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
         return GLib.SOURCE_REMOVE
 
     def notice_sources():
@@ -1086,38 +1089,51 @@ def on_activate(app):
         """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
         dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war).
         window: stattdessen das Fenster mit der Vorschau öffnen, wenn es etwas abzugleichen gibt."""
-        title = "Automatischer Abgleich mit Mixxx übersprungen"
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
+        title = "Automatischer Abgleich mit Mixxx übersprungen"
         if not path:
             show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich → Mixxx).")
-            return GLib.SOURCE_REMOVE
-        if mixxxdb.is_running():
+        elif mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
-            return GLib.SOURCE_REMOVE
-
-        if window:
+        elif window:
             open_mixxx(path, only_changes=True)
-            return GLib.SOURCE_REMOVE
-
-        def go(mdata):
-            base = mixxxsync.load_base(mixxx_base_file, path)
-            opts = mixxxdialog.saved_options(settings)
-            folder = sl.import_folder("mixxx")
-            args = (dict(library), our_playlists(), mdata, base, opts,
-                    storage._export_nodes(folder) if folder is not None else None)
-
-            def planned(plan, error):
-                if error is not None:
-                    show_info("Automatischer Abgleich mit Mixxx fehlgeschlagen", str(error))
-                elif plan.has_changes():
-                    apply_mixxx(plan, opts, base, auto=True)
-                elif announce:
-                    show_info("Automatisch mit Mixxx abgeglichen",
-                              "Nichts zu übernehmen: beide Seiten stimmen überein.")
-            busy.run("Mit Mixxx abgleichen", lambda progress, _c: (
-                progress("Vergleiche mit der Mediathek …"), mixxxsync.plan(*args))[1], planned, cancellable=False)
-        read_mixxx(path, go, title)
+        else:
+            read_mixxx(path, lambda mdata: sync_silently(
+                mdata, mixxxsync.load_base(mixxx_base_file, path), mixxxdialog.MIXXX, two_way("mixxx"), announce), title)
         return GLib.SOURCE_REMOVE
+
+    def auto_traktor(path, window=False):
+        """Beim Programmstart in beide Richtungen abgleichen, wie auto_mixxx."""
+        if traktorsync.is_running():
+            show_info("Automatischer Abgleich mit Traktor übersprungen",
+                      "Traktor läuft. Bitte Traktor beenden und von Hand abgleichen.")
+        elif window:
+            open_traktor_both(path, only_changes=True)
+        else:
+            def go(data):
+                backend = traktorsync.make_backend(data)
+                sync_silently(data, mixxxsync.load_base(traktor_base_file, path), mixxxdialog.traktor_side(backend),
+                              two_way("traktor", backend))
+            read_traktor(path, go, "Automatischer Abgleich mit Traktor übersprungen")
+
+    def sync_silently(data, base, side, way, announce=False):
+        """Ohne Fenster mit den gemerkten Optionen abgleichen. side: mixxxdialog.Side, way: two_way(...)."""
+        name = way["name"]
+        opts = mixxxdialog.saved_options(settings, side)
+        folder = sl.import_folder(way["kind"])
+        args = (dict(library), our_playlists(way["tree"]()), data, base, opts,
+                storage._export_nodes(folder) if folder is not None else None, way["backend"])
+
+        def planned(plan, error):
+            if error is not None:
+                show_info(f"Automatischer Abgleich mit {name} fehlgeschlagen", str(error))
+            elif plan.has_changes():
+                apply_mixxx(plan, opts, base, auto=True, side=way)
+            elif announce:
+                show_info(f"Automatisch mit {name} abgeglichen",
+                          "Nichts zu übernehmen: beide Seiten stimmen überein.")
+        busy.run(f"Mit {name} abgleichen", lambda progress, _c: (
+            progress("Vergleiche mit der Mediathek …"), mixxxsync.plan(*args))[1], planned, cancellable=False)
 
     def two_way(kind, backend=None):
         """Was beim Abgleich in beide Richtungen je Gegenseite anders ist (Mixxx oder Traktor)."""
@@ -1296,11 +1312,20 @@ def on_activate(app):
 
         dialog.open(win, None, done)
 
-    def open_traktor_both(path):
+    def read_traktor(path, then, title="collection.nml nicht lesbar"):
+        """Liest die collection.nml im Hintergrund; then(Daten) danach im Hauptthread."""
         def done(data, error):
             if error is not None:
-                show_info("collection.nml nicht lesbar", f"{path}\n{error}")
-                return
+                show_info(title, f"{path}\n{error}")
+            else:
+                then(data)
+        busy.run("collection.nml lesen", lambda progress, _c: (
+            progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
+            cancellable=False)
+
+    def open_traktor_both(path, only_changes=False):
+        """only_changes: siehe open_mixxx."""
+        def show(data):
             base = mixxxsync.load_base(traktor_base_file, path)
             backend = traktorsync.make_backend(data)
             side = mixxxdialog.traktor_side(backend)
@@ -1310,10 +1335,8 @@ def on_activate(app):
                 lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
                 side=side, direction=traktor_direction(True), on_stored=schedule_save),
-                "Abgleich mit Traktor fehlgeschlagen")
-        busy.run("collection.nml lesen", lambda progress, _c: (
-            progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
-            cancellable=False)
+                "Abgleich mit Traktor fehlgeschlagen", only_changes)
+        read_traktor(path, show)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
     file_check = {"id": 0, "generation": 0, "lost": []}
@@ -3387,9 +3410,15 @@ def on_activate(app):
     if settings.get(na.AUTO_SETTING, "off") != "off" and firstrun.used(settings, "navidrome") and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
     GLib.timeout_add(200, notice_sources)                          # Quellen mit Widersprüchen?
-    GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
-    GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
-    GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
+    waiting = ["rekordbox", "traktor", "itunes"]                # neuere rekordbox.xml, collection.nml, iTunes-Mediathek?
+
+    def check_next():
+        """Eins nach dem anderen, sonst rechnete der zweite Abgleich mit dem Stand vor dem ersten."""
+        windows = (syncdialog.SyncWindow, mixxxdialog.MixxxWindow, firstrun.SetupWindow)
+        if not busy.running() and not any(isinstance(w, windows) and w.get_visible() for w in Gtk.Window.list_toplevels()):
+            check_xml(waiting.pop(0))
+        return bool(waiting)
+    GLib.timeout_add(700, check_next)
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
     if settings.get(purchases.AUTO_SETTING) and firstrun.used(settings, "purchases"):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))

@@ -24,6 +24,12 @@ from gi.repository import Gtk, GLib, Pango
 SHOW_AFTER = 0.4
 
 _host = {}                       # siehe install()
+_running = set()                 # laufende Arbeiten (deren Anzeigen), auch die noch nicht gezeigten
+
+
+def running():
+    """Läuft gerade eine Arbeit? Auch zwischen zwei Schritten: done zählt noch dazu."""
+    return bool(_running)
 
 
 def install(window, content, blocked, on_block):
@@ -159,9 +165,13 @@ def run(title, work, done, cancellable=True):
     def finish(result, error):
         state["over"] = True
         panel.close()
-        done(result, error)
+        try:
+            done(result, error)
+        finally:
+            _running.discard(panel)
         return GLib.SOURCE_REMOVE
 
+    _running.add(panel)
     GLib.timeout_add(int(SHOW_AFTER * 1000), show)
     threading.Thread(target=worker, daemon=True).start()
     return panel

@@ -281,6 +281,13 @@ class Scenarios(unittest.TestCase):
     def test_menus(self):
         self.play("menus")
 
+    def test_auto_traktor_both(self):
+        self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
+        make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 0)])
+        path = self.path("collection.nml")
+        self.play("auto_traktor_both", traktor_nml=path, traktor_nml_mtime=os.path.getmtime(path) + 100, traktor_both=True,
+                  traktor_auto="auto", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"))
+
     def test_traktor_direction(self):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("traktor_direction", traktor_nml=self.path("collection.nml"))

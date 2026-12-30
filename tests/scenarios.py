@@ -437,6 +437,29 @@ def sync_traktor_both_ways(app):
         assert 'RANKING="255"' in file.read()                       # und umgekehrt
 
 
+def auto_traktor_both(app):
+    """Beim Start ohne Fenster in beide Richtungen, auch wenn die collection.nml nicht neuer ist; danach ist nichts
+    mehr zu tun. Mixxx kommt vorher dran, beide Ergebnisse bleiben."""
+    def nml():
+        with open(app.path("collection.nml"), encoding="utf-8") as file:
+            return file.read()
+    yield lambda: app.library[1].rating == 4 and 'RANKING="255"' in nml()
+    assert not app.objects("MixxxWindow") and not app.objects("SyncWindow")
+    yield lambda: os.path.exists(app.path("data/back2back/traktor-abgleich.json"))
+    assert os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    assert os.listdir(app.path("data/back2back/backups/traktor"))
+    assert app.library[2].rating == 5 and _saved(app)[1]["rating"] == 4
+    before = nml()
+    yield lambda: not busy.running()
+    app.function("auto_traktor")(app.path("collection.nml"), window=True)
+    assert busy.running()
+    yield lambda: not busy.running()
+    assert nml() == before and not any(w.get_mapped() for w in app.objects("MixxxWindow"))
+    app.library[2].rating = 1                                        # nur hier geändert
+    app.function("check_xml")("traktor")
+    yield lambda: 'RANKING="51"' in nml()
+
+
 def mixxx_settings(app):
     """Einstellungen → Mixxx: Die Auswahl steht auch ohne automatischen Abgleich da und wird gesichert; was nur für
     synchronisierte Playlists gilt, erscheint mit ihnen."""

@@ -162,7 +162,7 @@ verfügbar.
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
   Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
-  Traktor muss dabei geschlossen sein.
+  Traktor muss dabei geschlossen sein. „Beim Start ohne Fenster“ gilt dann ebenfalls für beide Richtungen.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen. Wie Traktor muss Mixxx dabei geschlossen sein.
 - **Tidal**:
