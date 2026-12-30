@@ -483,9 +483,10 @@ def _scrolled(child, parent, reserve):
                               max_content_height=_available_height(parent, reserve))
 
 
-def _wrap_dialog(window, content, on_ok, start=None):
+def _wrap_dialog(window, content, on_ok, start=None, on_apply=None):
     """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster.
-    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter)."""
+    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter).
+    on_apply: Knopf „Übernehmen“, der sichert und das Fenster offen lässt; True = übernommen."""
     cancel = Gtk.Button(label="Abbrechen")
     cancel.connect("clicked", lambda b: window.close())
     ok = Gtk.Button(label="Sichern")
@@ -495,7 +496,29 @@ def _wrap_dialog(window, content, on_ok, start=None):
     if start is not None:
         buttons.append(start)
     buttons.append(Gtk.Box(hexpand=True))
-    buttons.append(cancel)
+    if on_apply is not None:
+        done = Gtk.Label(label="Übernommen", css_classes=["dim-label"], opacity=0)      # Platz ist immer frei
+        timer = [0]
+
+        def hide():
+            timer[0] = 0
+            done.set_opacity(0)
+            return GLib.SOURCE_REMOVE
+
+        def apply(_button):
+            if timer[0]:
+                GLib.source_remove(timer[0])
+                hide()
+            if on_apply():
+                done.set_opacity(1)
+                timer[0] = GLib.timeout_add(2500, hide)
+        take = Gtk.Button(label="Übernehmen", tooltip_text="Sichern und das Fenster offen lassen")
+        take.connect("clicked", apply)
+        buttons.append(done)
+        buttons.append(cancel)
+        buttons.append(take)
+    else:
+        buttons.append(cancel)
     buttons.append(ok)
 
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,

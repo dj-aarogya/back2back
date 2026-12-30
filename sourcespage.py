@@ -22,7 +22,7 @@ class SourcesPage(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._settings = settings
         self._table, self._ignore, self._conflicts = fs.load(settings)
-        self._before = (dict(self._table), {s: set(n) for s, n in self._ignore.items()})
+        self.applied()
         self._used = fs.used_sources(settings)
         self._expert = expert_switch
         self._confirmed = False
@@ -248,6 +248,10 @@ class SourcesPage(Gtk.Box):
                                            else group["sources"].index(state))
         finally:
             self._setting = False
+
+    def applied(self):
+        """Der jetzige Stand ist gesichert; Änderungen zählen ab hier."""
+        self._before = (dict(self._table), {s: set(n) for s, n in self._ignore.items()})
 
     def values(self):
         changed = (self._table, self._ignore) != self._before

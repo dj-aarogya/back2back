@@ -5,11 +5,12 @@ import os
 import threading
 import time
 
-from gi.repository import GLib
+from gi.repository import GLib, Gtk
 
 import beatgrid
 import busy
 import discogsdialog
+import fieldsources
 import inventory
 import syncdialog
 import trackbrowser
@@ -484,6 +485,50 @@ def expert_settings(app):
     yield lambda: window._mp3_ms.get_mapped()
     window._query = "zeitkorrektur"                             # die Suche nennt sie dann nicht „Experte“
     assert window._match(window._rows["rekordbox"]) == "page"
+
+
+def settings_apply(app):
+    """„Übernehmen“ sichert, das Fenster bleibt offen; danach Zurückgestelltes wird ebenfalls gesichert, und
+    „Abbrechen“ verwirft nur, was seitdem dazukam."""
+    app.function("open_preferences")(tab="sources")
+    window = yield lambda: app.window("PreferencesWindow")
+    todo, take = [window], None
+    while take is None:
+        widget = todo.pop()
+        take = widget if isinstance(widget, Gtk.Button) and widget.get_label() == "Übernehmen" else None
+        child = widget.get_first_child()
+        while child is not None:
+            todo.append(child)
+            child = child.get_next_sibling()
+    sources, manager = window._sources_box, window._manager
+    standard, direction = window._text_scale.get_selected(), window._tk_direction.get_selected()
+    table = dict(sources._table)
+    field = next(f for f, s in table.items() if s != "itunes")
+    window._text_scale.set_selected(3)
+    sources._table[field] = "itunes"
+    window._tk_direction.set_selected(1 - direction)
+    window._nd_password.set_text("geheim")
+    manager.set_keys("stop", ["F9"])
+    take.emit("clicked")
+    yield lambda: _settings(app).get("text_scale") == 110
+    saved = _settings(app)
+    assert window.get_visible() and not window._changed_values() and not window._shortcuts_changed()
+    assert saved["traktor_both"] is (direction == 0) and saved["navidrome_auth"] and "geheim" not in str(saved)
+    assert window._settings["import_rules"] is not window._import_rules
+    changed = {k: saved.get(k) for k in fieldsources.dump(sources._table, sources._ignore)}
+    window._text_scale.set_selected(standard)
+    sources._table.update(table)
+    window._tk_direction.set_selected(direction)
+    take.emit("clicked")
+    yield lambda: _settings(app).get("text_scale") == 100
+    saved = _settings(app)
+    assert saved["traktor_both"] is (direction == 1)
+    assert {k: saved.get(k) for k in changed} != changed
+    window._text_scale.set_selected(3)                          # nicht übernommen
+    manager.set_keys("stop", ["F8"])
+    window.close()
+    yield lambda: app.window("PreferencesWindow") is None
+    assert window._settings["text_scale"] == 100 and manager.keys_of("stop") == ["F9"]
 
 
 def traktor_settings(app):

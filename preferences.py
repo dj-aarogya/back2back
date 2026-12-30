@@ -1,6 +1,7 @@
 import datetime
 import os
 import threading
+from copy import deepcopy
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -208,7 +209,8 @@ class PreferencesWindow(Gtk.Window):
         tab = {"general": "display"}.get(tab, tab)
         self.show_page(tab if tab in self._rows else "display")
         self._expert.ready()
-        _wrap_dialog(self, content, self._on_ok, start=self._expert.widget())   # auf jeder Seite erreichbar
+        _wrap_dialog(self, content, self._on_ok, start=self._expert.widget(),      # auf jeder Seite erreichbar
+                     on_apply=self._on_take)
         self._values_before = self._values()
 
     def _on_expert(self, _active):
@@ -378,8 +380,10 @@ class PreferencesWindow(Gtk.Window):
             active=bool(settings.get("save_covers", True)))
         import_grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         import_grid.attach(Gtk.Label(label="Standardformat", xalign=1), 0, 0, 1, 1)
-        import_grid.attach(self._formats, 1, 0, 1, 1)
-        import_grid.attach(_note("gilt, wenn keine Source geöffnet ist"), 2, 0, 1, 1)
+        format_row = Gtk.Box(spacing=12)
+        format_row.append(self._formats)
+        format_row.append(_note("gilt, wenn keine Source geöffnet ist"))
+        import_grid.attach(format_row, 1, 0, 2, 1)
         import_grid.attach(self._save_covers, 1, 1, 2, 1)
         self._comment_catalog = Gtk.CheckButton(
             label="Erste Zeile des Kommentars als Katalognummer übernehmen",
@@ -698,8 +702,8 @@ class PreferencesWindow(Gtk.Window):
                                      placeholder_text=netsync.device_name({}))
         grid = Gtk.Grid(row_spacing=8, column_spacing=12)
         rows = (("Austauschordner", self._net_folder, False),
-                ("Musik-Ordner im Netzwerk", self._net_audio, True),
-                ("Name dieses Geräts", self._net_device, True))
+                ("Musik-Ordner", self._net_audio, True),
+                ("Gerätename", self._net_device, True))
         for row, (text, entry, expert_only) in enumerate(rows):
             widgets = [Gtk.Label(label=text, xalign=1), entry]
             grid.attach(widgets[0], 0, row, 1, 1)
@@ -1133,7 +1137,7 @@ class PreferencesWindow(Gtk.Window):
         heading("Netzwerk", ("network",))
         line("Austauschordner", self._net_folder, "network", lambda e: self._on_browse_entry(None, e),
              empty="kein Abgleich übers Netzwerk")
-        line("Musik-Ordner im Netzwerk", self._net_audio, "network", lambda e: self._on_browse_entry(None, e),
+        line("Musik-Ordner", self._net_audio, "network", lambda e: self._on_browse_entry(None, e),
              empty="Unterordner „Musik“ im Austauschordner", expert_only=True)
         if self._backup_folder:
             heading("Sicherungen")
@@ -1431,7 +1435,8 @@ class PreferencesWindow(Gtk.Window):
 
         dialog.select_folder(self, None, done)
 
-    def _on_ok(self):
+    def _complete(self):
+        """False, wenn ein Pflichtfeld fehlt (es wird gezeigt)."""
         managed = self._managed.get_active()
         folder = os.path.expanduser(self._folder.get_text().strip()) if managed else ""
         self._folder.remove_css_class("error")
@@ -1439,11 +1444,33 @@ class PreferencesWindow(Gtk.Window):
             self._folder.add_css_class("error")         # Pflichtfeld
             self.show_page("library")
             self._folder.grab_focus()
-            return
-        values = self._values()
-        self._saved = True
-        self.close()
+            return False
+        return True
+
+    def _on_ok(self):
+        if self._complete():
+            values = self._values()
+            self._saved = True
+            self.close()
+            self._on_apply(values)
+
+    def _on_take(self):
+        """„Übernehmen“: sichern, das Fenster bleibt offen. Alles, was mit dem Stand beim Öffnen verglichen wird, geht
+        ab jetzt vom gesicherten aus: Sonst ginge verloren, was man danach wieder zurückstellt."""
+        if not self._complete():
+            return False
+        if self._nd_password.get_text():
+            self._nd_auth = self._navidrome_auth()              # sonst entstünde jedes Mal ein neues Token
+            self._nd_password.set_text("")
+            self._nd_password.set_property("placeholder-text", "(gespeichert)")
+        values = deepcopy(self._values())                       # nichts teilen, was sich hier noch ändert
+        if self._manager is not None:
+            self._shortcuts_before = self._manager.snapshot()
+        self._sources_box.applied()
+        self._traktor_both, self._tk_before = self._tk_direction.get_selected() == 1, self._tk_choice()
         self._on_apply(values)
+        self._values_before = self._values()
+        return True
 
     def _values(self):
         """Alle Werte des Fensters (Schlüssel der Einstellungen)."""

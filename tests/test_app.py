@@ -238,6 +238,9 @@ class Scenarios(unittest.TestCase):
     def test_expert_settings(self):
         self.play("expert_settings")
 
+    def test_settings_apply(self):
+        self.play("settings_apply")
+
     def test_traktor_settings(self):
         self.play("traktor_settings")
 
