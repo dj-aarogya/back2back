@@ -171,6 +171,15 @@ class Scenarios(unittest.TestCase):
         make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
         self.play("auto_mixxx", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"))
 
+    def test_auto_mixxx_window(self):
+        make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
+        self.play("auto_mixxx_window", mixxx_autosync="ask", mixxx_db=self.path("mixxxdb.sqlite"))
+
+    def test_unused_parts(self):
+        make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
+        self.play("unused_parts", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"),
+                  used_parts=["traktor", "purchases"])
+
     def test_mixxx_store_choice(self):
         make_db(self.path("mixxxdb.sqlite"))
         self.play("mixxx_store_choice", mixxx_db=self.path("mixxxdb.sqlite"))

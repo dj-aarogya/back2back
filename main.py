@@ -1058,17 +1058,20 @@ def on_activate(app):
             progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
             cancellable=False)
 
-    def show_preview(window, title):
+    def show_preview(window, title, only_changes=False):
         """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler)."""
         def ready(error):
-            if error is None:
+            if error is None and only_changes and not window.has_changes():
+                window.destroy()
+            elif error is None:
                 window.present()
             else:
                 window.destroy()
                 show_info(title, str(error))
         window.prepare(ready)
 
-    def open_mixxx(path):
+    def open_mixxx(path, only_changes=False):
+        """only_changes: Das Fenster kommt nur, wenn es etwas abzugleichen gibt (beim Programmstart)."""
         def show(mdata):
             base = mixxxsync.load_base(mixxx_base_file, path)
             folder = sl.import_folder("mixxx")
@@ -1076,12 +1079,13 @@ def on_activate(app):
                 win, library, mixxx_tree, our_playlists, mdata, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base), mixxxdb.is_running,
                 storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save),
-                "Abgleich mit Mixxx fehlgeschlagen")
+                "Abgleich mit Mixxx fehlgeschlagen", only_changes)
         read_mixxx(path, show)
 
-    def auto_mixxx(announce=False):
+    def auto_mixxx(announce=False, window=False):
         """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
-        dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war)."""
+        dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war).
+        window: stattdessen das Fenster mit der Vorschau öffnen, wenn es etwas abzugleichen gibt."""
         title = "Automatischer Abgleich mit Mixxx übersprungen"
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
         if not path:
@@ -1089,6 +1093,10 @@ def on_activate(app):
             return GLib.SOURCE_REMOVE
         if mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
+            return GLib.SOURCE_REMOVE
+
+        if window:
+            open_mixxx(path, only_changes=True)
             return GLib.SOURCE_REMOVE
 
         def go(mdata):
@@ -2128,7 +2136,8 @@ def on_activate(app):
     def navidrome_after_save():
         """Nach Änderungen (beim Speichern): in einer Minute abgleichen, wenn sich etwas für
         Navidrome geändert hat."""
-        if settings.get(na.AUTO_SETTING) != "changes" or not na.configured(settings):
+        if settings.get(na.AUTO_SETTING) != "changes" or not na.configured(settings) \
+                or not firstrun.used(settings, "navidrome"):
             return
         if navi["timer"]:
             GLib.source_remove(navi["timer"])
@@ -2223,7 +2232,7 @@ def on_activate(app):
             open_preferences(tab="backups", parent=parent, after=after, notice=text)
 
         def apply(values):
-            auto_before = bool(settings.get("mixxx_autosync"))
+            auto_before = syncdialog.auto_mode(settings, "mixxx")
             navi_auto_before = settings.get(na.AUTO_SETTING, "off")
             import_before = importfolder.sources(settings)
             before = dict(settings)
@@ -2235,7 +2244,7 @@ def on_activate(app):
             schedule_save()
             if any(rule != "ignore" for _f, rule in set(importfolder.sources(settings)) - set(import_before)):
                 GLib.idle_add(take_purchases)                   # neuer Import-Ordner oder neue Regel: gleich ansehen
-            if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
+            if syncdialog.auto_mode(settings, "mixxx") == "auto" and auto_before == "off":      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
             if settings.get(na.AUTO_SETTING, "off") != "off" and navi_auto_before == "off" \
                     and na.configured(settings):
@@ -3137,7 +3146,7 @@ def on_activate(app):
         "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags,
         "sync_discogs": start_discogs, "discogs_positions": open_positions, "export_usb": open_export,
         "export_m3u": open_playlist_export, "labels": open_labels}
-    menu_parts = {**shortcuts.MENU, "labels": "labels"}
+    menu_parts = shortcuts.PARTS
 
     def run_menu(name):
         """Menüeintrag oder sein Kürzel; ungenutzte Programmteile (firstrun) bleiben ohne Wirkung."""
@@ -3372,16 +3381,17 @@ def on_activate(app):
     GLib.timeout_add(50, select_first)                            # erst nach dem ersten Zeichnen
     if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
         GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung
-    if settings.get("mixxx_autosync"):
-        GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
-    if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
+    mixxx_mode = syncdialog.auto_mode(settings, "mixxx")
+    if mixxx_mode != "off":
+        GLib.timeout_add(500, lambda: auto_mixxx(window=mixxx_mode == "ask"))                       # nach dem ersten Zeichnen
+    if settings.get(na.AUTO_SETTING, "off") != "off" and firstrun.used(settings, "navidrome") and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
     GLib.timeout_add(200, notice_sources)                          # Quellen mit Widersprüchen?
     GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
     GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
     GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
-    if settings.get(purchases.AUTO_SETTING):
+    if settings.get(purchases.AUTO_SETTING) and firstrun.used(settings, "purchases"):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
 
 def on_startup(_app):

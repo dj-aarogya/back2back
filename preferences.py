@@ -160,9 +160,11 @@ class PreferencesWindow(Gtk.Window):
                      "itunes", "tidal", "navidrome", "deck", "colors", "startup", "backups", "paths",
                      "labels", "usb"]
         if manager is not None:
-            panel = shortcuts.ShortcutPanel(manager, self._expert)
+            panel = shortcuts.ShortcutPanel(manager, self._expert, self.part_used)
             for side in ("top", "bottom", "start", "end"):
                 getattr(panel, f"set_margin_{side}")(14)
+            for check in self._part_checks.values():
+                check.connect("toggled", lambda _c, panel=panel: panel.refresh())
             pages.append(panel)
             page_keys.append("shortcuts")
         content = Gtk.Box()
@@ -571,13 +573,13 @@ class PreferencesWindow(Gtk.Window):
         return (
             _page(*self._mixxx_rows(settings)),
             _page(_heading("Abgleich"), xml_row,
-                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._rb_auto), rb_note,
+                  _row("Beim Programmstart, wenn sie neuer ist als beim letzten Abgleich:", self._rb_auto), rb_note,
                   _heading("Übernehmen"), *self._rb.values(), self._sources_link(), ms_row),
             _page(_heading("Abgleich"), tk_xml_row,
-                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._tk_auto), tk_note,
+                  _row("Beim Programmstart, wenn sie neuer ist als beim letzten Abgleich:", self._tk_auto), tk_note,
                   self._traktor_direction()),
             _page(_heading("Abgleich"), it_xml_row,
-                  _row("Ist sie beim Programmstart neuer als beim letzten Abgleich:", self._it_auto), it_note,
+                  _row("Beim Programmstart, wenn sie neuer ist als beim letzten Abgleich:", self._it_auto), it_note,
                   _heading("Übernehmen"), self._it_added, self._it_playlists, self._sources_link()))
 
     def _traktor_direction(self):
@@ -663,14 +665,13 @@ class PreferencesWindow(Gtk.Window):
         note = (f"Leer lassen, um sie automatisch zu finden (gefunden: {found})." if found else
                 "Leer lassen, um sie an den üblichen Orten zu suchen (z. B. ~/.mixxx/mixxxdb.sqlite, "
                 "unter Windows %LOCALAPPDATA%\\Mixxx\\mixxxdb.sqlite).")
-        self._mixxx_auto = Gtk.CheckButton(label="Beim Programmstart automatisch mit Mixxx abgleichen",
-                                           active=bool(settings.get("mixxx_autosync", False)))
+        self._mixxx_auto = self._auto_choice(settings, "mixxx")
         self._mixxx_opts = self._two_way_options(settings, mixxxdialog.MIXXX, self._mixxx_tree)
         database = self._expert.only(
             _box(_heading("Datenbank"), row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")),
             lambda: bool(self._mixxx_db.get_text().strip()))
         self._expert.watch(self._mixxx_db, "changed")
-        return [_heading("Abgleich"), self._mixxx_auto, _heading("Was abgeglichen wird"),
+        return [_heading("Abgleich"), _row("Beim Programmstart:", self._mixxx_auto), _heading("Was abgeglichen wird"),
                 _note("Gilt beim Programmstart und von Hand; das Fenster „Mit Mixxx abgleichen“ zeigt dieselbe Auswahl."),
                 self._mixxx_opts, database]
 
@@ -1024,15 +1025,30 @@ class PreferencesWindow(Gtk.Window):
     def _startup_page(self):
         """Was beim Programmstart von selbst geschieht: dieselben Schalter wie auf den Abgleich-Seiten
         (gespiegelt, siehe _mirror)."""
-        return _page(
-            _heading("Beim Programmstart"),
-            _mirror(self._mixxx_auto, "Mit Mixxx abgleichen"),
-            _note("Mixxx muss geschlossen sein."),
-            _row("Mit Rekordbox abgleichen:", _mirror(self._rb_auto)),
-            _row("Mit Traktor abgleichen:", _mirror(self._tk_auto)),
-            _row("Mit iTunes abgleichen:", _mirror(self._it_auto)),
-            _row("Mit Navidrome abgleichen:", _mirror(self._nd_auto)),
-            _mirror(self._purchase_auto, "Neues im Import-Ordner übernehmen"))
+        grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+        rows = (("mixxx", "Mixxx", _mirror(self._mixxx_auto)), ("rekordbox", "Rekordbox", _mirror(self._rb_auto)),
+                ("traktor", "Traktor", _mirror(self._tk_auto)), ("itunes", "iTunes", _mirror(self._it_auto)),
+                ("navidrome", "Navidrome", _mirror(self._nd_auto)),
+                ("purchases", "Import-Ordner", _mirror(self._purchase_auto, "Neues übernehmen")))
+        for row, (part, title, widget) in enumerate(rows):
+            label = Gtk.Label(label=title, xalign=1)
+            for col, cell in enumerate((label, widget)):
+                self._part_checks[part].bind_property("active", cell, "visible", GObject.BindingFlags.SYNC_CREATE)
+                grid.attach(cell, col, row, 1, 1)
+        self._startup_rows = {part: widget for part, _title, widget in rows}
+        files, mixxx = _note(""), _note("Das Fenster von Mixxx kommt nur, wenn es etwas abzugleichen gibt. Mixxx muss "
+                                       "dabei geschlossen sein.")
+
+        def update(*_args):
+            names = [title for part, title, _w in rows[1:4] if self._part_checks[part].get_active()]
+            files.set_visible(bool(names))
+            files.set_label(" und ".join(filter(None, (", ".join(names[:-1]), *names[-1:])))
+                            + ": nur, wenn die Datei neuer ist als beim letzten Abgleich.")
+            mixxx.set_visible(self._part_checks["mixxx"].get_active())
+        for part, _title, _widget in rows:
+            self._part_checks[part].connect("toggled", update)
+        update()
+        return _page(_heading("Beim Programmstart abgleichen"), grid, files, mixxx)
 
     def _paths_page(self):
         """Alle Pfade auf einer Seite: dieselben Eingaben wie auf den einzelnen Seiten (gespiegelt),
@@ -1392,9 +1408,14 @@ class PreferencesWindow(Gtk.Window):
         row.append(Gtk.Label(label=name))
         row.append(entry)
         row.append(browse)
+        return entry, self._auto_choice(settings, kind), row
+
+    @staticmethod
+    def _auto_choice(settings, kind):
+        """Auswahl, was beim Programmstart geschieht."""
         auto = Gtk.DropDown.new_from_strings([t for _k, t in syncdialog.AUTO_MODES])
-        auto.set_selected([k for k, _t in syncdialog.AUTO_MODES].index(syncdialog.auto_mode(settings, kind)))
-        return entry, auto, row
+        auto.set_selected([k for k, _t in syncdialog.AUTO_MODES].index(syncdialog.chosen_mode(settings, kind)))
+        return auto
 
     def _on_xml_browse(self, _button, entry, name):
         dialog = Gtk.FileDialog(title=f"{name} wählen")
@@ -1518,7 +1539,8 @@ class PreferencesWindow(Gtk.Window):
             "net_folder": os.path.expanduser(self._net_folder.get_text().strip()),
             "net_audio": os.path.expanduser(self._net_audio.get_text().strip()),
             "net_device": self._net_device.get_text().strip(),
-            "mixxx_autosync": self._mixxx_auto.get_active(),
+            syncdialog.MIXXX_AUTO_SETTING: syncdialog.mixxx_auto_value(
+                syncdialog.AUTO_MODES[self._mixxx_auto.get_selected()][0]),
             purchases.SETTING: {key: os.path.expanduser(entry.get_text().strip())
                                 for key, entry in self._purchase_entries.items()
                                 if entry.get_text().strip()},

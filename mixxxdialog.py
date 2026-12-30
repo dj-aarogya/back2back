@@ -347,6 +347,10 @@ class MixxxWindow(Gtk.Window):
         """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
         self._preview.open(self, "Vorschau berechnen", then)
 
+    def has_changes(self):
+        """Gibt es etwas abzugleichen? (nach prepare)"""
+        return self._plan is not None and self._plan.has_changes()
+
     def _shrink(self):
         """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
         self.set_default_size(self.get_width(), -1)

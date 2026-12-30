@@ -106,7 +106,7 @@ GROUPS = (
         "sync_traktor_modes": _text_table, "sync_traktor_both": _table, "traktor_both": _flag,
         "sync_itunes_added": _flag, "sync_itunes_playlists": _flag, "sync_itunes_modes": _text_table,
         "sync_discogs_create": _flag, "mp3_offset_ms": _number(0, 1000),
-        "mixxx_autosync": _flag, "rekordbox_auto": _AUTO, "traktor_auto": _AUTO, "itunes_auto": _AUTO,
+        "mixxx_autosync": lambda v: isinstance(v, bool) or v == "ask", "rekordbox_auto": _AUTO, "traktor_auto": _AUTO, "itunes_auto": _AUTO,
         "navidrome_auto": _choice("off", "start", "changes"), "navidrome_scan": _flag, "navidrome_ratings": _flag,
         "navidrome_import": _flag, "tidal_wishlist": _flag, "net_audio_sync": _flag, "net_prefer": _text,
         "export_copy": _flag, "export_sync": _flag}),

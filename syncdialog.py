@@ -13,6 +13,7 @@ from gi.repository import Gtk, Gio, GLib, Pango
 import busy
 import externalsync as ex
 import fieldsources
+import firstrun
 from models import MP3_OFFSET_MS, Cue, color_label, format_rating
 
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
@@ -550,11 +551,28 @@ TRAKTOR_BOTH_SETTING = "traktor_both"    # Abgleich mit Traktor: in beide Richtu
 # das Fenster käme fast bei jedem Start
 AUTO_DEFAULTS = {"rekordbox": "ask", "traktor": "off", "itunes": "off"}
 # "ask" (Name aus älteren Versionen): Abgleichfenster mit Vorschau öffnen
-AUTO_MODES = (("off", "nicht prüfen"), ("ask", "mit Fenster abgleichen"), ("auto", "ohne Fenster abgleichen"))
+AUTO_MODES = (("off", "nur von Hand"), ("ask", "mit Fenster abgleichen"), ("auto", "ohne Fenster abgleichen"))
+MIXXX_AUTO_SETTING = "mixxx_autosync"     # False = off, "ask", True = auto (bis 0.2.0-beta.5 nur an oder aus)
 XML_NAMES = {"rekordbox": "rekordbox.xml", "traktor": "collection.nml", "itunes": "iTunes-Mediathek"}
 
 
 def auto_mode(settings, kind="rekordbox"):
+    """Was beim Programmstart geschieht (AUTO_MODES), auch für Mixxx; nichts für ungenutzte Programmteile."""
+    if not firstrun.used(settings or {}, kind):
+        return "off"
+    return chosen_mode(settings, kind)
+
+
+def mixxx_auto_value(mode):
+    """Wert für MIXXX_AUTO_SETTING."""
+    return {"off": False, "auto": True}.get(mode, mode)
+
+
+def chosen_mode(settings, kind):
+    """Die gewählte Einstellung, auch wenn der Programmteil gerade nicht genutzt wird."""
+    if kind == "mixxx":
+        value = (settings or {}).get(MIXXX_AUTO_SETTING)
+        return "ask" if value == "ask" else "auto" if value else "off"
     mode = (settings or {}).get(XML_KEYS[kind][2]) or AUTO_DEFAULTS[kind]
     return mode if mode in dict(AUTO_MODES) else AUTO_DEFAULTS[kind]
 

@@ -444,16 +444,17 @@ def mixxx_settings(app):
     window = yield lambda: app.window("PreferencesWindow")
     options = window._mixxx_opts
     yield lambda: options.get_mapped()
-    assert not window._mixxx_auto.get_active() and options._playlist_box.get_mapped()
+    assert window._mixxx_auto.get_selected() == 0 and options._playlist_box.get_mapped()
     assert options._prefer.is_ancestor(options._playlist_box) and options._scroller.is_ancestor(options._playlist_box)
     options._prefer.set_selected(1)
     options._playlists.set_active(False)
     assert not options._playlist_box.get_visible()
     options._create.set_active(False)
+    window._startup_rows["mixxx"].set_selected(1)               # dieselbe Auswahl auf „Beim Start“
     window._on_ok()
     yield lambda: (_settings(app).get("sync_mixxx") or {}).get("create") is False
     saved = _settings(app)
-    assert not saved["mixxx_autosync"] and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
+    assert saved["mixxx_autosync"] == "ask" and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
     assert saved["sync_mixxx"]["playlists_export"] is False
 
 
@@ -1114,6 +1115,59 @@ def auto_mixxx(app):
     os.replace = replace
     assert waits and not any(waits), waits           # nie im Hauptthread
     assert max(after - before for before, after in zip(beats[1:], beats[2:])) < 1.0
+
+
+def auto_mixxx_window(app):
+    """Beim Start „mit Fenster“: Die Vorschau kommt; ist nichts abzugleichen, bleibt sie weg."""
+    import mixxxdb
+    window = yield lambda: app.window("MixxxWindow")
+    yield window.get_mapped
+    assert app.library[1].rating == 0 and window.has_changes()
+    window._apply_button.emit("clicked")
+    yield lambda: os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    yield lambda: not app.objects("ProgressPanel") or not any(p.get_mapped() for p in app.objects("ProgressPanel"))
+    read, count = mixxxdb.read, []
+    mixxxdb.read = lambda path: count.append(path) or read(path)
+    app.function("auto_mixxx")(window=True)
+    yield lambda: count and not any(p.get_mapped() for p in app.objects("ProgressPanel"))
+    until = time.monotonic() + 0.7
+    yield lambda: time.monotonic() > until
+    assert not [w for w in app.objects("MixxxWindow") if w is not window and w.get_mapped()]
+
+
+def unused_parts(app):
+    """Ungenutzte Programmteile: nicht auf „Beim Start“, „Dateien und Ordner“ und bei den Tastenkürzeln, und beim Start
+    geschieht nichts mit ihnen. Unter „Quellen“ bleiben sie wählbar."""
+    def texts(window, page):
+        found = []
+
+        def walk(widget):
+            if widget.get_visible():
+                if isinstance(widget, Gtk.Label):
+                    found.append(widget.get_text())
+                child = widget.get_first_child()
+                while child is not None:
+                    walk(child)
+                    child = child.get_next_sibling()
+        walk(window._stack.get_child_by_name(page))
+        return found
+    app.function("open_preferences")(tab="startup")
+    window = yield lambda: app.window("PreferencesWindow")
+    window._expert.switch.set_active(True)
+    assert not [t for t in texts(window, "startup") if any(n in t for n in ("Mixxx", "Rekordbox", "Navidrome"))]
+    assert "Traktor" in texts(window, "startup") and "Import-Ordner" in texts(window, "startup")
+    assert "rekordbox.xml" not in texts(window, "paths") and "collection.nml" in texts(window, "paths")
+    names = texts(window, "shortcuts")
+    assert "Mit Traktor abgleichen" in names and "Neuer Track" in names
+    assert not {"Mit Mixxx abgleichen", "Etiketten drucken"} & set(names), names
+    window._part_checks["mixxx"].set_active(True)               # gilt sofort auf allen Seiten
+    window._part_checks["traktor"].set_active(False)
+    assert "Mixxx" in texts(window, "startup") and "Traktor" not in texts(window, "startup")
+    names = texts(window, "shortcuts")
+    assert "Mit Mixxx abgleichen" in names and "Mit Traktor abgleichen" not in names
+    until = time.monotonic() + 1.5
+    yield lambda: time.monotonic() > until                       # so lange bräuchte der Abgleich höchstens
+    assert app.library[1].rating == 0 and not os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
 
 
 def mixxx_store_choice(app):
