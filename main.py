@@ -2800,6 +2800,9 @@ def on_activate(app):
         else:
             inventorydialogs.DiscogsLinkDialog(win, units[0], lambda: units_touched(units)).present()
 
+    def on_inventory_positions(units):
+        inventorydialogs.PositionsDialog(win, units[0], lambda: units_touched(units)).present()
+
     def set_inventory_cover(units, data):
         """Bilddaten als Cover der Exemplare; leer = entfernen."""
         try:
@@ -2840,7 +2843,7 @@ def on_activate(app):
                                                  on_inventory_dispose, on_inventory_show,
                                                  on_inventory_add, on_inventory_locate,
                                                  on_inventory_labels, on_inventory_discogs, on_inventory_cover,
-                                                 on_inventory_drop)
+                                                 on_inventory_positions, on_inventory_drop)
 
     def on_deck_requested(_w, tracks, index):
         """Track in Deck A (0) oder B (1) laden (pausiert) und das Deck aktiv machen. Ohne die

@@ -89,17 +89,17 @@ class InventoryView(Gtk.Box):
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
     on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
     on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units),
-    on_discogs(units, ansehen?), on_cover(units, "choose"|"paste"|"remove"),
+    on_discogs(units, ansehen?), on_cover(units, "choose"|"paste"|"remove"), on_positions(units),
     on_drop(Exemplar unter dem Zeiger oder None, value) für hereingezogene Bilder und Dateien."""
 
     def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate,
-                 on_labels, on_discogs, on_cover, on_drop):
+                 on_labels, on_discogs, on_cover, on_positions, on_drop):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
         self._on_edit, self._on_dispose = on_edit, on_dispose
         self._on_show, self._on_add, self._on_locate = on_show, on_add, on_locate
         self._on_labels = on_labels
-        self._on_discogs, self._on_cover = on_discogs, on_cover
+        self._on_discogs, self._on_cover, self._on_positions = on_discogs, on_cover, on_positions
         self._location = None                # None = alle, "" = ohne Standort, sonst Name
         self.drag_units = []                 # die gerade gezogenen Zeilen (für main)
         self._drag_text = ""
@@ -229,6 +229,7 @@ class InventoryView(Gtk.Box):
                                ("show", self._on_show), ("labels", self._on_labels),
                                ("discogs", lambda units: self._on_discogs(units, True)),
                                ("discogs-link", lambda units: self._on_discogs(units, False)),
+                               ("positions", self._on_positions),
                                ("cover", lambda units: self._on_cover(units, "choose")),
                                ("cover-paste", lambda units: self._on_cover(units, "paste")),
                                ("cover-remove", lambda units: self._on_cover(units, "remove"))):
@@ -267,6 +268,7 @@ class InventoryView(Gtk.Box):
         online = Gio.Menu()
         online.append("Auf Discogs ansehen", "inv.discogs")
         online.append("Discogs-Ausgabe zuordnen …", "inv.discogs-link")
+        online.append("Positionen eintragen …", "inv.positions")
         menu.append_section(None, online)
         third = Gio.Menu()
         third.append("Etiketten drucken …", "inv.labels")
@@ -344,7 +346,8 @@ class InventoryView(Gtk.Box):
         self._actions["discogs"].set_enabled(any(u.value("discogs_id") for u in units))
         self._actions["cover-paste"].set_enabled(coverinput.can_paste(self))
         self._actions["cover-remove"].set_enabled(any(u.value("cover") for u in units))
-        self._actions["discogs-link"].set_enabled(len(units) == 1 and units[0].format != "file")
+        for name in ("discogs-link", "positions"):
+            self._actions[name].set_enabled(len(units) == 1 and units[0].format != "file")
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

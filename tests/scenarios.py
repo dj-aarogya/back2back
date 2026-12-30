@@ -243,6 +243,32 @@ def discogs_link(app):
     assert saved["discogs_fixed"] is True and "position" not in saved, saved
 
 
+def enter_positions(app):
+    """Positionen einer Platte: leeres Feld zeigt die Track-Nr., Eingabetaste geht weiter, gesichert wird am Exemplar."""
+    from models import Copy
+    first, second = app.library[1], app.library[2]
+    for number, track in enumerate((first, second), 3):
+        track.album, track.album_artist, track.number = "Platte", "Band", str(number)
+        track.copies = [Copy(format="file"), Copy(format="vinyl")]
+        track.update_summary()
+    unit = next(u for u in inventory.build_units([second, first]) if u.format == "vinyl")
+    app.function("on_inventory_positions")([unit])
+    window = yield lambda: app.window("PositionsDialog")
+    (one, a), (two, b) = window._rows
+    assert one is first.copies[1] and two is second.copies[1] and a.get_placeholder_text() == "wie Track-Nr.: 3"
+    assert a.get_delegate().has_focus() or window.get_focus() is a.get_delegate()
+    a.set_text(" A1 ")
+    a.emit("activate")
+    assert window.get_focus() is b.get_delegate()
+    b.emit("activate")
+    save = window.get_default_widget()
+    assert window.get_focus() is save
+    save.emit("clicked")
+    yield lambda: _saved(app)[1]["copies"][1].get("position") == "A1"
+    assert "position" not in _saved(app)[2]["copies"][1] and _saved(app)[1]["number"] == "3"
+    assert (first.label_position(), second.label_position()) == ("A1", "4")
+
+
 def sync_traktor_both_ways(app):
     app.function("open_traktor_both")(app.path("collection.nml"))
     window = yield lambda: app.window("MixxxWindow")

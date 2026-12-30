@@ -82,7 +82,8 @@ HINTS = {
     "number": "Auch Text ist möglich, z. B. A2",
     "key": "z. B. Am, F#, 8A oder 1m – wird im eingestellten Tonart-Format gespeichert",
     "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
-    "position": "Stelle auf dieser Ausgabe, z. B. A1; steht in der Spalte „Position“ und auf Etiketten",
+    "position": "Stelle auf dieser Ausgabe, z. B. A1; steht in der Spalte „Nr.“ und auf Etiketten. Leer gilt die "
+                "Track-Nr. Für eine ganze Platte: Rechtsklick im Inventar → Positionen eintragen …",
     "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "date_gone": "Wann verkauft oder abgegeben, " + DATE_HINT,
 }
@@ -434,6 +435,9 @@ class FieldForm(Gtk.Grid):
             if field.name == name:
                 widget.grab_focus()
 
+    def widget(self, name):
+        return next(widget for field, widget, _initial in self._fields if field.name == name)
+
     def text(self, name):
         """Eingetragener Text eines Feldes."""
         return next(widget.get_text().strip() for field, widget, _i in self._fields if field.name == name)
@@ -525,14 +529,21 @@ def _show_error(window, message, detail=""):
     dialog.show(window)
 
 
+def number_hint(number):
+    """Grau im leeren Feld „Position“: was dann gilt."""
+    return f"wie Track-Nr.: {number.strip()}" if number.strip() else "z. B. A1"
+
+
 class CopyEditor(Gtk.Window):
     """Bearbeitet ein einzelnes Exemplar. on_apply(changes) bekommt die geänderten Felder."""
 
-    def __init__(self, parent, copy, on_apply, title="Exemplar"):
+    def __init__(self, parent, copy, on_apply, title="Exemplar", number=""):
+        """number: die Track-Nr.; sie gilt, solange keine Position eingetragen ist."""
         super().__init__(title=title, transient_for=parent, modal=True)
         self.set_default_size(640, -1)
         self._on_apply = on_apply
         self._form = FieldForm(COPY_FIELDS, [copy], self)
+        self._form.widget("position").set_placeholder_text(number_hint(number))
         _wrap_dialog(self, _scrolled(self._form, parent, 180), self._on_ok)
 
     def _on_ok(self):
@@ -886,7 +897,7 @@ class TrackEditor(Gtk.Window):
             self._copies.append(copy)
             self._refresh_copies(select=len(self._copies) - 1)
 
-        CopyEditor(self, copy, apply, title="Neues Exemplar").present()
+        CopyEditor(self, copy, apply, title="Neues Exemplar", number=self._form.text("number")).present()
 
     def _edit_copy(self):
         index = self._selected_index()
@@ -898,7 +909,7 @@ class TrackEditor(Gtk.Window):
             copy.apply(changes)
             self._refresh_copies(select=index)
 
-        CopyEditor(self, copy, apply).present()
+        CopyEditor(self, copy, apply, number=self._form.text("number")).present()
 
     def _duplicate_copy(self):
         """Legt eine Kopie des markierten Exemplars direkt dahinter an und öffnet sie zum
@@ -913,7 +924,7 @@ class TrackEditor(Gtk.Window):
             self._copies.insert(index + 1, copy)
             self._refresh_copies(select=index + 1)
 
-        CopyEditor(self, copy, apply, title="Exemplar duplizieren").present()
+        CopyEditor(self, copy, apply, title="Exemplar duplizieren", number=self._form.text("number")).present()
 
     def _remove_copy(self):
         index = self._selected_index()
