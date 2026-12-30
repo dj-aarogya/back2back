@@ -18,7 +18,7 @@ def use(settings):
 def state():
     """Woran die Datei-Tags erkennen, dass sie auch unveränderte Dateien neu lesen müssen. label_tags: Seit dieser
     Fassung kommen Label und Katalognummer auch aus ihren eigenen Tags."""
-    return {**_on, "label_tags": True}
+    return {**_on, "label_tags": 2}
 
 
 def catalog_number(comment):

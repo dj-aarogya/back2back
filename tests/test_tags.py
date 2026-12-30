@@ -56,6 +56,17 @@ class FileTags(unittest.TestCase):
             file[name] = value
         file.save()
 
+    @staticmethod
+    def free(path, **fields):
+        """Eigene Felder als TXXX, wie Audacity sie in MP3, AIFF und WAV schreibt."""
+        from mutagen.id3 import TXXX
+        file = mutagen.File(path)
+        if file.tags is None:
+            file.add_tags()
+        for name, value in fields.items():
+            file.tags.add(TXXX(encoding=1, desc=name, text=[value]))
+        file.save(v2_version=3)
+
     def read(self, state=None):
         by_id = {t.id: t for t in self.tracks}
         records, stamps, unchanged, problems = tagsync.read(
@@ -85,9 +96,10 @@ class FileTags(unittest.TestCase):
 
     def test_own_label_tags(self):
         """Label und Katalognummer aus ihren eigenen Tags, in jedem Format; sie gehen Gruppierung und Kommentar vor."""
-        from mutagen.id3 import TPUB, TXXX
+        from mutagen.id3 import TPUB
         mp3, flac, wav, m4a, aiff = self.files
-        self.tag(mp3, organization="Warp", catalognumber="WAP 1")
+        self.tag(mp3, organization="Warp")
+        self.free(mp3, CATALOGNUMBER="WAP 1", LABEL="Freifeld", ALBUMARTIST="Freifeld")
         self.tag(flac, label=["[no label]"], publisher="Ninja", catalognumber="[none]")
         self.tag(m4a, label="Planet Mu", catalognumber="ZIQ 3")
         for path in (wav, aiff):
@@ -95,14 +107,25 @@ class FileTags(unittest.TestCase):
             if file.tags is None:
                 file.add_tags()
             file.tags.add(TPUB(encoding=3, text=["Hyperdub"]))
-            file.tags.add(TXXX(encoding=3, desc="CATALOGNUMBER", text=["HDB 4"]))
             file.save()
+            self.free(path, CATALOGNUMBER="HDB 4")
         tagrules.use({"grouping_label": True})
         found = [(p.get("label"), p.get("catalog_number")) for p, _ok in map(importer.read_tags, self.files)]
         self.assertEqual(found, [("Warp", "WAP 1"), ("Ninja", None), ("Hyperdub", "HDB 4"), ("Planet Mu", "ZIQ 3"),
                                  ("Hyperdub", "HDB 4")])
         self.read()                                                         # auch in eine vorhandene Mediathek
         self.assertEqual([(c.label, c.catalog_number) for c in self.tracks[0].copies], [("Warp", "WAP 1")])
+
+    def test_free_text_fields(self):
+        """Label und Album-Interpret aus Audacity stehen in Freifeldern; ein leeres Feld zählt nicht."""
+        mp3, _flac, wav, _m4a, aiff = self.files
+        for path in (mp3, wav, aiff):
+            self.free(path, ALBUMARTIST="Various Artists", Label="Hyperdub", CATALOGNUMBER="", MEDIA="Vinyl")
+            props = importer.read_tags(path)[0]
+            self.assertEqual((props["album_artist"], props["label"], props.get("catalog_number")),
+                             ("Various Artists", "Hyperdub", None))
+        self.tag(mp3, albumartist="Echt")
+        self.assertEqual(importer.read_tags(mp3)[0]["album_artist"], "Echt")
 
     def test_no_cover_outside_the_managed_folder(self):
         """cover.png entsteht nur im Basis-Pfad; sonst kommt das Bild in die eigene Ablage."""

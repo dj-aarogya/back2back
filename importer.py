@@ -50,7 +50,10 @@ _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist"
                "tracknumber": "TRCK", "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
                "discnumber": "TPOS", "isrc": "TSRC", "organization": "TPUB"}
 # Label: „organization“ ist bei ID3 TPUB; Picard schreibt „[no label]“ und „[none]“, wenn es keins gibt
-LABEL_KEYS = ("label", "organization", "publisher")
+LABEL_KEYS = ("label", "organization", "publisher", "label_text")
+# Eigene Felder schreiben Programme wie Audacity in ID3 als TXXX mit dem Feldnamen: Schlüssel -> Namen dort
+FREE_KEYS = {"catalognumber": ("CATALOGNUMBER",), "label_text": ("LABEL",),
+             "albumartist_text": ("ALBUMARTIST", "ALBUM ARTIST")}
 _NONE = ("[no label]", "[none]", "none")
 
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers cancelled",
@@ -104,6 +107,11 @@ def _popm_rating(id3, key):
     return [str(frame.rating) for frame in id3.getall("POPM")]
 
 
+def _free_text(id3, key):
+    """Werte eines TXXX-Felds (Groß- und Kleinschreibung des Namens egal)."""
+    return [str(text) for frame in id3.getall("TXXX") if frame.desc.upper() in FREE_KEYS[key] for text in frame.text]
+
+
 def _register_id3_keys():
     """EasyID3 kennt "grouping" (TIT1), "comment" (COMM), "initialkey" (TKEY) und die
     Bewertung (POPM) nicht von sich aus."""
@@ -117,8 +125,9 @@ def _register_id3_keys():
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
     EasyID3.RegisterKey("popm_rating", _popm_rating)
-    if "catalognumber" not in EasyID3.Get:
-        EasyID3.RegisterTXXXKey("catalognumber", "CATALOGNUMBER")
+    for key in FREE_KEYS:
+        if key not in EasyID3.Get:
+            EasyID3.RegisterKey(key, lambda id3, key: _free_text(id3, key))
     try:                                               # m4a: iTunes-Freiform-Atome
         from mutagen.easymp4 import EasyMP4Tags
         for key in ("isrc", "label", "catalognumber"):
@@ -137,8 +146,8 @@ def _id3_values(tags, key):
         return [t for frame in tags.getall("COMM") for t in frame.text]
     if key == "artists":
         return [str(t) for frame in tags.getall("TXXX:ARTISTS") for t in frame.text]
-    if key == "catalognumber":
-        return [str(t) for frame in tags.getall("TXXX:CATALOGNUMBER") for t in frame.text]
+    if key in FREE_KEYS:
+        return _free_text(tags, key)
     if key == "date":
         frames = tags.getall("TDRC") or tags.getall("TYER")
         return [str(t) for frame in frames for t in frame.text]
@@ -259,7 +268,7 @@ def read_tags(path, strict=False):
 
     for prop, key in (("title", "title"), ("artist", "artist"), ("album", "album"),
                       ("album_artist", "albumartist"), ("musical_key", "initialkey")):
-        text = first(key)
+        text = first(key) or (first("albumartist_text") if key == "albumartist" else "")
         if text:
             props[prop] = text
 

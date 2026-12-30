@@ -154,7 +154,8 @@ verfügbar.
   ein Eintrag; liegt etwa neben der `.aiff` noch eine `.mp3`, ändert der übrige Eintrag nichts. Bei unklaren Fällen
   (anderes Album, andere Dauer, mehrere passende Tracks) wählst du in der Vorschau den Track.
 - Label und Katalognummer kommen beim Lesen der Dateien aus ihren eigenen Tags (ID3 `TPUB` und `TXXX:CATALOGNUMBER`,
-  FLAC und Ogg `LABEL` und `CATALOGNUMBER`), wie auch Navidrome sie liest.
+  FLAC und Ogg `LABEL` und `CATALOGNUMBER`), wie auch Navidrome sie liest. Freifelder `LABEL` und `ALBUMARTIST`, wie
+  Audacity sie in MP3, AIFF und WAV schreibt, gelten, wenn das eigentliche Tag fehlt.
 - Wer das Label in der Gruppierung oder die Katalognummer in der ersten Kommentarzeile pflegt, kann beides unter
   Einstellungen → Mediathek einschalten (Experteneinstellung). Das gilt für Import, Datei-Tags und alle Abgleiche.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
