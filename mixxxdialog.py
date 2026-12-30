@@ -117,7 +117,7 @@ class MixxxOptions(Gtk.Box):
     """Die Optionen des Mixxx-Abgleichs samt Playlist-Auswahl; im Abgleich-Fenster und in den
     Einstellungen (dieselben Werte; sie gelten von Hand und beim Programmstart). make_tree(more, marks) -> checktree.CheckTree
     (more: auch die Einträge außerhalb von „Playlists“) oder None. expert_switch: expert.ExpertSwitch
-    der Einstellungen; ohne ihn stehen unbekannte Tracks und
+    der Einstellungen; ohne ihn stehen unbekannte Tracks, Playlists und Crates importieren und
     „Weitere Listen zeigen“ nur im Expertenmodus da (oder wenn sie von der Vorgabe abweichen)."""
 
     def __init__(self, settings, make_tree=None, on_change=None, expert_switch=None, side=MIXXX):
@@ -168,6 +168,8 @@ class MixxxOptions(Gtk.Box):
         self._import_playlists = self._option(f"{side.import_label} (nur lesen, unter „Abgleich → {side.import_folder}“)",
                                               saved["playlists_import"])
         self._import_playlists.set_tooltip_text(f"Kommen aus {n} nach Back2Back; Änderungen gehen nicht zurück")
+        self._expert_only(self._import_playlists, lambda: not self._import_playlists.get_active(),
+                          (self._import_playlists, "toggled"))
         self._playlists = self._option(f"Playlists mit {n} synchronisieren", saved["playlists_export"])
         self._more = Gtk.CheckButton(label="Weitere Listen zeigen", active=saved["more_lists"],
                                      tooltip_text="Auch Einträge außerhalb von „Playlists“ (Mediathek, Formate, "

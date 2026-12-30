@@ -472,7 +472,9 @@ def traktor_settings(app):
     options = window._tk_opts
     window._tk_direction.set_selected(1)
     yield lambda: options.get_mapped() and not window._tk["added"].get_mapped()
-    assert options._import_playlists.get_mapped() and options._playlist_box.get_mapped()
+    assert options._playlist_box.get_mapped() and not options._import_playlists.get_mapped()
+    window._expert.switch.set_active(True)
+    yield lambda: options._import_playlists.get_mapped()
     options._playlists.set_active(False)                        # nur aus Traktor importieren
     window._on_ok()
     yield lambda: _settings(app).get("traktor_both") is True
