@@ -117,6 +117,8 @@ verfügbar.
   Unter Linux steht mit installiertem `gdb` nach 20 s Hänger auch die Stelle in GTK darin.
 - Auf alter Intel-Grafik (bis etwa 2014, z. B. HD 4000) zeichnet Back2Back unter Linux ohne den Grafiktreiber, weil
   der dort abstürzte. Mit `GSK_RENDERER=ngl python3 main.py` lässt sich das umgehen.
+- Wie gut die Tempo-Analyse bei der eigenen Musik trifft, zeigt `python3 tools/tempocheck.py`: Es rechnet 200 Tracks neu
+  und vergleicht sie mit den Rastern aus Rekordbox (`rekordbox.xml`). Es liest nur und nennt nur Zahlen.
 - Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
   dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 

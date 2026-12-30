@@ -161,35 +161,36 @@ def prepare_onset(onset, fps=FPS):
 
 
 # ---------- Tempo und Raster ----------
-def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0):
-    """Grobes Tempo (BPM) aus der Autokorrelation des Onset-Verlaufs."""
-    x = env - env.mean()
+def _autocorrelation(env):
+    x = np.convolve(env, (0.25, 0.5, 0.25), mode="same")           # etwas breitere Spitzen: Swing, von Hand gespielt
+    x = x - x.mean()
     n = len(x)
     spectrum = np.fft.rfft(x, 2 * n)
     ac = np.fft.irfft(spectrum * np.conj(spectrum))[:n]
-    if ac[0] <= 0:
+    return ac / ac[0] if ac[0] > 0 else None
+
+
+def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None):
+    """Grobes Tempo (BPM) aus der Autokorrelation des Onset-Verlaufs (env_low: der tiefen Frequenzen, zählt halb mit).
+
+    Ein Beat dauert selten eine ganze Zahl von Bildern (135 BPM: 44,4). Die Abstände laufen deshalb in Zwanzigstelbildern;
+    auf ganze gerundet gewann sonst leicht 2/3 des Tempos (90 BPM: 66,7), dessen Vielfache zufällig besser fallen.
+    Am meisten zählt, ob sich die Musik nach einem und nach zwei Takten wiederholt: Rhythmen gegen den Beat tun das nicht.
+    """
+    ac = _autocorrelation(env)
+    if ac is None:
         return 120.0
-    ac = ac / ac[0]
-
-    lag_min = max(2, int(fps * 60.0 / bpm_max))
-    lag_max = min(n // 2, int(fps * 60.0 / bpm_min) + 1)
-    lags = np.arange(lag_min, lag_max)
-    score = ac[lags].copy()
-    for multiple, weight in ((2, 0.5), (3, 0.33), (4, 0.25)):      # Vielfache stützen den Takt
-        idx = lags * multiple
-        ok = idx < n
-        score[ok] += weight * ac[idx[ok]]
-    bpm_of_lag = 60.0 * fps / lags
-    score *= np.exp(-0.5 * (np.log2(bpm_of_lag / 120.0) / 1.0) ** 2)   # Vorliebe um 120 BPM
-
-    k = int(np.argmax(score))
-    lag = float(lags[k])
-    if 0 < k < len(lags) - 1:                                       # Spitze verfeinern
-        a, b, c = score[k - 1], score[k], score[k + 1]
-        denom = a - 2 * b + c
-        if denom != 0:
-            lag += 0.5 * (a - c) / denom
-    return 60.0 * fps / lag
+    low = _autocorrelation(env_low) if env_low is not None else None
+    if low is not None:
+        ac = ac + 0.5 * low
+    lags = np.arange(int(fps * 1200.0 / bpm_max), int(fps * 1200.0 / bpm_min) + 2) / 20.0
+    frames = np.arange(len(ac))
+    score = np.zeros(len(lags))
+    for beats, weight in ((1, 0.5), (2, 0.5), (4, 1.0), (8, 1.0)):
+        score += weight * np.interp(lags * beats, frames, ac, right=0.0)
+    bpm = 60.0 * fps / lags
+    score *= np.exp(-0.5 * np.log2(bpm / 130.0) ** 2)               # halbes oder doppeltes Tempo: lieber um 130 BPM
+    return float(bpm[int(np.argmax(score))])
 
 
 def _fold(env_up, bpm, fps_up):
@@ -230,10 +231,10 @@ def refine_grid(env, bpm0, env_low=None, fps=FPS, upsample=4):
         if value > best[0]:
             best = (value, bpm)
     centre = best[1]
-    for bpm in np.arange(centre - 0.06, centre + 0.0601, 0.002):      # fein
-        value = score(bpm)[0]
-        if value > best[0]:
-            best = (value, bpm)
+    fine = np.arange(centre - 0.06, centre + 0.0601, 0.002)            # fein
+    values = np.array([score(bpm)[0] for bpm in fine])
+    good = np.flatnonzero(values >= 0.998 * values.max())            # bei kurzen Tracks liegen viele gleichauf:
+    best = (values.max(), float(fine[good].mean()))                  # die Mitte davon
 
     value, k, period, smooth = score(best[1])
     quality = float(value / (smooth.mean() or 1.0))
@@ -259,7 +260,7 @@ def analyze_samples(samples, bpm_range=(70.0, 180.0)):
     onset, onset_low, bands = spectral_features(samples)
     env = prepare_onset(onset)
     env_low = prepare_onset(onset_low)
-    coarse = estimate_tempo(env, bpm_min=bpm_range[0], bpm_max=bpm_range[1])
+    coarse = estimate_tempo(env, bpm_min=bpm_range[0], bpm_max=bpm_range[1], env_low=env_low)
     bpm, phase, quality, low_used = refine_grid(env, coarse, env_low=env_low)
     period = 60.0 / bpm
     offset = (phase - ONSET_DELAY) % period

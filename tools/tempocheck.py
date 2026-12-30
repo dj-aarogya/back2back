@@ -1,0 +1,200 @@
+"""Prüft die Tempo-Analyse an der eigenen Musik: rechnet Tracks neu und vergleicht sie mit den Rastern aus Rekordbox.
+
+    python3 tools/tempocheck.py [--anzahl 200] [--xml rekordbox.xml] [--liste tracks.csv]
+
+Liest nur, ändert weder Mediathek noch Dateien. Die Ausgabe enthält nur Zahlen; Dateinamen stehen allein in der Liste,
+die mit --liste entsteht. Abbrechen (Strg+C) zeigt das Ergebnis bis dahin.
+"""
+import argparse
+import csv
+import json
+import multiprocessing
+import os
+import random
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+import numpy as np                                                                  # noqa: E402
+
+import analysis                                                                     # noqa: E402
+import beatgrid                                                                     # noqa: E402
+
+RATIOS = (("1/2", 1 / 2), ("2/3", 2 / 3), ("3/4", 3 / 4), ("4/5", 4 / 5), ("5/4", 5 / 4), ("4/3", 4 / 3),
+          ("3/2", 3 / 2), ("2x", 2.0))
+EXACT, CLOSE = "genau", "knapp daneben"
+MIN_DURATION = 60.0
+
+
+def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
+    """Die grobe Schätzung bis 0.2.0-beta.5, zum Vergleich."""
+    x = env - env.mean()
+    n = len(x)
+    spectrum = np.fft.rfft(x, 2 * n)
+    ac = np.fft.irfft(spectrum * np.conj(spectrum))[:n]
+    if ac[0] <= 0:
+        return 120.0
+    ac = ac / ac[0]
+    lags = np.arange(max(2, int(fps * 60.0 / bpm_max)), min(n // 2, int(fps * 60.0 / bpm_min) + 1))
+    score = ac[lags].copy()
+    for multiple, weight in ((2, 0.5), (3, 0.33), (4, 0.25)):
+        idx = lags * multiple
+        ok = idx < n
+        score[ok] += weight * ac[idx[ok]]
+    score *= np.exp(-0.5 * np.log2(60.0 * fps / lags / 120.0) ** 2)
+    k = int(np.argmax(score))
+    lag = float(lags[k])
+    if 0 < k < len(lags) - 1:
+        a, b, c = score[k - 1], score[k], score[k + 1]
+        if a - 2 * b + c != 0:
+            lag += 0.5 * (a - c) / (a - 2 * b + c)
+    return 60.0 * fps / lag
+
+
+def verdict(bpm, reference, duration):
+    """„genau“: Das Raster läuft bis zum Ende höchstens einen Viertelbeat weg. „knapp daneben“: gleiches Tempo, es
+    läuft aber weg. Sonst das Verhältnis der Tempi („2/3“ …) oder „anders“."""
+    if abs(bpm - reference) * duration / 60.0 <= 0.25:
+        return EXACT
+    ratio = bpm / reference
+    if abs(ratio - 1) <= 0.03:
+        return CLOSE
+    name, value = min(RATIOS, key=lambda r: abs(np.log(ratio / r[1])))
+    return name if abs(ratio / value - 1) <= 0.03 else "anders"
+
+
+def phase_error(offset, reference_offset, bpm):
+    """Abstand der Beats zum Raster in Beats, -0,5 bis 0,5."""
+    return ((offset - reference_offset) * bpm / 60.0 + 0.5) % 1.0 - 0.5
+
+
+def check(job):
+    """(Pfad, Raster aus Rekordbox) -> Ergebnis als dict oder Fehlertext."""
+    path, grid = job
+    analysis.background_priority()
+    try:
+        samples = analysis.decode_mono(path)
+        onset, onset_low, _bands = analysis.spectral_features(samples)
+        env, low = analysis.prepare_onset(onset), analysis.prepare_onset(onset_low)
+        duration = len(samples) / analysis.SR
+        found = {}
+        for name, coarse in (("alt", old_tempo(env)), ("neu", analysis.estimate_tempo(env, env_low=low))):
+            bpm, phase, _quality, _low = analysis.refine_grid(env, coarse, env_low=low)
+            found[name] = (bpm, verdict(bpm, grid["bpm"], duration),
+                           phase_error(phase - analysis.ONSET_DELAY, grid["offset"], grid["bpm"]))
+        return path, {"soll": grid["bpm"], "dauer": duration, **found}, ""
+    except Exception as err:                                    # eine kaputte Datei hält die Prüfung nicht auf
+        return path, None, str(err) or type(err).__name__
+
+
+def jobs(records, library):
+    """-> ([(Pfad, Raster)], {Grund: Anzahl}). Verschobene Dateien findet der Dateiname in der Mediathek."""
+    by_name = {}
+    for track in library:
+        path = track.get("path") or ""
+        by_name.setdefault(os.path.basename(path).casefold(), []).append((path, track.get("duration") or 0))
+    found, skipped = {}, {"ohne Raster": 0, "mit Tempowechsel": 0, "zu kurz": 0, "Datei nicht gefunden": 0}
+    for record in records:
+        if not record.grid:
+            skipped["ohne Raster"] += 1
+        elif beatgrid.is_dynamic(record.grid):
+            skipped["mit Tempowechsel"] += 1
+        elif 0 < record.duration < MIN_DURATION:
+            skipped["zu kurz"] += 1
+        else:
+            path = record.path
+            if not os.path.isfile(path):
+                name = path.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                here = {p for p, duration in by_name.get(name, ())
+                        if abs(duration - record.duration) <= 2 and os.path.isfile(p)}
+                path = here.pop() if len(here) == 1 else ""
+            if path:
+                found[path] = record.grid
+            else:
+                skipped["Datei nicht gefunden"] += 1
+    return sorted(found.items(), key=lambda j: j[0]), skipped
+
+
+def report(results, failed):
+    """Zusammenfassung als Text, ohne Namen und Pfade."""
+    if not results:
+        return f"Kein Track geprüft ({failed} nicht lesbar)."
+    total = len(results)
+    kinds = [EXACT, CLOSE] + [name for name, _v in RATIOS] + ["anders"]
+    lines = [f"{total} Tracks geprüft, {failed} nicht lesbar", "", f"{'':16}{'bisher':>14}{'neu':>14}"]
+    for kind in kinds:
+        counts = [sum(r[which][1] == kind for r in results) for which in ("alt", "neu")]
+        if any(counts):
+            lines.append(f"{kind:16}" + "".join(f"{n:6} ({100 * n / total:3.0f} %)" for n in counts))
+    lines += ["", "Neu, nach Tempo in Rekordbox (richtig = genau oder knapp daneben):"]
+    for low in range(0, 260, 20):
+        group = [r for r in results if low <= r["soll"] < low + 20]
+        if group:
+            right = sum(r["neu"][1] in (EXACT, CLOSE) for r in group)
+            lines.append(f"  {low:3}–{low + 20:3} BPM: {right} von {len(group)}")
+    phases = [abs(r["neu"][2]) for r in results if r["neu"][1] == EXACT]
+    if phases:
+        lines += ["", "Lage der Beats bei genauem Tempo: "
+                  f"{sum(p <= 0.1 for p in phases)} passend, {sum(0.1 < p < 0.4 for p in phases)} verschoben, "
+                  f"{sum(p >= 0.4 for p in phases)} zwischen den Beats"]
+    wrong = [f"{r['soll']:.1f}→{r['neu'][0]:.1f}" for r in results if r["neu"][1] not in (EXACT, CLOSE)]
+    if wrong:
+        lines += ["", "Neu noch falsch (Rekordbox→Back2Back): " + ", ".join(sorted(wrong)[:60])]
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Tempo-Analyse mit den Rastern aus Rekordbox vergleichen (liest nur)")
+    parser.add_argument("--anzahl", type=int, default=200, help="so viele zufällige Tracks (0 = alle)")
+    parser.add_argument("--xml", help="rekordbox.xml (sonst die aus den Einstellungen)")
+    parser.add_argument("--liste", help="Ergebnis je Track in diese CSV-Datei schreiben")
+    args = parser.parse_args()
+
+    import externalsync
+    import storage
+    library_file = storage.default_path()
+    library = {}
+    if os.path.isfile(library_file):
+        with open(library_file, encoding="utf-8") as file:
+            library = json.load(file)
+    xml = args.xml or (library.get("settings") or {}).get("rekordbox_xml") or ""
+    if not os.path.isfile(xml):
+        sys.exit("Keine rekordbox.xml gefunden. Bitte angeben: --xml /pfad/rekordbox.xml")
+    if args.liste and os.path.exists(args.liste):
+        sys.exit(f"{args.liste} gibt es schon. Bitte einen anderen Namen wählen.")
+    todo, skipped = jobs(externalsync.read_rekordbox(xml).records.values(), library.get("tracks") or [])
+    print(f"In Rekordbox mit festem Raster und Datei: {len(todo)}. Nicht dabei: "
+          + (", ".join(f"{n} {reason}" for reason, n in skipped.items() if n) or "–"))
+    if args.anzahl and len(todo) > args.anzahl:
+        todo = random.Random(1).sample(todo, args.anzahl)       # bei jedem Lauf dieselben
+    results, rows, failed, start = [], [], 0, time.time()
+    workers = max(1, (os.cpu_count() or 2) // 2)
+    pool = multiprocessing.get_context("spawn").Pool(workers)
+    try:
+        for i, (path, result, error) in enumerate(pool.imap_unordered(check, todo), 1):
+            if result is None:
+                failed += 1
+                rows.append((path, "", "", "", "", "", error))
+            else:
+                results.append(result)
+                rows.append((path, result["soll"], round(result["alt"][0], 2), result["alt"][1],
+                             round(result["neu"][0], 2), result["neu"][1], ""))
+            left = (time.time() - start) / i * (len(todo) - i)
+            print(f"\r{i} von {len(todo)}, noch etwa {left / 60:.0f} min ", end="", file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        print("\nAbgebrochen, Ergebnis bis hierhin:", file=sys.stderr)
+    finally:
+        pool.terminate()
+        pool.join()
+    print("\n" + report(results, failed))
+    if args.liste:
+        with open(args.liste, "x", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow(("Datei", "Rekordbox", "bisher", "Urteil", "neu", "Urteil", "Fehler"))
+            writer.writerows(sorted(rows))
+
+
+if __name__ == "__main__":
+    main()
