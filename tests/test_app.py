@@ -214,6 +214,9 @@ class Scenarios(unittest.TestCase):
     def test_inventory_keeps_rows(self):
         self.play("inventory_keeps_rows")
 
+    def test_cover_for_several(self):
+        self.play("cover_for_several")
+
     def test_enter_positions(self):
         self.play("enter_positions")
 

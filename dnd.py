@@ -21,6 +21,8 @@ CSS = f"""
                box-shadow: inset 0 0 0 2px {ACCENT}; border-radius: 6px; }}
 /* Fortschritt einer Arbeit im Hintergrund, oben links über dem Inhalt (busy) */
 .b2b-busy    {{ border-radius: 8px; box-shadow: 0 2px 8px alpha(black, 0.35); }}
+/* Platz für ein Cover, solange keines da ist (Track-Eigenschaften) */
+.b2b-no-cover {{ border: 2px dashed alpha(currentColor, 0.35); border-radius: 8px; }}
 .file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
 
 /* Umschalttasten: Akzentfarbe (Klasse suggested-action) = Funktion ist an und wirkt auf Wiedergabe, Einrasten

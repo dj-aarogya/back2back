@@ -558,8 +558,8 @@ class TrackEditor(Gtk.Window):
     """Bearbeitet einen oder mehrere Tracks.
 
     Ein Track: Reiter "Track" (mit Cover) und "Exemplare" (Liste mit Hinzufügen/Bearbeiten/
-    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Exemplare"; Änderungen
-    dort gelten für alle Exemplare des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
+    Entfernen und Umsortieren). Mehrere Tracks: dieselben Reiter, ein Cover gilt für genau diese Tracks; Änderungen
+    unter "Exemplare" gelten für alle des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
     (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "matching_copies"; bei neuen
     Tracks auch leer). Ein neu gewähltes Cover gilt für das Album: Im verwalteten Basis-Pfad
     `cover_base` wird es zur cover.png neben der Audiodatei, sonst kommt es in die eigene Ablage (Schlüssel
@@ -604,8 +604,7 @@ class TrackEditor(Gtk.Window):
                                      lambda: self._grid_page is not None and self._grid_page.cue_release())
             shortcuts.attach(self, keys_of, actions,
                              lambda: self._grid_page is not None and self._grid_page.get_mapped())
-        if not multi:
-            coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
+        coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
         _wrap_dialog(self, self._holder, self._on_ok, start=self._build_steps() if len(self._siblings) > 1 else None)
 
     def _show(self, tracks, show_grid=False):
@@ -619,13 +618,10 @@ class TrackEditor(Gtk.Window):
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
         notebook = self._notebook = Gtk.Notebook(hexpand=True)
         reserve = 220                        # Titelleiste, Reiter, Schaltflächen, Ränder, Leisten
-        if multi:
-            notebook.append_page(_scrolled(self._form, parent, reserve), Gtk.Label(label="Track"))
-        else:
-            page = Gtk.Box(spacing=16, margin_end=12)       # Platz für die Bildlaufleiste
-            page.append(self._form)
-            page.append(self._build_cover_box(tracks[0]))
-            notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
+        page = Gtk.Box(spacing=16, margin_end=12)           # Platz für die Bildlaufleiste
+        page.append(self._form)
+        page.append(self._build_cover_box(tracks))
+        notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
 
         if multi:
             notebook.append_page(self._build_multi_copies_page(parent, reserve), Gtk.Label(label="Exemplare"))
@@ -718,10 +714,17 @@ class TrackEditor(Gtk.Window):
         self._on_ok()
         self.open_deck = False                           # nicht gesichert (ungültige Eingabe)
 
-    # ---------- Cover (ein Track) ----------
-    def _build_cover_box(self, track):
+    # ---------- Cover ----------
+    def _build_cover_box(self, tracks):
+        track = tracks[0]
         self._cover = Gtk.Image(pixel_size=180)
-        self._show_cover(covers.load_texture(track.cover_path()))
+        # Eigener Platzhalter statt eines Symbols aus dem Theme: sagt auch gleich, was hier geht
+        self._no_cover = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=16,
+                                   width_request=180, height_request=180, tooltip_text=coverinput.DROP_HINT,
+                                   css_classes=["b2b-no-cover", "dim-label"])
+        shown = {t.cover_path() for t in tracks}
+        self._show_cover(covers.load_texture(track.cover_path()) if len(shown) == 1 else None,
+                         "Kein Cover" if len(shown) == 1 else "Verschiedene Cover")
 
         choose = Gtk.Button(label="Cover wählen …")
         choose.connect("clicked", lambda b: coverinput.choose(self, self._cover_chosen, self._cover_failed))
@@ -729,12 +732,12 @@ class TrackEditor(Gtk.Window):
         self._cover.set_tooltip_text(coverinput.DROP_HINT)
         insert = Gtk.Button(label="Cover einfügen", tooltip_text="Ein kopiertes Bild aus der Zwischenablage")
         insert.connect("clicked", lambda b: self._paste_cover())
-        self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=not track.album,
+        self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=self._multi or not track.album,
                                            halign=Gtk.Align.CENTER, visible=False)
         self._cover_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=26, visible=False)
         self._cover_hint.add_css_class("dim-label")
         self._cover_only.connect("toggled", lambda _b: self._update_cover_hint())
-        self._cover_remove = Gtk.Button(label="Eigenes Cover entfernen", visible=bool(track.cover),
+        self._cover_remove = Gtk.Button(label="Eigenes Cover entfernen", visible=any(t.cover for t in tracks),
                                         tooltip_text="Dann gilt wieder die cover.png im Ordner der Datei "
                                                      "oder das Bild eines Exemplars")
         self._cover_remove.connect("clicked", lambda _b: self._remove_cover())
@@ -742,7 +745,7 @@ class TrackEditor(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START)
         coverinput.add_drop(box, lambda value, _x, _y: coverinput.read_value(
             value, self._cover_chosen, self._cover_failed))
-        for widget in (self._cover, choose, insert, self._cover_only, self._cover_hint, self._cover_remove):
+        for widget in (self._cover, self._no_cover, choose, insert, self._cover_only, self._cover_hint, self._cover_remove):
             box.append(widget)
         return box
 
@@ -751,6 +754,10 @@ class TrackEditor(Gtk.Window):
         return bool(path and self._cover_base) and importer._inside(path, self._cover_base)
 
     def _update_cover_hint(self):
+        if self._multi:
+            self._cover_hint.set_label(f"gilt für die {len(self.tracks)} markierten Tracks")
+            self._cover_hint.set_visible(True)
+            return
         managed = self._cover_managed(self._form.text("path"))
         self._cover_hint.set_label(
             "gilt nur für diesen Track" if self._cover_only.get_active() else
@@ -767,7 +774,7 @@ class TrackEditor(Gtk.Window):
     def _cover_chosen(self, data):
         self._new_cover = data
         self._show_cover(coverinput.texture_of(data))
-        self._cover_only.set_visible(True)
+        self._cover_only.set_visible(not self._multi)
         self._cover_remove.set_visible(False)
         self._update_cover_hint()
 
@@ -790,11 +797,12 @@ class TrackEditor(Gtk.Window):
         self.cover_for_album = not only
         return name
 
-    def _show_cover(self, texture):
-        if texture is not None:
-            self._cover.set_from_paintable(texture)
-        else:
-            self._cover.set_from_icon_name("audio-x-generic-symbolic")
+    def _show_cover(self, texture, missing="Kein Cover"):
+        self._cover.set_from_paintable(texture)
+        self._cover.set_visible(texture is not None)
+        self._no_cover.set_label(f"{missing}\n\nBild hierher ziehen oder mit "
+                                 f"{shortcuts.pretty(shortcuts.primary('v'))} einfügen")
+        self._no_cover.set_visible(texture is None)
 
     # ---------- Exemplare mehrerer Tracks ----------
     def _build_multi_copies_page(self, parent, reserve):
@@ -961,6 +969,13 @@ class TrackEditor(Gtk.Window):
             if copy_changes and self._copy_count:
                 fmt, status = self._copy_filter()
                 changes["matching_copies"] = (fmt, status, copy_changes)
+            if self._new_cover is not None:              # genau die markierten Tracks: eigene Ablage, keine cover.png
+                try:
+                    changes["cover"] = covers.store(self._new_cover) if self._new_cover else ""
+                except OSError as err:
+                    _show_error(self, "Cover konnte nicht gespeichert werden", str(err))
+                    return None
+                self.cover_changed = True
         else:
             if self._copies != self.tracks[0].copies:
                 changes["copies"] = self._copies

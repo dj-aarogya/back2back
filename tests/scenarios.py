@@ -272,6 +272,33 @@ def inventory_keeps_rows(app):
     assert [u.copies[0] is unit.copies[0] for u in view.selected_units()] == [True]
 
 
+def cover_for_several(app):
+    """Mehrere Tracks markiert: Der Platz für das Cover ist da; das Bild gilt für genau diese Tracks."""
+    from gi.repository import Gdk, GLib
+    pixels = GLib.Bytes.new(bytes(range(192)))
+    image = Gdk.MemoryTexture.new(8, 8, Gdk.MemoryFormat.R8G8B8, pixels, 24).save_to_png_bytes().get_data()
+    first, second, other = (app.library[i] for i in (1, 2, 3))
+
+    def opened():
+        app.function("edit_tracks")([first, second])
+        return (yield lambda: app.window("TrackEditor"))
+    window = yield from opened()
+    assert window._no_cover.get_mapped() and "Kein Cover" in window._no_cover.get_label()
+    window._cover_chosen(image)
+    assert window._cover.get_mapped() and not window._no_cover.get_visible() and not window._cover_only.get_visible()
+    assert window._cover_hint.get_label() == "gilt für die 2 markierten Tracks"
+    window._on_ok()
+    yield lambda: _saved(app)[1].get("cover") and _saved(app)[2].get("cover")
+    assert first.cover == second.cover and first.cover_path() and not other.cover
+    yield lambda: app.window("TrackEditor") is None
+    second.cover = ""
+    window = yield from opened()                                # nur einer hat eines
+    assert "Verschiedene Cover" in window._no_cover.get_label() and window._cover_remove.get_visible()
+    window._remove_cover()
+    window._on_ok()
+    yield lambda: not _saved(app)[1].get("cover")
+
+
 def enter_positions(app):
     """Positionen einer Platte: leeres Feld zeigt die Track-Nr., Eingabetaste geht weiter, gesichert wird am Exemplar."""
     from models import Copy
