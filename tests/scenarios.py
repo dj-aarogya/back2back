@@ -487,6 +487,45 @@ def expert_settings(app):
     assert window._match(window._rows["rekordbox"]) == "page"
 
 
+def labels_ask_first(app):
+    """Etiketten ohne Markierung: erst fragen; im Inventar gilt die Tabelle dort."""
+    from models import Copy
+    asked, answer = [], [0]
+
+    def choose(dialog, _parent, _cancel, done):
+        asked.append(dialog.get_detail())
+        done(type("Answer", (), {"choose_finish": lambda _self, _result: answer[0]})(), None)
+    Gtk.AlertDialog.choose = choose
+    browser, view = app.objects("TrackBrowser")[0], app.objects("InventoryView")[0]
+    labels, count = app.function("open_labels"), len(app.library)
+    yield lambda: browser.selection.get_n_items() == count
+    browser.selection.unselect_all()
+    labels()
+    assert len(asked) == 1 and f"({count} Tracks)" in asked[0] and app.window("LabelPrintWindow") is None, asked
+    answer[0] = 1
+    labels()
+    window = yield lambda: app.window("LabelPrintWindow")
+    assert len(window.tracks) == count
+    window.close()
+    yield lambda: app.window("LabelPrintWindow") is None
+    browser.selection.select_item(1, True)
+    labels()                                                    # markiert: ohne Frage
+    window = yield lambda: app.window("LabelPrintWindow")
+    assert len(asked) == 2 and len(window.tracks) == 1
+    window.close()
+    yield lambda: app.window("LabelPrintWindow") is None
+
+    for i, track in app.library.items():
+        track.album, track.album_artist, track.copies = f"Platte {i}", "Band", [Copy(format="vinyl")]
+        track.update_summary()
+    app.objects("SourceList")[0].select_source("inventory")
+    yield lambda: view.get_mapped() and view._store.get_n_items() == count
+    view.selection.unselect_all()
+    answer[0] = 0
+    labels()
+    assert len(asked) == 3 and f"({count} Exemplare)" in asked[2] and app.window("LabelPrintWindow") is None, asked
+
+
 def settings_apply(app):
     """„Übernehmen“ sichert, das Fenster bleibt offen; danach Zurückgestelltes wird ebenfalls gesichert, und
     „Abbrechen“ verwirft nur, was seitdem dazukam."""

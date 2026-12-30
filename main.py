@@ -2945,10 +2945,39 @@ def on_activate(app):
     browser.connect("labels-requested", on_labels_requested)
 
     def open_labels(*_):
-        tracks = browser._selected_tracks() or [browser.selection.get_item(i)
-                                                for i in range(browser.selection.get_n_items())]
-        if tracks:
-            on_labels_requested(browser, tracks)
+        """Etiketten für das Markierte der gezeigten Tabelle. Ist nichts markiert, erst fragen: Die Liste kann die
+        ganze Mediathek sein."""
+        if main_stack.get_visible_child() is inventory_view:
+            marked, shown, start = inventory_view.selected_units(), inventory_view.visible_units(), on_inventory_labels
+            names = "Exemplar", "Exemplare"
+        else:
+            marked = browser._selected_tracks()
+            shown = [] if marked else [browser.selection.get_item(i) for i in range(browser.selection.get_n_items())]
+            names = "Track", "Tracks"
+
+            def start(tracks):
+                on_labels_requested(browser, tracks)
+        if marked:
+            start(marked)
+            return
+        if not shown:
+            return
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Es ist nichts markiert")
+        dialog.set_detail(f"Etiketten für die ganze angezeigte Liste drucken ({len(shown)} "
+                          f"{names[len(shown) != 1]})?")
+        dialog.set_buttons(["Abbrechen", "Ganze Liste"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                start(shown)
+        dialog.choose(win, None, done)
 
     # Bei offenem Deck sind die Filtertabellen eingeklappt (mehr Platz); beim Schließen kommen sie
     # wieder, wenn sie vorher offen waren. Gespeichert wird der Zustand ohne Deck.
