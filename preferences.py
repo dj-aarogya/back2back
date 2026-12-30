@@ -614,15 +614,13 @@ class PreferencesWindow(Gtk.Window):
             self._folder.get_text().strip() if self._managed.get_active() else "")
         self._managed.connect("toggled", base_now)
         self._folder.connect("changed", base_now)
-        holder = _box(self._mixxx_opts)
-        holder.set_margin_start(24)
-        self._mixxx_auto.connect("toggled", lambda c: holder.set_visible(c.get_active()))
-        holder.set_visible(self._mixxx_auto.get_active())
         database = self._expert.only(
             _box(_heading("Datenbank"), row, _note(note + " Mixxx muss beim Abgleich geschlossen sein.")),
             "mixxx", lambda: bool(self._mixxx_db.get_text().strip()))
         self._expert.watch(self._mixxx_db, "changed")
-        return [_heading("Abgleich"), self._mixxx_auto, holder, database]
+        return [_heading("Abgleich"), self._mixxx_auto, _heading("Was abgeglichen wird"),
+                _note("Gilt beim Programmstart und von Hand; das Fenster „Mit Mixxx abgleichen“ zeigt dieselbe Auswahl."),
+                self._mixxx_opts, database]
 
     def _on_browse_mixxx(self, _button):
         dialog = Gtk.FileDialog(title="Mixxx-Datenbank (mixxxdb.sqlite) wählen")

@@ -417,6 +417,11 @@ def sync_traktor_both_ways(app):
     window = yield lambda: app.window("MixxxWindow")
     assert "Zugeordnet: 2 Tracks" in window._summary.get_text(), window._summary.get_text()
     yield _until_apply(window)
+    tall = window.get_height()
+    window._opts._playlists.set_active(False)                       # Liste und Vorrang weg, das Fenster schrumpft
+    yield lambda: window.get_height() < tall - 100 and not window._opts._prefer.get_mapped()
+    window._opts._playlists.set_active(True)
+    yield _until_apply(window)
     fields = window._opts._fields["rating"]
     fields.set_active(False)
     assert not window._apply_button.get_sensitive()
@@ -429,6 +434,26 @@ def sync_traktor_both_ways(app):
     yield lambda: app.library[1].rating == 4                        # hier leer, in Traktor vier Sterne
     with open(app.path("collection.nml"), encoding="utf-8") as file:
         assert 'RANKING="255"' in file.read()                       # und umgekehrt
+
+
+def mixxx_settings(app):
+    """Einstellungen → Mixxx: Die Auswahl steht auch ohne automatischen Abgleich da und wird gesichert; was nur für
+    synchronisierte Playlists gilt, erscheint mit ihnen."""
+    app.function("open_preferences")(tab="mixxx")
+    window = yield lambda: app.window("PreferencesWindow")
+    options = window._mixxx_opts
+    yield lambda: options.get_mapped()
+    assert not window._mixxx_auto.get_active() and options._playlist_box.get_mapped()
+    assert options._prefer.is_ancestor(options._playlist_box) and options._scroller.is_ancestor(options._playlist_box)
+    options._prefer.set_selected(1)
+    options._playlists.set_active(False)
+    assert not options._playlist_box.get_visible()
+    options._create.set_active(False)
+    window._on_ok()
+    yield lambda: (_settings(app).get("sync_mixxx") or {}).get("create") is False
+    saved = _settings(app)
+    assert not saved["mixxx_autosync"] and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
+    assert saved["sync_mixxx"]["playlists_export"] is False
 
 
 def sync_network(app):

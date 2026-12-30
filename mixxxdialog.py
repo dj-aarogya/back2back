@@ -115,7 +115,7 @@ def store_options(settings, opts, tree=None, side=MIXXX, legacy=None):
 
 class MixxxOptions(Gtk.Box):
     """Die Optionen des Mixxx-Abgleichs samt Playlist-Auswahl; im Abgleich-Fenster und in den
-    Einstellungen (für den automatischen Abgleich). make_tree(more, marks) -> checktree.CheckTree
+    Einstellungen (dieselben Werte; sie gelten von Hand und beim Programmstart). make_tree(more, marks) -> checktree.CheckTree
     (more: auch die Einträge außerhalb von „Playlists“) oder None. expert_switch: expert.ExpertSwitch
     der Einstellungen; ohne ihn stehen unbekannte Tracks, Playlists und Crates importieren und
     „Weitere Listen zeigen“ nur im Expertenmodus da (oder wenn sie von der Vorgabe abweichen)."""
@@ -141,13 +141,6 @@ class MixxxOptions(Gtk.Box):
             self._fields[name] = check
         self.append(grid)
 
-        row = Gtk.Box(spacing=8)
-        row.append(_label("Bei Playlists, die beide Seiten geändert haben, gewinnt"))
-        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in side.prefer()])
-        self._prefer.set_selected(1 if saved["prefer"] == "theirs" else 0)
-        self._prefer.connect("notify::selected", lambda *_a: self._changed())
-        row.append(self._prefer)
-        self.append(row)
         self.append(_label("Bei Feldern, die beide Seiten geändert haben, gewinnt die Hauptquelle "
                            "(Einstellungen → Quellen).", css_classes=["dim-label"]))
 
@@ -178,24 +171,29 @@ class MixxxOptions(Gtk.Box):
                           (self._import_playlists, "toggled"))
         self._playlists = self._option(f"Playlists mit {n} synchronisieren", saved["playlists_export"])
         self._more = Gtk.CheckButton(label="Weitere Listen zeigen", active=saved["more_lists"],
-                                     margin_start=24,
                                      tooltip_text="Auch Einträge außerhalb von „Playlists“ (Mediathek, Formate, "
                                                   f"Favoriten …) zur Auswahl; sie gehen nur nach {n}")
         self._more.connect("toggled", self._on_more_toggled)
         self._expert_only(self._more, lambda: self._more.get_active(), (self._more, "toggled"))
+        # Alles, was nur für synchronisierte Playlists gilt; ohne sie ausgeblendet
+        self._playlist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=24)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label="Haben beide Seiten eine Playlist geändert, gewinnt"))
+        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in side.prefer()])
+        self._prefer.set_selected(1 if saved["prefer"] == "theirs" else 0)
+        self._prefer.connect("notify::selected", lambda *_a: self._changed())
+        row.append(self._prefer)
+        self._playlist_box.append(row)
+        self._playlist_box.append(self._more)
         if tree is not None:
             tree.on_change = self._changed
             self._scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
                                                 max_content_height=260, propagate_natural_height=True,
-                                                has_frame=True, margin_start=24)
-            self._tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self._tree_box.append(self._more)
-            self._tree_box.append(self._scroller)
-            self.append(self._tree_box)
-            self._playlists.connect("toggled", lambda c: self._tree_box.set_sensitive(c.get_active()))
-            self._tree_box.set_sensitive(self._playlists.get_active())
-        else:
-            self.append(self._more)
+                                                has_frame=True)
+            self._playlist_box.append(self._scroller)
+        self.append(self._playlist_box)
+        self._playlist_box.set_visible(self._playlists.get_active())
+        self._playlists.connect("toggled", self._on_playlists_toggled)
 
     def _expert_only(self, widget, differs, *watch):
         """widget nur im Expertenmodus zeigen, oder wenn differs() (weicht von der Vorgabe ab)."""
@@ -205,6 +203,11 @@ class MixxxOptions(Gtk.Box):
                 self._expert_switch.watch(source, signal)
         else:
             widget.set_visible(bool(self._settings.get(expert.KEY)) or differs())
+
+    def _on_playlists_toggled(self, check):
+        self._playlist_box.set_visible(check.get_active())
+        if isinstance(self.get_root(), MixxxWindow):
+            self.get_root()._shrink()
 
     def _on_more_toggled(self, check):
         """Auswahl mit oder ohne die Einträge außerhalb von „Playlists“ neu aufbauen."""
