@@ -7,7 +7,9 @@ Aus jeder Datei entsteht ein Track mit Exemplaren. Zuordnung der Tags:
     Title, Artist, Album, Album Artist, Genre, Track, Compilation, Länge, Initial Key
         -> Titel, Artist, Album, Album-Interpret, Genre, Track-Nr., Compilation, Dauer, Tonart
     Comment       -> Kommentar; auf Wunsch die erste Zeile auch als Katalognummer (siehe tagrules)
-    Grouping      -> auf Wunsch Label des Exemplars (siehe tagrules)
+    Label         -> Label des Exemplars (ID3 TPUB, FLAC/Ogg LABEL, ORGANIZATION oder PUBLISHER, m4a LABEL; dieselben
+                     Tags liest Navidrome); fehlt es, auf Wunsch die Gruppierung (siehe tagrules)
+    Katalognummer -> CATALOGNUMBER; fehlt sie, siehe Comment
     Date          -> Erscheinungsdatum des Exemplars und Jahr des Tracks
     Rating        -> Sternebewertung (0 bis 5), siehe rating_from_tag:
                      MP3: POPM-Frame (0–255, Skala wie Windows Media Player/MusicBee),
@@ -46,7 +48,10 @@ FRONT_COVER = 3                      # Bildtyp "Cover (vorne)" in ID3 und FLAC
 # AIFF und WAV tragen reine ID3-Tags (ohne die "easy"-Schlüssel): Schlüssel -> ID3-Frame
 _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
                "tracknumber": "TRCK", "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
-               "discnumber": "TPOS", "isrc": "TSRC"}
+               "discnumber": "TPOS", "isrc": "TSRC", "organization": "TPUB"}
+# Label: „organization“ ist bei ID3 TPUB; Picard schreibt „[no label]“ und „[none]“, wenn es keins gibt
+LABEL_KEYS = ("label", "organization", "publisher")
+_NONE = ("[no label]", "[none]", "none")
 
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers cancelled",
                           defaults=(False,))
@@ -112,10 +117,13 @@ def _register_id3_keys():
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
     EasyID3.RegisterKey("popm_rating", _popm_rating)
-    try:                                               # m4a: ISRC als iTunes-Freiform-Atom
+    if "catalognumber" not in EasyID3.Get:
+        EasyID3.RegisterTXXXKey("catalognumber", "CATALOGNUMBER")
+    try:                                               # m4a: iTunes-Freiform-Atome
         from mutagen.easymp4 import EasyMP4Tags
-        if "isrc" not in EasyMP4Tags.Get:
-            EasyMP4Tags.RegisterFreeformKey("isrc", "ISRC")
+        for key in ("isrc", "label", "catalognumber"):
+            if key not in EasyMP4Tags.Get:
+                EasyMP4Tags.RegisterFreeformKey(key, key.upper())
     except ImportError:
         pass
     _id3_keys_registered = True
@@ -129,6 +137,8 @@ def _id3_values(tags, key):
         return [t for frame in tags.getall("COMM") for t in frame.text]
     if key == "artists":
         return [str(t) for frame in tags.getall("TXXX:ARTISTS") for t in frame.text]
+    if key == "catalognumber":
+        return [str(t) for frame in tags.getall("TXXX:CATALOGNUMBER") for t in frame.text]
     if key == "date":
         frames = tags.getall("TDRC") or tags.getall("TYER")
         return [str(t) for frame in frames for t in frame.text]
@@ -288,7 +298,10 @@ def read_tags(path, strict=False):
         props["duration"] = int(round(length))
 
     # --- Exemplare ---
-    label = tagrules.label(first("grouping"))
+    def of_release(*keys):
+        return next((v for key in keys for v in values(key) if v.casefold() not in _NONE), "")
+
+    label = of_release(*LABEL_KEYS) or tagrules.label(first("grouping"))
     if label:
         props["label"] = label
 
@@ -297,7 +310,7 @@ def read_tags(path, strict=False):
         props["tags"] = normalize_genres(";".join(tags))
     if comment:
         props["comment"] = comment
-    catalog = tagrules.catalog_number(comment)
+    catalog = of_release("catalognumber") or tagrules.catalog_number(comment)
     if catalog:
         props["catalog_number"] = catalog
 

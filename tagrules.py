@@ -2,7 +2,7 @@
 die erste Kommentarzeile als Katalognummer und die Gruppierung (Grouping) als Label.
 
 Gilt überall, wo Angaben hereinkommen: beim Import, bei den Datei-Tags, iTunes, Rekordbox und Traktor. Eigene
-Felder für Label und Katalognummer (Rekordbox: Label; Traktor: beide) zählen immer und gehen vor.
+Felder für Label und Katalognummer (Rekordbox: Label; Traktor und Datei-Tags: beide) zählen immer und gehen vor.
 """
 CATALOG_SETTING = "comment_catalog"
 LABEL_SETTING = "grouping_label"
@@ -16,7 +16,9 @@ def use(settings):
 
 
 def state():
-    return dict(_on)
+    """Woran die Datei-Tags erkennen, dass sie auch unveränderte Dateien neu lesen müssen. label_tags: Seit dieser
+    Fassung kommen Label und Katalognummer auch aus ihren eigenen Tags."""
+    return {**_on, "label_tags": True}
 
 
 def catalog_number(comment):

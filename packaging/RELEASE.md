@@ -29,6 +29,7 @@ Abgleich und Einstellungen:
 - Discogs-Sammlung aus dem CSV-Export übernehmen, auf Wunsch mit Titelpositionen (A1, B2 …).
 - Unklare Zuordnungen lassen sich in der Vorschau direkt klären.
 - Einstellungen exportieren und importieren, auch im Einrichtungs-Assistenten.
+- Label und Katalognummer werden aus den dafür vorgesehenen Datei-Tags gelesen.
 
 Bitte beachten:
 - Die Katalognummer aus dem Kommentar und das Label aus der Gruppierung übernimmt Back2Back nur noch, wenn du es unter

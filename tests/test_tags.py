@@ -83,6 +83,27 @@ class FileTags(unittest.TestCase):
         self.assertEqual(copies(), [("file", "owned", "Lab", "")])
         self.assertEqual(tagrules.catalog_number("\n CAT 1 \nmehr"), "CAT 1")
 
+    def test_own_label_tags(self):
+        """Label und Katalognummer aus ihren eigenen Tags, in jedem Format; sie gehen Gruppierung und Kommentar vor."""
+        from mutagen.id3 import TPUB, TXXX
+        mp3, flac, wav, m4a, aiff = self.files
+        self.tag(mp3, organization="Warp", catalognumber="WAP 1")
+        self.tag(flac, label=["[no label]"], publisher="Ninja", catalognumber="[none]")
+        self.tag(m4a, label="Planet Mu", catalognumber="ZIQ 3")
+        for path in (wav, aiff):
+            file = mutagen.File(path)
+            if file.tags is None:
+                file.add_tags()
+            file.tags.add(TPUB(encoding=3, text=["Hyperdub"]))
+            file.tags.add(TXXX(encoding=3, desc="CATALOGNUMBER", text=["HDB 4"]))
+            file.save()
+        tagrules.use({"grouping_label": True})
+        found = [(p.get("label"), p.get("catalog_number")) for p, _ok in map(importer.read_tags, self.files)]
+        self.assertEqual(found, [("Warp", "WAP 1"), ("Ninja", None), ("Hyperdub", "HDB 4"), ("Planet Mu", "ZIQ 3"),
+                                 ("Hyperdub", "HDB 4")])
+        self.read()                                                         # auch in eine vorhandene Mediathek
+        self.assertEqual([(c.label, c.catalog_number) for c in self.tracks[0].copies], [("Warp", "WAP 1")])
+
     def test_no_cover_outside_the_managed_folder(self):
         """cover.png entsteht nur im Basis-Pfad; sonst kommt das Bild in die eigene Ablage."""
         covers.set_store(os.path.join(self.folder, "ablage"))
