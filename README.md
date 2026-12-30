@@ -179,7 +179,8 @@ verfügbar.
   Zuordnung nicht, lässt sie sich im Inventar ändern („Discogs-Ausgabe zuordnen …“) und bleibt dann beim Abgleich.
   Von Hand geht es dort auch („Positionen eintragen …“); ohne Eintrag gilt die Track-Nr.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
-  Rechnern im Netzwerk abgleichen.
+  Rechnern im Netzwerk abgleichen. Geräte ohne Basis-Pfad spielen die Dateien direkt aus dem Netzwerk. Was im
+  Audio-Ordner dort nach dem Umbenennen oder Löschen übrig ist, lässt sich danach in den Ordner „entfernt“ verschieben.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
   alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
 - **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden; bei

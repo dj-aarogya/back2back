@@ -609,6 +609,29 @@ def sync_network(app):
     yield lambda: os.path.isdir(app.path("netz")) and any(n.endswith(".json") for n in os.listdir(app.path("netz")))
 
 
+def sync_network_orphans(app):
+    """Nach dem Abgleich bietet das Fenster Dateien im Netzwerk an, die kein Track benutzt, und räumt sie weg."""
+    old = app.path("netz/Musik/Alt/alt.wav")
+    os.makedirs(os.path.dirname(old))
+    with open(old, "w", encoding="utf-8") as file:
+        file.write("alt")
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    assert not window._orphan_box.get_visible()                 # erst nach dem Abgleich
+    window._apply(None)
+    yield lambda: window._orphan_box.get_visible()
+    assert window._orphans == [old] and os.path.exists(app.path("netz/Musik/ton1.wav")), window._orphans
+    window.close()
+    app.function("start_net")()                                 # nichts mehr zu tun: ebenfalls anbieten
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield lambda: window._orphan_box.get_visible()
+    window._orphan_button.emit("clicked")
+    yield lambda: "1 Datei(en) verschoben" in window._audio_label.get_label()
+    assert not os.path.exists(old) and not window._orphan_box.get_visible() and not window._running
+    assert os.path.exists(app.path("netz/Musik/ton1.wav"))
+
+
 def read_tags(app):
     app.function("read_tags")(everything=True)
     window = yield lambda: app.window("SyncWindow")

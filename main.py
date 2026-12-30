@@ -1889,7 +1889,10 @@ def on_activate(app):
         show_preview(netdialog.NetWindow(
             win, folder, device, settings, make_plan,
             lambda plan, with_audio: apply_net(plan, with_audio, folder, audio, base_path, device),
-            audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers())),
+            audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers()),
+            find_orphans=lambda plan: netsync.find_orphans(plan.merged["tracks"], audio, folder, importer.AUDIO_SUFFIXES),
+            move_orphans=lambda paths, progress: netsync.move_orphans(paths, folder, audio, device,
+                                                                      importer.AUDIO_SUFFIXES, progress)),
             "Im Netzwerk abgleichen")
 
     def remove_from_playlists(item, ids):

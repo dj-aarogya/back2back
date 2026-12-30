@@ -254,6 +254,9 @@ class Scenarios(unittest.TestCase):
     def test_sync_network(self):
         self.play("sync_network", net_folder=self.path("netz"), net_audio_sync=False)
 
+    def test_sync_network_orphans(self):
+        self.play("sync_network_orphans", net_folder=self.path("netz"), library_folder=self.folder)
+
     def test_sync_itunes_unclear(self):
         entries = [{"Track ID": 10 + i, "Persistent ID": f"P{i}", "Name": "Track 1", "Artist": "Artist 1",
                     "Album": album, "Total Time": 20000, "Genre": "Dub", "Location": f"file:///Users/x/{album}/{i}.mp3"}
