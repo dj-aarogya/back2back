@@ -179,8 +179,7 @@ def _autocorrelation(env):
     return ac / ac[0] if ac[0] > 0 else None
 
 
-def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None, centre=130.0,
-                   spread=1.0):
+def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None, centre=140.0):
     """Grobes Tempo (BPM) aus der Autokorrelation des Onset-Verlaufs (env_low: der tiefen Frequenzen, zählt halb mit).
 
     Ein Beat dauert selten eine ganze Zahl von Bildern (135 BPM: 44,4). Die Abstände laufen deshalb in Zwanzigstelbildern;
@@ -199,7 +198,7 @@ def estimate_tempo(env, fps=FPS, bpm_min=70.0, bpm_max=180.0, env_low=None, cent
     for beats, weight in ((1, 0.5), (2, 0.5), (4, 1.0), (8, 1.0)):
         score += weight * np.interp(lags * beats, frames, ac, right=0.0)
     bpm = 60.0 * fps / lags
-    score *= np.exp(-0.5 * (np.log2(bpm / centre) / spread) ** 2)   # halbes oder doppeltes Tempo: lieber um centre
+    score *= np.exp(-0.5 * np.log2(bpm / centre) ** 2)   # halbes oder doppeltes Tempo: lieber um centre
     return float(bpm[int(np.argmax(score))])
 
 

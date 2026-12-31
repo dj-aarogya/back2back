@@ -51,6 +51,10 @@ class Tempo(unittest.TestCase):
             with self.subTest(bpm=bpm):
                 self.assertAlmostEqual(self.analyze(pattern, bpm), bpm, delta=0.05)
 
+    def test_fast_breaks(self):
+        """Drum and Bass kam mit halbem Tempo heraus."""
+        self.assertAlmostEqual(self.analyze(((0, 10), (4, 12), range(0, 16, 2), (0, 10)), 174), 174, delta=0.05)
+
     def test_beats_not_on_the_bass(self):
         """Ein Bass zwischen den Schlägen verschiebt das Raster nicht um einen halben Beat."""
         for pattern in (HOUSE, AGAINST):
@@ -81,6 +85,9 @@ class Check(unittest.TestCase):
                 [record("/alt/a.wav"), record("/alt/weg.wav"), record(here, grid=None),
                  record(here, grid={**grid, "beats": [0, 1]}), record(here, 10)], [{"path": here, "duration": 201}])
             self.assertEqual((todo, list(skipped.values())), ([(here, grid)], [1, 1, 1, 1]))
+            mp3 = os.path.join(folder, "B.MP3")                     # hier zählt Rekordbox später
+            open(mp3, "w", encoding="utf-8").close()
+            self.assertAlmostEqual(tempocheck.jobs([record(mp3)], [])[0][0][1]["offset"], -0.051)
 
     @unittest.skipUnless(sys.platform == "linux", "braucht GStreamer aus dem System")
     def test_whole_run(self):

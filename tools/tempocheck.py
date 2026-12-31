@@ -21,15 +21,15 @@ import numpy as np                                                              
 
 import analysis                                                                     # noqa: E402
 import beatgrid                                                                     # noqa: E402
+from models import MP3_OFFSET_MS                                                    # noqa: E402
 
 RATIOS = (("1/2", 1 / 2), ("2/3", 2 / 3), ("3/4", 3 / 4), ("4/5", 4 / 5), ("5/4", 5 / 4), ("4/3", 4 / 3),
           ("3/2", 3 / 2), ("2x", 2.0))
 EXACT, CLOSE = "genau", "knapp daneben"
 MIN_DURATION = 60.0
-# Zum Ausprobieren neben der eingebauten Fassung: Vorliebe beim halben oder doppelten Tempo (Mitte in BPM, Breite in
-# Oktaven) und woraus die Lage der Beats kommt
-TEMPO_TRIALS = {"130": (130, 1.0), "140": (140, 1.0), "150": (150, 1.0), "130 eng": (130, 0.7), "140 eng": (140, 0.7),
-                "150 eng": (150, 0.7)}
+# Zum Ausprobieren neben der eingebauten Fassung: Vorliebe beim halben oder doppelten Tempo (Mitte in BPM) und woraus
+# die Lage der Beats kommt
+TEMPO_TRIALS = (130, 140, 150)
 PHASE_NAMES = ("bisher (Bässe)", "neu (Schläge)", "alle Einsätze", "Bässe und alle", "Mitten")
 
 
@@ -56,6 +56,10 @@ def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
         if a - 2 * b + c != 0:
             lag += 0.5 * (a - c) / (a - 2 * b + c)
     return 60.0 * fps / lag
+
+
+def is_mp3(path):
+    return path.lower().endswith(".mp3")
 
 
 def verdict(bpm, reference, duration):
@@ -95,21 +99,21 @@ def check(job):
         for name, coarse in (("alt", old_tempo(env)), ("neu", analysis.estimate_tempo(env, env_low=low))):
             bpm = analysis.refine_grid(env, coarse, env_hit=hits)[0]
             found[name] = (bpm, verdict(bpm, grid["bpm"], duration))
-        trials = {name: verdict(analysis.estimate_tempo(env, env_low=low, centre=centre, spread=spread), grid["bpm"],
-                                duration) for name, (centre, spread) in TEMPO_TRIALS.items()}
+        trials = {name: verdict(analysis.estimate_tempo(env, env_low=low, centre=name), grid["bpm"], duration)
+                  for name in TEMPO_TRIALS}
         phases = {}
         if found["neu"][1] == EXACT:
             both = env / (env.max() or 1.0) + low / (low.max() or 1.0)
             for name, curve in zip(PHASE_NAMES, (low, hits, env, both, mid)):
                 bpm, phase, _quality, _used = analysis.refine_grid(env, found["neu"][0], env_hit=curve)
                 phases[name] = middle_error(bpm, phase - analysis.ONSET_DELAY, grid, duration)
-        return path, {"soll": grid["bpm"], "dauer": duration, "tempo": trials, "lage": phases, **found}, ""
+        return path, {"soll": grid["bpm"], "dauer": duration, "mp3": is_mp3(path), "tempo": trials, "lage": phases, **found}, ""
     except Exception as err:                                    # eine kaputte Datei hält die Prüfung nicht auf
         return path, None, str(err) or type(err).__name__
 
 
-def jobs(records, library):
-    """-> ([(Pfad, Raster)], {Grund: Anzahl}). Verschobene Dateien findet der Dateiname in der Mediathek."""
+def jobs(records, library, mp3_ms=MP3_OFFSET_MS):
+    """-> ([(Pfad, Raster)], {Grund: Anzahl}). Bei MP3 zählt Rekordbox um mp3_ms später. Verschobene Dateien findet der Dateiname in der Mediathek."""
     by_name = {}
     for track in library:
         path = track.get("path") or ""
@@ -130,7 +134,8 @@ def jobs(records, library):
                         if abs(duration - record.duration) <= 2 and os.path.isfile(p)}
                 path = here.pop() if len(here) == 1 else ""
             if path:
-                found[path] = record.grid
+                shift = mp3_ms / 1000.0 if is_mp3(path) else 0.0
+                found[path] = {**record.grid, "offset": record.grid["offset"] - shift}
             else:
                 skipped["Datei nicht gefunden"] += 1
     return sorted(found.items(), key=lambda j: j[0]), skipped
@@ -156,7 +161,7 @@ def report(results, failed):
     lines += ["", "Vorliebe beim halben oder doppelten Tempo (richtiges / halbes / doppeltes Tempo):"]
     for name in TEMPO_TRIALS:
         found = [r["tempo"][name] for r in results]
-        lines.append(f"  {name:8} {sum(v in (EXACT, CLOSE) for v in found):4} / {found.count('1/2')} / {found.count('2x')}")
+        lines.append(f"  {name} {sum(v in (EXACT, CLOSE) for v in found):4} / {found.count('1/2')} / {found.count('2x')}")
     phases = [r for r in results if r["lage"]]
     if phases:
         lines += ["", "Lage der Beats bei genauem Tempo (passend / verschoben / zwischen den Beats, mittlere Abweichung "
@@ -166,9 +171,12 @@ def report(results, failed):
             fits = [e * 60000 / bpm for e, bpm in errors if abs(e) <= 0.1]
             lines.append(f"  {name:15} {len(fits):4} / {sum(0.1 < abs(e) < 0.4 for e, _b in errors)} / "
                          f"{sum(abs(e) >= 0.4 for e, _b in errors)}, {np.median(fits) if fits else 0:+.0f} ms")
-        lines.append("  neu, Abweichung in Zehntelbeats: " + ", ".join(
-            f"{i / 10:+.1f}: {n}" for i in range(-5, 6)
-            if (n := sum(round(r["lage"][PHASE_NAMES[1]] * 10) == i for r in phases))))
+        lines += ["", "Abweichung in Zehntelbeats:"]
+        for title, mp3 in (("MP3", True), ("übrige", False)):
+            for name in PHASE_NAMES[:2]:
+                errors = [round(r["lage"][name] * 10) for r in phases if r["mp3"] == mp3]
+                lines.append(f"  {title}, {name}: " + (", ".join(f"{i / 10:+.1f}: {errors.count(i)}" for i in range(-5, 6)
+                                                               if i in errors) or "–"))
     wrong = [f"{r['soll']:.1f}→{r['neu'][0]:.1f}" for r in results if r["neu"][1] not in (EXACT, CLOSE)]
     if wrong:
         lines += ["", "Neu noch falsch (Rekordbox→Back2Back): " + ", ".join(sorted(wrong)[:60])]
@@ -194,7 +202,8 @@ def main():
         sys.exit("Keine rekordbox.xml gefunden. Bitte angeben: --xml /pfad/rekordbox.xml")
     if args.liste and os.path.exists(args.liste):
         sys.exit(f"{args.liste} gibt es schon. Bitte einen anderen Namen wählen.")
-    todo, skipped = jobs(externalsync.read_rekordbox(xml).records.values(), library.get("tracks") or [])
+    todo, skipped = jobs(externalsync.read_rekordbox(xml).records.values(), library.get("tracks") or [],
+                         float((library.get("settings") or {}).get("mp3_offset_ms", MP3_OFFSET_MS)))
     print(f"In Rekordbox mit festem Raster und Datei: {len(todo)}. Nicht dabei: "
           + (", ".join(f"{n} {reason}" for reason, n in skipped.items() if n) or "–"))
     if args.anzahl and len(todo) > args.anzahl:
