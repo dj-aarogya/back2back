@@ -11,6 +11,9 @@ Stabiler:
 - Bearbeitetes wird sofort gesichert. Nach einem Absturz oder Hänger liegt eine `absturz-alt.txt` neben der Mediathek;
   bitte bei einer Fehlermeldung mitschicken.
 
+Klang:
+- Gehaltene Töne und Akkorde klingen sauber. Bisher leierten sie leicht, auch bei Originaltempo.
+
 Decks:
 - Decks lassen sich zu einer schmalen Zeile minimieren (Umschalt+D), Umschalt+X wechselt zwischen einem und zwei Decks.
 - Doppelklick lädt in das freie Deck; ob der Track gleich spielt, steht unter Einstellungen → Deck. Abspielen auf einem
