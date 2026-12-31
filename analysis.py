@@ -164,9 +164,9 @@ def prepare_onset(onset, fps=FPS):
 
 
 def hit_onset(env_low, env_mid):
-    """Verlauf der Schläge: Einsätze, die tief und in der Mitte zugleich kommen. Das tut die Bassdrum mit ihrem Anschlag;
-    ein Bass zwischen den Beats ist nur tief, eine Hi-Hat oder Stimme nur weiter oben."""
-    return np.sqrt(env_low / (np.percentile(env_low, 95) or 1.0) * env_mid / (np.percentile(env_mid, 95) or 1.0))
+    """Verlauf der Schläge: Einsätze, die tief und in der Mitte zugleich kommen, zählen doppelt. Das tut die Bassdrum mit
+    ihrem Anschlag; ein Bass zwischen den Beats ist nur tief, eine Stimme nur weiter oben."""
+    return env_low / (env_low.max() or 1.0) + env_mid / (env_mid.max() or 1.0)
 
 
 # ---------- Tempo und Raster ----------

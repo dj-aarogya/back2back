@@ -11,6 +11,7 @@ from urllib.parse import quote
 import numpy as np
 
 import analysis
+from tests import test_mp3offset
 from tools import tempocheck
 
 SR = analysis.SR
@@ -84,24 +85,11 @@ class Check(unittest.TestCase):
             todo, skipped = tempocheck.jobs(
                 [record("/alt/a.wav"), record("/alt/weg.wav"), record(here, grid=None),
                  record(here, grid={**grid, "beats": [0, 1]}), record(here, 10)], [{"path": here, "duration": 201}])
-            self.assertEqual((todo, list(skipped.values())), ([(here, grid)], [1, 1, 1, 1]))
+            self.assertEqual((todo, list(skipped.values())), ([(here, {**grid, "versatz": 0.0})], [1, 1, 1, 1]))
             mp3 = os.path.join(folder, "B.MP3")                     # hier zählt Rekordbox später
-            open(mp3, "w", encoding="utf-8").close()
+            with open(mp3, "wb") as file:
+                file.write(test_mp3offset.mp3(lame=True))
             self.assertAlmostEqual(tempocheck.jobs([record(mp3)], [])[0][0][1]["offset"], -0.051)
-
-    def test_mp3_kind(self):
-        frame = bytes((0xFF, 0xFB, 0xE0, 0x00))
-        lame = b"Info" + bytes((0, 0, 0, 15)) + bytes(112) + b"LAME3.100" + bytes(12) + bytes((576 >> 4, 0)) + bytes(13)
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "a.mp3")
-            for content, expected in (
-                    (frame + bytes(400), "44100 Hz, ohne Kopf"),
-                    (frame + bytes(32) + lame + bytes(400), "44100 Hz, LAME, Vorlauf 576, Prüfsumme falsch"),
-                    (frame + bytes(32) + b"Xing" + bytes(400), "44100 Hz, Kopf ohne Encoder"), (b"", "nicht erkannt")):
-                for tag in (b"", b"ID3\3\0\0\0\0\2\0" + bytes(256)):
-                    with open(path, "wb") as file:
-                        file.write(tag + content)
-                    self.assertEqual(tempocheck.mp3_kind(path), expected)
 
     @unittest.skipUnless(sys.platform == "linux", "braucht GStreamer aus dem System")
     def test_whole_run(self):

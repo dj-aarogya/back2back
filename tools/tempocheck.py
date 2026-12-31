@@ -21,6 +21,7 @@ import numpy as np                                                              
 
 import analysis                                                                     # noqa: E402
 import beatgrid                                                                     # noqa: E402
+import mp3offset                                                                    # noqa: E402
 from models import MP3_OFFSET_MS                                                    # noqa: E402
 
 RATIOS = (("1/2", 1 / 2), ("2/3", 2 / 3), ("3/4", 3 / 4), ("4/5", 4 / 5), ("5/4", 5 / 4), ("4/3", 4 / 3),
@@ -30,8 +31,7 @@ MIN_DURATION = 60.0
 # Zum Ausprobieren neben der eingebauten Fassung: Vorliebe beim halben oder doppelten Tempo (Mitte in BPM) und woraus
 # die Lage der Beats kommt
 TEMPO_TRIALS = (130, 140, 150)
-PHASE_NAMES = ("bisher (Bässe)", "neu (Schläge)", "alle Einsätze", "Bässe und alle", "Mitten", "Bässe und Mitten",
-               "alle drei")
+PHASE_NAMES = ("bisher (Bässe)", "neu (Schläge)", "alle Einsätze", "Bässe und alle", "Mitten", "alle drei")
 
 
 def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
@@ -59,43 +59,17 @@ def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
     return 60.0 * fps / lag
 
 
-def is_mp3(path):
-    return path.lower().endswith(".mp3")
-
-
 def mp3_kind(path):
-    """Art der MP3 nach ihrem ersten Bild: ohne Kopf, mit Xing/Info-Kopf, dieser mit Angaben des Encoders (Vorlauf in
-    Samples, Prüfsumme). Davon könnte abhängen, um wie viel Rekordbox später zählt."""
-    with open(path, "rb") as file:
-        data = file.read(10)
-        start = 0
-        if data[:3] == b"ID3" and len(data) == 10:
-            start = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9]) + (10 if data[5] & 0x10 else 0)
-        file.seek(start)
-        data = file.read(8192)
-    sync = next((i for i in range(len(data) - 200) if data[i] == 0xFF and data[i + 1] & 0xE6 == 0xE2
-                 and data[i + 2] >> 4 not in (0, 15) and data[i + 2] & 0x0C != 0x0C), None)
-    if sync is None:
-        return "nicht erkannt"
-    frame = data[sync:]
-    mpeg1, mono = frame[1] & 0x18 == 0x18, frame[3] >> 6 == 3
-    rate = (44100, 48000, 32000)[frame[2] >> 2 & 3] // (1 if mpeg1 else 2)
-    head = 4 + ((17 if mono else 32) if mpeg1 else (9 if mono else 17))
-    if frame[head:head + 4] not in (b"Xing", b"Info"):
-        return f"{rate} Hz, " + ("VBRI-Kopf" if frame[36:40] == b"VBRI" else "ohne Kopf")
-    flags = frame[head + 7]
-    tag = head + 8 + 4 * (flags & 1) + 4 * (flags >> 1 & 1) + 100 * (flags >> 2 & 1) + 4 * (flags >> 3 & 1)
-    if len(frame) < tag + 36 or not frame[tag:tag + 4].isalnum():
-        return f"{rate} Hz, Kopf ohne Encoder"
-    crc = 0
-    for byte in frame[:tag + 34]:
-        crc ^= byte
-        for _bit in range(8):
-            crc = crc >> 1 ^ (0xA001 if crc & 1 else 0)
-    valid = crc == frame[tag + 34] << 8 | frame[tag + 35]
-    name = frame[tag:tag + 4].decode("ascii", "replace")
-    return (f"{rate} Hz, {name}, Vorlauf {frame[tag + 21] << 4 | frame[tag + 22] >> 4}, "
-            f"Prüfsumme {'stimmt' if valid else 'falsch'}")
+    """Art der MP3 nach ihrem ersten Bild, siehe mp3offset."""
+    header = mp3offset.read_header(path)
+    if header is None:
+        return "MP3 nicht erkannt"
+    if not header["head"]:
+        return f"{header['rate']} Hz, ohne Kopf"
+    if not header["encoder"]:
+        return f"{header['rate']} Hz, {header['head']}-Kopf ohne Encoder"
+    return (f"{header['rate']} Hz, {header['encoder']}, Vorlauf {header['delay']}, "
+            f"Prüfsumme {'stimmt' if header['valid'] else 'falsch'}")
 
 
 def verdict(bpm, reference, duration):
@@ -140,17 +114,19 @@ def check(job):
         phases = {}
         if found["neu"][1] == EXACT:
             parts = [curve / (curve.max() or 1.0) for curve in (low, env, mid)]
-            curves = (low, hits, env, parts[0] + parts[1], mid, parts[0] + parts[2], sum(parts))
+            curves = (low, hits, env, parts[0] + parts[1], mid, sum(parts))
             for name, curve in zip(PHASE_NAMES, curves):
                 bpm, phase, _quality, _used = analysis.refine_grid(env, found["neu"][0], env_hit=curve)
                 phases[name] = middle_error(bpm, phase - analysis.ONSET_DELAY, grid, duration)
-        return path, {"soll": grid["bpm"], "dauer": duration, "mp3": mp3_kind(path) if is_mp3(path) else "", "tempo": trials, "lage": phases, **found}, ""
+        return path, {"soll": grid["bpm"], "dauer": duration, "versatz": grid["versatz"],
+                      "mp3": mp3_kind(path) if mp3offset.is_mp3(path) else "", "tempo": trials, "lage": phases, **found}, ""
     except Exception as err:                                    # eine kaputte Datei hält die Prüfung nicht auf
         return path, None, str(err) or type(err).__name__
 
 
 def jobs(records, library, mp3_ms=MP3_OFFSET_MS):
-    """-> ([(Pfad, Raster)], {Grund: Anzahl}). Bei MP3 zählt Rekordbox um mp3_ms später. Verschobene Dateien findet der Dateiname in der Mediathek."""
+    """-> ([(Pfad, Raster)], {Grund: Anzahl}). mp3_ms: siehe mp3offset.offset_ms. Verschobene
+    Dateien findet der Dateiname in der Mediathek."""
     by_name = {}
     for track in library:
         path = track.get("path") or ""
@@ -171,14 +147,14 @@ def jobs(records, library, mp3_ms=MP3_OFFSET_MS):
                         if abs(duration - record.duration) <= 2 and os.path.isfile(p)}
                 path = here.pop() if len(here) == 1 else ""
             if path:
-                shift = mp3_ms / 1000.0 if is_mp3(path) else 0.0
-                found[path] = {**record.grid, "offset": record.grid["offset"] - shift}
+                shift = mp3offset.offset_ms(path, mp3_ms) / 1000.0
+                found[path] = {**record.grid, "offset": record.grid["offset"] - shift, "versatz": shift * 1000}
             else:
                 skipped["Datei nicht gefunden"] += 1
     return sorted(found.items(), key=lambda j: j[0]), skipped
 
 
-def report(results, failed, mp3_ms=MP3_OFFSET_MS):
+def report(results, failed):
     """Zusammenfassung als Text, ohne Namen und Pfade."""
     if not results:
         return f"Kein Track geprüft ({failed} nicht lesbar)."
@@ -219,7 +195,7 @@ def report(results, failed, mp3_ms=MP3_OFFSET_MS):
         for r in phases:
             error = r["lage"][PHASE_NAMES[1]]
             if abs(error) < 0.25:
-                kinds.setdefault(r["mp3"], []).append((mp3_ms if r["mp3"] else 0) - error * 60000 / r["soll"])
+                kinds.setdefault(r["mp3"], []).append(r["versatz"] - error * 60000 / r["soll"])
         for kind, shifts in sorted(kinds.items(), key=lambda k: -len(k[1])):
             steps = [round(s / 10) * 10 for s in shifts]
             lines.append(f"  {kind or 'keine MP3'} ({len(shifts)}, Mitte {np.median(shifts):.0f}): "
@@ -274,7 +250,7 @@ def main():
     finally:
         pool.terminate()
         pool.join()
-    print("\n" + report(results, failed, mp3_ms))
+    print("\n" + report(results, failed))
     if args.liste:
         with open(args.liste, "x", newline="", encoding="utf-8") as file:
             writer = csv.writer(file, delimiter=";")

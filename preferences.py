@@ -544,9 +544,9 @@ class PreferencesWindow(Gtk.Window):
         ms_row = Gtk.Box(spacing=8)
         ms_row.append(Gtk.Label(label="MP3-Zeitkorrektur"))
         ms_row.append(self._mp3_ms)
-        ms_row.append(_note(f"ms – so viel später rechnen Rekordbox und die Pioneer-Player bei "
-                            f"MP3-Dateien (Standard {MP3_OFFSET_MS}). Gilt beim Abgleich mit Rekordbox "
-                            f"und beim Export auf den USB-Stick."))
+        ms_row.append(_note(f"ms – so viel später rechnen Rekordbox und die Pioneer-Player bei MP3-Dateien vom "
+                            f"Encoder LAME (Standard {MP3_OFFSET_MS}); für andere passt Back2Back den Wert an, 0 "
+                            f"schaltet beides ab. Gilt beim Abgleich mit Rekordbox und beim Export auf den USB-Stick."))
         self._expert.only(ms_row, lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
