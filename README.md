@@ -111,7 +111,8 @@ verfügbar.
 - Klick auf die Zeit im Deck wechselt zwischen gespielter Zeit und Restzeit.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
   unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät) auswählen.
-- Während langer Arbeiten (Import, Abgleich, Analyse) sind Mediathek und Menüs gesperrt, die Decks bleiben bedienbar.
+- Während langer Arbeiten (Import, Abgleich) sind Mediathek und Menüs gesperrt, die Decks bleiben bedienbar. Die Analyse
+  mehrerer Tracks läuft im Hintergrund weiter: Nichts ist gesperrt, Ergebnisse erscheinen nach und nach.
 - Stürzt Back2Back ab oder hängt die Oberfläche länger als 10 Sekunden, steht nach dem nächsten Start neben der
   Mediathek (`library.json`) eine `absturz-alt.txt`; bitte bei einer Fehlermeldung mitschicken.
   Unter Linux steht mit installiertem `gdb` nach 20 s Hänger auch die Stelle in GTK darin.

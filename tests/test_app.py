@@ -157,6 +157,12 @@ class Scenarios(unittest.TestCase):
     def test_edit_is_saved(self):
         self.play("edit_is_saved")
 
+    def test_background_analysis(self):
+        self.paths += [self.path("ton4.wav"), self.path("ton5.wav")]
+        for path in self.paths[3:]:
+            clicks(path, 120, 0.1)
+        self.play("background_analysis")
+
     def test_undo_analysis(self):
         for path in self.paths[:2]:
             clicks(path, 126, 0.2)

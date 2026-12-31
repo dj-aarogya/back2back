@@ -41,6 +41,15 @@ class GridPage(unittest.TestCase):
             self.assertAlmostEqual(len(analysis.decode_mono(path, 44100, start=9.0, length=60.0)) / 44100, 1.0, delta=0.01)
             self.assertEqual(len(analysis.decode_mono(path, 44100)), 441000)
 
+    def test_unreadable_file(self):
+        """Fehlt die Datei oder ist sie kein Ton, kommt ein Fehler (früher wartete das Dekodieren endlos)."""
+        with tempfile.TemporaryDirectory() as folder:
+            broken = os.path.join(folder, "kaputt.mp3")
+            with open(broken, "w") as file:
+                file.write("kein Ton")
+            for path in (broken, os.path.join(folder, "fehlt.wav")):
+                self.assertRaises(RuntimeError, analysis.decode_mono, path)
+
     def test_shift_cues(self):
         cues = [Cue(start=1.0), Cue(kind="loop", start=0.01, end=2.0, name="x")]
         moved = beatgrid.shifted_cues(cues, -0.02)

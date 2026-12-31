@@ -60,6 +60,7 @@ def decode_mono(path, rate=SR, progress=None, start=0.0, length=None):
         f'uridecodebin uri="{uri}" ! audioconvert ! audioresample ! '
         f'audio/x-raw,format=F32LE,channels=1,rate={rate} ! appsink name=sink sync=false')
     sink = pipeline.get_by_name("sink")
+    bus, error = pipeline.get_bus(), None
     chunks, total = [], 0
     limit = None if length is None else int(round(length * rate))
     # Etwas früher einsteigen und nach Zeitstempel schneiden; der erste Puffer nach dem Sprung zählt nicht:
@@ -74,9 +75,13 @@ def decode_mono(path, rate=SR, progress=None, start=0.0, length=None):
                                  int(lead * Gst.SECOND))
         pipeline.set_state(Gst.State.PLAYING)
         while True:
-            sample = sink.emit("pull-sample")
-            if sample is None:                       # Ende des Streams oder Fehler
-                break
+            sample = sink.emit("try-pull-sample", Gst.SECOND // 2)
+            if sample is None:
+                # Fehlt die Datei oder ist sie unlesbar, kommt nur eine Fehlermeldung und nie ein Ende
+                error = bus.pop_filtered(Gst.MessageType.ERROR)
+                if error is not None or sink.get_property("eos"):
+                    break
+                continue
             buffer = sample.get_buffer()
             if surplus is None:
                 surplus = -1
@@ -92,10 +97,9 @@ def decode_mono(path, rate=SR, progress=None, start=0.0, length=None):
                     progress(total / rate)
                 if limit is not None and total >= surplus + limit:
                     break
-        bus = pipeline.get_bus()
-        message = bus.pop_filtered(Gst.MessageType.ERROR)
-        if message is not None and not chunks:
-            raise RuntimeError(message.parse_error()[0].message)
+        error = error or bus.pop_filtered(Gst.MessageType.ERROR)
+        if error is not None and not chunks:
+            raise RuntimeError(error.parse_error()[0].message)
     finally:
         pipeline.set_state(Gst.State.NULL)
     if not chunks:

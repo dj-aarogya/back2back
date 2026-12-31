@@ -1091,6 +1091,68 @@ def undo_analysis(app):
     yield lambda: not _saved(app)[1].get("grid") and not _saved(app)[2].get("musical_key")
 
 
+def background_analysis(app):
+    """Die Analyse mehrerer Tracks sperrt nichts; Ergebnisse warten auf offene Fenster, neue Pfade und Gelöschtes zählen."""
+    import bulkanalysis
+    import threading
+    browser, bar = app.objects("TrackBrowser")[0], app.objects("AnalysisBar")[0]
+    tracks = [app.library[i] for i in (1, 2, 4, 5)]
+    one, two, four, five = tracks
+    for track in tracks:
+        track.grid, track.musical_key = None, ""
+    gate, started, analyze = threading.Semaphore(0), [], bulkanalysis.analyze
+
+    def slow(path):
+        started.append(path)
+        gate.acquire()
+        return analyze(path)
+    bulkanalysis.analyze = slow
+    browser.emit("analysis-requested", [one, two])
+    browser.emit("analysis-requested", [two, four, five])           # kommt dazu, two nur einmal
+    yield lambda: started and bar.get_mapped()
+    assert bar._total == 4 and not busy.running() and browser.get_can_target()
+    assert "1 von 4: Track 1" in bar._text.get_label(), bar._text.get_label()
+    browser.emit("edit-requested", [one])
+    editor = yield lambda: app.window("TrackEditor")
+    gate.release()
+    yield lambda: len(started) == 2 and len(bar._ready) == 1
+    until = time.monotonic() + 0.7
+    yield lambda: time.monotonic() > until
+    assert one.grid is None                                         # der Editor rechnet mit dem alten Stand
+    editor.close()
+    yield lambda: one.grid is not None and one.musical_key and two.grid is None
+
+    new = app.path("umbenannt.wav")                                 # two wird gerade gerechnet und zieht dabei um
+    os.rename(two.path, new)
+    two.path = new
+    gate.release()
+    yield lambda: len(started) == 3 and started[-1] == four.path
+    app.library.pop(four.id)
+    gate.release()
+    yield lambda: len(started) == 4 and started[-1] == five.path
+    five.grid = {"bpm": 99.0, "offset": 0.0}                        # inzwischen von Hand
+    gate.release()
+    yield lambda: started[-1] == new and len(started) == 5
+    gate.release()
+    yield lambda: not bar.running
+    assert two.grid is not None and four.grid is None and five.grid["bpm"] == 99.0 and five.musical_key
+    assert "3 Track(s) ergänzt" in bar._text.get_label(), bar._text.get_label()
+    assert not bar._failed, bar._failed
+    yield lambda: _saved(app)[1].get("grid") and _saved(app)[2].get("grid")
+
+    for track in (one, two):
+        track.grid = None
+    browser.emit("analysis-requested", [one, two])
+    yield lambda: len(started) == 6
+    bar._button.emit("clicked")                                     # Abbrechen: der laufende wird noch fertig
+    gate.release()
+    yield lambda: not bar.running
+    assert one.grid is not None and two.grid is None and "abgebrochen" in bar._text.get_label()
+    assert "Abgebrochen nach 1 von 2" in bar._report[1], bar._report
+    bar._button.emit("clicked")
+    assert not bar.get_visible()
+
+
 def found_file_differs(app):
     """„Fehlende Dateien suchen“: Ist die gefundene Datei anders lang, steht der Track unter „Raster prüfen“."""
     lists = app.objects("SourceList")[0]

@@ -18,7 +18,6 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import analysisundo
 import artistnames
-import bulkanalysis
 import coverinput
 import covers
 import crashlog
@@ -67,6 +66,7 @@ import labelrender
 import smoketest
 import smooth
 import theme
+from analysisbar import AnalysisBar
 from deck import Deck
 import deckcontrols
 from deckcontrols import DeckControls
@@ -417,6 +417,7 @@ def on_activate(app):
     def on_close(_win):
         for p in players:
             p.shutdown()
+        analysis_bar.finish()
         sl.shutdown()
         browser.shutdown()
         inventory_view.shutdown()
@@ -2513,68 +2514,27 @@ def on_activate(app):
     browser.connect("organize-requested", on_organize_requested)
 
     def on_analysis_requested(_w, tracks):
-        """Raster (mit Tempo) und Tonart für alle markierten Tracks ermitteln, bei denen sie fehlen."""
-        todo, missing, complete = bulkanalysis.plan(tracks)
-        if not todo:
-            detail = (f"{complete} Track(s) haben Raster und Tonart schon. " if complete else "")
-            if missing:
-                detail += f"{len(missing)} Track(s) ohne vorhandene Audiodatei."
-            show_info("Nichts zu analysieren", detail.strip())
-            return
+        """Raster (mit Tempo) und Tonart im Hintergrund für alle markierten Tracks ermitteln, bei denen sie fehlen."""
+        reason = analysis_bar.add(tracks)
+        if reason:
+            show_info("Nichts zu analysieren", reason)
 
-        def work(progress, cancelled):
-            results, failed = [], []
-            for index, (track, need) in enumerate(todo):
-                if cancelled():
-                    break
-                name = track.title or os.path.basename(track.path)
-                progress(f"{index + 1} von {len(todo)}: {name}", index / len(todo))
-                try:
-                    results.append((track, need, bulkanalysis.analyze(track.path)))
-                except Exception as err:           # an der Thread-Grenze: Fehler sammeln, weitermachen
-                    failed.append(f"{name}: {err}")
-            progress("Fertig", 1.0)
-            return results, failed, cancelled()
+    def may_apply_analysis():
+        """Jetzt Ergebnisse eintragen? Nicht während einer Arbeit, die die Mediathek sperrt, und nicht, solange ein
+        Fenster (Track-Editor, Abgleich …) mit den bisherigen Werten rechnet."""
+        return not busy.running() and not any(w is not win and w.get_visible() for w in Gtk.Window.list_toplevels())
 
-        def done(result, error):
-            if error is not None:
-                show_info("Analyse fehlgeschlagen", str(error))
-                return
-            results, failed, was_cancelled = result
-            grids = found_keys = unsure = 0
-            changed = []
-            for track, need, values in results:
-                grid_set, key_set, key_unsure = bulkanalysis.apply(track, values, need)
-                grids += grid_set
-                found_keys += key_set
-                unsure += key_unsure
-                if grid_set or key_set:
-                    changed.append(track)
-            for d in decks:
-                if d.track in changed:
-                    d.refresh()
-            if changed:
-                library_changed(check_files=False)
-            notes = [f"Raster und Tempo ergänzt: {grids}", f"Tonart ergänzt: {found_keys}"
-                     + (f" (davon {unsure} unsicher)" if unsure else "")]
-            if complete:
-                notes.append(f"Schon vollständig: {complete}")
-            if missing:
-                notes.append(f"Ohne vorhandene Audiodatei: {len(missing)}")
-            if was_cancelled:
-                notes.append(f"Abgebrochen nach {len(results) + len(failed)} von {len(todo)} Tracks; "
-                             "die fertigen sind übernommen.")
-            notes.extend(f"Fehlgeschlagen: {problem}" for problem in failed[:5])
-            if len(failed) > 5:
-                notes.append(f"… und {len(failed) - 5} weitere")
-            if grids:
-                notes.append("Die Raster sind konstant und beginnen mit Takt 1 beim ersten Beat; "
-                             "bitte beim Auflegen prüfen (im Deck: ½, 2× und „Takt 1 hier“).")
-            if changed:
-                notes.append("Zurücknehmen: Rechtsklick → „Analyse → Analyse rückgängig machen“ (bis zum Beenden).")
-            show_info(f"{len(results)} Track(s) analysiert", "\n".join(notes))
+    def on_analysis_applied(tracks):
+        for d in decks:
+            if d.track in tracks:
+                d.refresh()
 
-        busy.run("Raster und Tonart ermitteln", work, done)
+    def on_analysis_finished(changed):
+        if changed:                                             # erst jetzt: Unterwegs sprängen die Zeilen
+            library_changed(check_files=False, save=False)
+
+    analysis_bar = AnalysisBar(lambda track: library.get(track.id) is track, may_apply_analysis, on_analysis_applied,
+                               schedule_save, on_analysis_finished, show_info)
 
     def on_analysis_undo(_w, tracks):
         changed = [t for t in tracks if analysisundo.undo(t)]
@@ -3342,6 +3302,7 @@ def on_activate(app):
     browser.connect("table-changed", on_table_changed)
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    root.append(analysis_bar)
     root.append(paned)
     root.append(Gtk.Separator(css_classes=["b2b-line"]))
     root.append(bottom_bar)
