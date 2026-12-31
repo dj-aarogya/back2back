@@ -127,6 +127,9 @@ class Scenarios(unittest.TestCase):
     def test_deck_settings_wait(self):
         self.play("deck_settings_wait")
 
+    def test_cue_before_start(self):
+        self.play("cue_before_start")
+
     def test_downbeat_here(self):
         self.play("downbeat_here")
 

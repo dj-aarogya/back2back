@@ -888,6 +888,27 @@ def downbeat_here(app):
             assert track.grid == grid, track.grid
 
 
+def cue_before_start(app):
+    """Der nächste Beat liegt vor dem Anfang der Datei: Der Cue kommt auf den Anfang und lässt sich vorhören."""
+    strip, track = app.objects("MixView")[0].strips[0], app.library[1]
+    deck = strip.deck
+    assert Cue.from_dict({"start": -0.08}).start == 0.0         # so gespeichert von einer älteren Version
+    strip.player.load_track(track)
+    yield lambda: strip.player.track is track and strip.player.mode != "loading"
+    deck.snap = True
+    for grid in ({"bpm": 120.0, "offset": -0.08, "downbeat": 0},
+                 {"bpm": 120.0, "offset": -0.08, "downbeat": 0, "beats": [-0.08 + i / 2 for i in range(20)]}):
+        track.grid, track.cues = grid, []
+        deck._cue_point = None                                  # nur mit der Cue-Taste gemerkt
+        deck.cue_press()
+        assert deck._cue_point == 0.0, deck._cue_point
+        assert deck.add_memory_cue().start == 0.0
+        deck.cue_press()
+        yield lambda: deck.previewing and strip.player.mode == "playing" and strip.player.position() > 0.1
+        deck.cue_release()
+        yield lambda: strip.player.mode != "playing" and strip.player.position() < 0.01
+
+
 def grid_page_keys(app):
     """Reiter „Raster und Cues“: Vorhören hält laufende Decks an, die Tasten des Decks, „Takt 1 hier“ nur am Raster."""
     track = app.library[1]

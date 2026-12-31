@@ -127,10 +127,11 @@ class Deck:
         return first if first is not None else 0.0
 
     def snap_time(self, t):
-        """Auf den nächsten Beat einrasten (falls eingeschaltet und ein Raster vorhanden ist)."""
+        """Auf den nächsten Beat einrasten (falls eingeschaltet und ein Raster vorhanden ist). Liegt der vor dem Anfang
+        der Datei, dann auf den Anfang: Davor lässt sich nichts abspielen."""
         grid = self.grid
         if self.snap and grid:
-            return round(beatgrid.nearest_beat(grid, t)[0], 3)
+            return round(max(0.0, beatgrid.nearest_beat(grid, t)[0]), 3)
         return round(t, 3)
 
     # ---------- Rückgängig ----------
