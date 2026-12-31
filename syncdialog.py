@@ -14,6 +14,7 @@ import busy
 import externalsync as ex
 import fieldsources
 import firstrun
+import mp3offset
 from models import MP3_OFFSET_MS, Cue, color_label, format_rating
 
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
@@ -480,9 +481,10 @@ class SyncWindow(Gtk.Window):
     # ---------- Anwenden ----------
     def _shift_for(self, track):
         """Sekunden, um die Raster und Cues dieses Tracks verschoben werden (nur MP3)."""
-        if self.kind == "rekordbox" and track.path.lower().endswith(".mp3"):   # später: früher setzen
-            return -float(self._settings.get("mp3_offset_ms", MP3_OFFSET_MS)) / 1000.0
-        return 0.0
+        if self.kind != "rekordbox":
+            return 0.0
+        full = float(self._settings.get("mp3_offset_ms", MP3_OFFSET_MS))
+        return -mp3offset.offset_ms(track.path, full) / 1000.0          # Rekordbox zählt später: früher setzen
 
     def can_apply(self):
         return self._apply_button.get_sensitive()

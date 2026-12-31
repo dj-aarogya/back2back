@@ -17,6 +17,7 @@ Decks:
   leeren Deck startet nichts mehr.
 - Das Mausrad zoomt die Wellenform. „Takt 1 hier“ (Umschalt+G) legt den Taktanfang an die Abspielposition.
 - Rekordbox-Beatgrids mit Tempowechsel springen nicht mehr.
+- Die Analyse erkennt das Tempo deutlich zuverlässiger; halbes oder zwei Drittel des Tempos kommt kaum noch heraus.
 
 Tracks und Inventar:
 - Track-Editor: neuer Reiter „Raster und Cues“ mit Vorhören und Metronom, Blättern zum nächsten Track, Vorschläge beim
@@ -30,8 +31,12 @@ Abgleich und Einstellungen:
 - Unklare Zuordnungen lassen sich in der Vorschau direkt klären.
 - Einstellungen exportieren und importieren, auch im Einrichtungs-Assistenten.
 - Label und Katalognummer werden aus den dafür vorgesehenen Datei-Tags gelesen.
+- „Beim Start“ ist für alle Programme gleich einstellbar. Traktor gleicht auf Wunsch auch ohne Fenster in beide Richtungen ab.
+- Raster, Cues und Loops aus Rekordbox liegen jetzt bei allen MP3s richtig, nicht nur bei denen von LAME.
 
 Bitte beachten:
+- Einmal neu mit Rekordbox abgleichen und erst danach USB-Sticks neu exportieren: Bei MP3s, die nicht von LAME stammen,
+  lagen Raster und Cues bisher bis zu 51 ms zu früh.
 - Die Katalognummer aus dem Kommentar und das Label aus der Gruppierung übernimmt Back2Back nur noch, wenn du es unter
   Einstellungen → Mediathek einschaltest (Experteneinstellung).
 - Die Track-Tabelle hat eine neue Grundeinstellung für Reihenfolge und Breite der Spalten.
