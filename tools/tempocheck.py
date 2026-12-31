@@ -30,7 +30,8 @@ MIN_DURATION = 60.0
 # Zum Ausprobieren neben der eingebauten Fassung: Vorliebe beim halben oder doppelten Tempo (Mitte in BPM) und woraus
 # die Lage der Beats kommt
 TEMPO_TRIALS = (130, 140, 150)
-PHASE_NAMES = ("bisher (Bässe)", "neu (Schläge)", "alle Einsätze", "Bässe und alle", "Mitten")
+PHASE_NAMES = ("bisher (Bässe)", "neu (Schläge)", "alle Einsätze", "Bässe und alle", "Mitten", "Bässe und Mitten",
+               "alle drei")
 
 
 def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
@@ -60,6 +61,41 @@ def old_tempo(env, fps=analysis.FPS, bpm_min=70.0, bpm_max=180.0):
 
 def is_mp3(path):
     return path.lower().endswith(".mp3")
+
+
+def mp3_kind(path):
+    """Art der MP3 nach ihrem ersten Bild: ohne Kopf, mit Xing/Info-Kopf, dieser mit Angaben des Encoders (Vorlauf in
+    Samples, Prüfsumme). Davon könnte abhängen, um wie viel Rekordbox später zählt."""
+    with open(path, "rb") as file:
+        data = file.read(10)
+        start = 0
+        if data[:3] == b"ID3" and len(data) == 10:
+            start = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9]) + (10 if data[5] & 0x10 else 0)
+        file.seek(start)
+        data = file.read(8192)
+    sync = next((i for i in range(len(data) - 200) if data[i] == 0xFF and data[i + 1] & 0xE6 == 0xE2
+                 and data[i + 2] >> 4 not in (0, 15) and data[i + 2] & 0x0C != 0x0C), None)
+    if sync is None:
+        return "nicht erkannt"
+    frame = data[sync:]
+    mpeg1, mono = frame[1] & 0x18 == 0x18, frame[3] >> 6 == 3
+    rate = (44100, 48000, 32000)[frame[2] >> 2 & 3] // (1 if mpeg1 else 2)
+    head = 4 + ((17 if mono else 32) if mpeg1 else (9 if mono else 17))
+    if frame[head:head + 4] not in (b"Xing", b"Info"):
+        return f"{rate} Hz, " + ("VBRI-Kopf" if frame[36:40] == b"VBRI" else "ohne Kopf")
+    flags = frame[head + 7]
+    tag = head + 8 + 4 * (flags & 1) + 4 * (flags >> 1 & 1) + 100 * (flags >> 2 & 1) + 4 * (flags >> 3 & 1)
+    if len(frame) < tag + 36 or not frame[tag:tag + 4].isalnum():
+        return f"{rate} Hz, Kopf ohne Encoder"
+    crc = 0
+    for byte in frame[:tag + 34]:
+        crc ^= byte
+        for _bit in range(8):
+            crc = crc >> 1 ^ (0xA001 if crc & 1 else 0)
+    valid = crc == frame[tag + 34] << 8 | frame[tag + 35]
+    name = frame[tag:tag + 4].decode("ascii", "replace")
+    return (f"{rate} Hz, {name}, Vorlauf {frame[tag + 21] << 4 | frame[tag + 22] >> 4}, "
+            f"Prüfsumme {'stimmt' if valid else 'falsch'}")
 
 
 def verdict(bpm, reference, duration):
@@ -103,11 +139,12 @@ def check(job):
                   for name in TEMPO_TRIALS}
         phases = {}
         if found["neu"][1] == EXACT:
-            both = env / (env.max() or 1.0) + low / (low.max() or 1.0)
-            for name, curve in zip(PHASE_NAMES, (low, hits, env, both, mid)):
+            parts = [curve / (curve.max() or 1.0) for curve in (low, env, mid)]
+            curves = (low, hits, env, parts[0] + parts[1], mid, parts[0] + parts[2], sum(parts))
+            for name, curve in zip(PHASE_NAMES, curves):
                 bpm, phase, _quality, _used = analysis.refine_grid(env, found["neu"][0], env_hit=curve)
                 phases[name] = middle_error(bpm, phase - analysis.ONSET_DELAY, grid, duration)
-        return path, {"soll": grid["bpm"], "dauer": duration, "mp3": is_mp3(path), "tempo": trials, "lage": phases, **found}, ""
+        return path, {"soll": grid["bpm"], "dauer": duration, "mp3": mp3_kind(path) if is_mp3(path) else "", "tempo": trials, "lage": phases, **found}, ""
     except Exception as err:                                    # eine kaputte Datei hält die Prüfung nicht auf
         return path, None, str(err) or type(err).__name__
 
@@ -141,7 +178,7 @@ def jobs(records, library, mp3_ms=MP3_OFFSET_MS):
     return sorted(found.items(), key=lambda j: j[0]), skipped
 
 
-def report(results, failed):
+def report(results, failed, mp3_ms=MP3_OFFSET_MS):
     """Zusammenfassung als Text, ohne Namen und Pfade."""
     if not results:
         return f"Kein Track geprüft ({failed} nicht lesbar)."
@@ -169,14 +206,24 @@ def report(results, failed):
         for name in PHASE_NAMES:
             errors = [(r["lage"][name], r["soll"]) for r in phases]
             fits = [e * 60000 / bpm for e, bpm in errors if abs(e) <= 0.1]
-            lines.append(f"  {name:15} {len(fits):4} / {sum(0.1 < abs(e) < 0.4 for e, _b in errors)} / "
+            lines.append(f"  {name:16} {len(fits):4} / {sum(0.1 < abs(e) < 0.4 for e, _b in errors)} / "
                          f"{sum(abs(e) >= 0.4 for e, _b in errors)}, {np.median(fits) if fits else 0:+.0f} ms")
         lines += ["", "Abweichung in Zehntelbeats:"]
         for title, mp3 in (("MP3", True), ("übrige", False)):
             for name in PHASE_NAMES[:2]:
-                errors = [round(r["lage"][name] * 10) for r in phases if r["mp3"] == mp3]
+                errors = [round(r["lage"][name] * 10) for r in phases if bool(r["mp3"]) == mp3]
                 lines.append(f"  {title}, {name}: " + (", ".join(f"{i / 10:+.1f}: {errors.count(i)}" for i in range(-5, 6)
                                                                if i in errors) or "–"))
+        lines += ["", "So viele ms zählt Rekordbox später als Back2Back (gerundet auf 10, ohne grobe Abweichungen):"]
+        kinds = {}
+        for r in phases:
+            error = r["lage"][PHASE_NAMES[1]]
+            if abs(error) < 0.25:
+                kinds.setdefault(r["mp3"], []).append((mp3_ms if r["mp3"] else 0) - error * 60000 / r["soll"])
+        for kind, shifts in sorted(kinds.items(), key=lambda k: -len(k[1])):
+            steps = [round(s / 10) * 10 for s in shifts]
+            lines.append(f"  {kind or 'keine MP3'} ({len(shifts)}, Mitte {np.median(shifts):.0f}): "
+                         + ", ".join(f"{s}: {steps.count(s)}" for s in sorted(set(steps))))
     wrong = [f"{r['soll']:.1f}→{r['neu'][0]:.1f}" for r in results if r["neu"][1] not in (EXACT, CLOSE)]
     if wrong:
         lines += ["", "Neu noch falsch (Rekordbox→Back2Back): " + ", ".join(sorted(wrong)[:60])]
@@ -202,8 +249,8 @@ def main():
         sys.exit("Keine rekordbox.xml gefunden. Bitte angeben: --xml /pfad/rekordbox.xml")
     if args.liste and os.path.exists(args.liste):
         sys.exit(f"{args.liste} gibt es schon. Bitte einen anderen Namen wählen.")
-    todo, skipped = jobs(externalsync.read_rekordbox(xml).records.values(), library.get("tracks") or [],
-                         float((library.get("settings") or {}).get("mp3_offset_ms", MP3_OFFSET_MS)))
+    mp3_ms = float((library.get("settings") or {}).get("mp3_offset_ms", MP3_OFFSET_MS))
+    todo, skipped = jobs(externalsync.read_rekordbox(xml).records.values(), library.get("tracks") or [], mp3_ms)
     print(f"In Rekordbox mit festem Raster und Datei: {len(todo)}. Nicht dabei: "
           + (", ".join(f"{n} {reason}" for reason, n in skipped.items() if n) or "–"))
     if args.anzahl and len(todo) > args.anzahl:
@@ -227,7 +274,7 @@ def main():
     finally:
         pool.terminate()
         pool.join()
-    print("\n" + report(results, failed))
+    print("\n" + report(results, failed, mp3_ms))
     if args.liste:
         with open(args.liste, "x", newline="", encoding="utf-8") as file:
             writer = csv.writer(file, delimiter=";")
