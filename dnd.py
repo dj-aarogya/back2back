@@ -36,7 +36,14 @@ button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 
 /* Sources der Seitenleiste: Großbuchstaben, damit sie sich von ihren Einträgen abheben */
 .navigation-sidebar label.source-title {{ text-transform: uppercase; font-size: 85%; letter-spacing: 1px; }}
-.navigation-sidebar treeexpander {{ border-spacing: 8px; }}
+/* Dreieck und Platzhalter dafür (der letzte indent) so breit wie das Symbol einer Source: So stehen alle Namen bündig.
+   Der erste indent ist der linke Rand aller Zeilen, die übrigen rücken tiefere Ebenen ein. Themen bemaßen das alles
+   verschieden */
+.navigation-sidebar treeexpander {{ border-spacing: 8px; padding: 0; }}
+.navigation-sidebar treeexpander > expander, .navigation-sidebar treeexpander > indent {{
+  min-width: 16px; margin: 0; padding: 0; border: none; -gtk-icon-size: 16px; }}
+.navigation-sidebar treeexpander > indent:not(:nth-last-child(2)) {{ min-width: 8px; -gtk-icon-size: 8px; }}
+.navigation-sidebar treeexpander > indent:first-child {{ min-width: 4px; -gtk-icon-size: 4px; }}
 /* "Einklappen"/"Aufklappen" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}

@@ -46,8 +46,6 @@ AUTO_SOURCES = (FAVORITES, TAGS, SYNC)
 ALWAYS_SHOWN = (LIBRARY,)
 # Sources mit eigener Ansicht statt Trackliste (fehlen in Exporten und Abgleich-Auswahlen)
 VIEW_SOURCES = (INVENTORY,)
-ARROW_GAP = 8                          # Abstand zwischen Dreieck und Text, siehe dnd.CSS
-ENTRY_INDENT = 8                       # Einträge beginnen bündig mit dem Text ihrer Source (Pixel)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 # Einstellung: von Hand ausgeblendete Listen der ersten Ebene, {Source: [Kennungen]} (siehe SourceList._hide_key)
 HIDDEN_LISTS_SETTING = "hidden_lists"
@@ -362,10 +360,6 @@ class SourceList(Gtk.ListView):
 
         expander.set_list_row(row)
         expander.set_hide_expander(item.is_source)      # GTK >= 4.10
-        expander.set_margin_start(0)
-        if not item.is_source:                          # das Dreieck steht links vor dem Text, der bündig bleibt
-            bindings.append(row.bind_property("expandable", expander, "margin-start", GObject.BindingFlags.SYNC_CREATE,
-                                              lambda _b, arrow: ENTRY_INDENT - (ARROW_GAP if arrow else 0)))
         list_item.set_selectable(True)
         list_item.set_activatable(True)
 

@@ -656,6 +656,39 @@ def hide_lists(app):
     yield lambda: not _settings(app).get("hidden_lists")
 
 
+def sidebar_aligned(app):
+    """Die Namen der Einträge stehen bündig unter dem ihrer Source, mit und ohne Dreieck, in jedem Thema."""
+    from gi.repository import Gdk, Graphene, Gtk
+    lists, tracks = app.objects("SourceList")[0], list(app.library.values())
+    for track, genre in zip(tracks, ("House; Dub", "House", "Techno")):
+        track.genre = genre
+    app.objects("InventoryView")[0]._settings["split_length"] = 10
+    from models import Track
+    for i in range(100, 112):
+        app.library[i] = Track(i, title=f"Track {i}", genre="House; Dub" if i % 2 else "House")
+    lists.emit("groups-requested", "library", ["genre", "split"])
+    library = lists.sources["library"]
+    house, techno = (next(i for i in library.children if i.title == t) for t in ("House", "Techno"))
+    assert house.children is not None and techno.children is None
+    provider = Gtk.CssProvider()
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_THEME)
+
+    def left(item):
+        expander = next((li.get_child() for li in lists._bound if li.get_item().get_item() is item), None)
+        label = lists._parts(expander)[1] if expander is not None else None
+        return None if label is None else label.compute_point(lists, Graphene.Point())[1].x
+    for css in ("", "treeexpander > expander { margin: 0 9px; padding: 3px; min-width: 24px; } treeexpander > indent { min-width: 5px; }",
+                "treeexpander > expander { -gtk-icon-size: 10px; min-width: 0; } treeexpander { border-spacing: 1px; }"):
+        provider.load_from_data(css.encode())
+        until = time.monotonic() + 0.4
+        yield lambda: time.monotonic() > until and None not in (left(library), left(house), left(techno))
+        assert left(library) == left(house) == left(techno), (css, left(library), left(house), left(techno))
+        lists._find_row(house)[1].set_expanded(True)
+        dub = house.children.get_item(0)
+        yield lambda: left(dub) is not None
+        assert left(dub) == left(house) + 16, (css, left(dub), left(house))
+
+
 def take_over_playlists(app):
     """Playlists aus dem Abgleich samt Ordnern übernehmen: per Rechtsklick und durch Ziehen."""
     from types import SimpleNamespace as Fake
