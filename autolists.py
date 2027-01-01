@@ -158,7 +158,7 @@ Spec = namedtuple("Spec", "title ids children", defaults=(None,))
 THRESHOLD = 99                # Listen mit mehr Tracks werden weiter aufgeteilt (Vorgabe für LIMIT_SETTING)
 LIMIT_SETTING = "split_length"
 LIMIT_RANGE = (10, 5000)
-SHARED_MIN = 3                # so viele gemeinsame Tracks braucht ein weiteres Genre für eine eigene Liste
+SHARED_MIN = 2                # so viele gemeinsame Tracks braucht ein weiteres Genre für eine eigene Liste
 
 
 def limit_of(settings):
@@ -218,8 +218,9 @@ def _split_long(title, rows, limit):
 def _split_genre(title, tracks, limit):
     """Ein Genre; mit mehr als limit Tracks ein Ordner mit den Genres, die diese Tracks außerdem haben (alphabetisch).
 
-    Seltene Kombinationen (unter SHARED_MIN Tracks) stehen zusammen in „Weitere Genres“, Tracks ohne anderes Genre
-    in „Nur …“. Nach Jahren wird hier nicht geteilt."""
+    Ein Track steht unter jedem seiner Genres. Genres mit weniger als SHARED_MIN Tracks stehen zusammen in „Weitere
+    Genres“ (ein einziges davon unter seinem Namen), Tracks ohne anderes Genre in „Nur …“. Nach Jahren wird hier nicht
+    geteilt."""
     tracks = {track.id: track for track in tracks}              # bei Formaten je Exemplar ein Eintrag
     whole = Spec(title, list(tracks))
     if len(tracks) <= limit:
@@ -231,11 +232,12 @@ def _split_genre(title, tracks, limit):
             shared.setdefault(genre.casefold(), (genre, []))[1].append(tid)
         if not others:
             only.append(tid)
-    nodes = [Spec(*shared[key]) for key in sorted(shared) if len(shared[key][1]) >= SHARED_MIN]
-    placed = set(only).union(*(node.ids for node in nodes))
-    rare = [tid for tid in tracks if tid not in placed]
+    rare = [key for key, (_name, ids) in shared.items() if len(ids) < SHARED_MIN]
+    if len(rare) == 1:
+        rare = []
+    nodes = [Spec(*shared[key]) for key in sorted(shared) if key not in rare]
     if rare:
-        nodes.append(Spec("Weitere Genres", rare))
+        nodes.append(Spec("Weitere Genres", _unique(tid for key in rare for tid in shared[key][1])))
     if only:
         nodes.append(Spec(f"Nur {title}", only))
     return Spec(title, [], nodes) if len(nodes) > 1 else whole

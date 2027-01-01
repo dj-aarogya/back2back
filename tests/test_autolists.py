@@ -63,15 +63,24 @@ class SourceNodes(unittest.TestCase):
 
     def test_long_genre(self):
         """Ein langes Genre teilt sich nach den weiteren Genres; kein Track geht dabei verloren."""
-        kinds = [["House", "Deep House"]] * 6 + [["dub", "house", "deep house"]] * 3 + [["House", "Rare"]] * 2 + [["House"]] * 4
+        kinds = [["House", "Deep House"]] * 6 + [["dub", "house", "deep house"]] * 3 + [["House", "Rare"], ["House", "Odd"]] + [["House"]] * 4
         entries = [entry(i, genres, ["2024"]) for i, genres in enumerate(kinds)]
         entries.append(entries[0])                                  # zweites Exemplar desselben Tracks
         nodes = al.source_nodes("vinyl", entries, ("genre", "split"), 14)
         self.assertEqual(sizes(nodes), [("Deep House", 9), ("dub", 3), ("House", [
-            ("Deep House", 9), ("dub", 3), ("Weitere Genres", 2), ("Nur House", 4)]), ("Rare", 2)])
+            ("Deep House", 9), ("dub", 3), ("Weitere Genres", 2), ("Nur House", 4)]), ("Odd", 1), ("Rare", 1)])
         self.assertEqual({tid for kid in nodes[2].children for tid in kid.ids}, set(range(15)))
         self.assertEqual(sizes(al.source_nodes("vinyl", entries, ("genre", "split"), 15))[2], ("House", 15))
         self.assertEqual(sizes(al.source_nodes("vinyl", entries, ("genre",), 14))[2], ("House", 15))
+        # Jeder Track steht unter jedem seiner Genres, auch in „Weitere Genres“; ein einziges seltenes heißt beim Namen
+        kinds = [["House", "Trance"], ["House", "Trance", "Techno"], ["House", "Techno", "Rare"]] + [["House", "Techno"]] * 9
+        for last, rest in ((["House"], ("Rare", 1)), (["House", "Techno", "Odd"], ("Weitere Genres", 2))):
+            entries = [entry(i, genres) for i, genres in enumerate(kinds + [last])]
+            house = next(n for n in al.source_nodes("file", entries, ("genre", "split"), 10) if n.title == "House")
+            found = sizes(house.children)
+            self.assertIn(("Trance", 2), found)
+            self.assertIn(("Techno", 11 + (len(last) > 1)), found)
+            self.assertIn(rest, found)
         same = [entry(i, ["House", "Dub"]) for i in range(20)]      # nur ein Eintrag: keine Stufe
         self.assertEqual(sizes(al.source_nodes("vinyl", same, ("genre", "split"), 10)), [("Dub", 20), ("House", 20)])
 
