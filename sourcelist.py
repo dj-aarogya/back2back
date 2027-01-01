@@ -3,7 +3,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
-from autolists import MONTHS, build_date_tree, time_nodes
+from autolists import GROUPED_SOURCES, GROUPINGS, GROUP_KEYS, SPLIT, time_nodes
 from externalsync import IMPORT_FOLDERS, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
@@ -11,7 +11,7 @@ LIBRARY = "library"
 PLAYLISTS = "playlists"
 GONE = "gone"          # Source für verkaufte, verschenkte und verlorene Exemplare
 SYNC = "sync"          # Source „Abgleich“: Playlists und Listen aus Rekordbox, iTunes, Mixxx
-FAVORITES = "favorites"  # Source „Favoriten“: automatisch nach Datum und Genre
+FAVORITES = "favorites"  # Source „Favoriten“: erscheint, sobald es welche gibt
 TAGS = "tags"            # Source „Tags“: je Tag eine Liste
 INVENTORY = "inventory"    # Source „Inventar“: alle Album-Exemplare, darunter die Standorte
 TRACK_DND_PREFIX = "mediathek-tracks:"   # Präfix für Track-Drags aus der Tabelle
@@ -134,6 +134,8 @@ class SourceList(Gtk.ListView):
         # Struktur der Playlists hat sich geändert (neu, verschoben)
         "structure-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "hidden-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),   # Source ausgeblendet
+        # „Unterteilen nach“ im Kontextmenü: (Source, Unterteilungen)
+        "groups-requested":  (GObject.SignalFlags.RUN_FIRST, None, (str, object)),
         # Rechtsklick auf eine Liste unter „Tags“: ("rename" oder "remove", Tag)
         "tag-requested":     (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         # Standort unter „Inventar“: (Aktion new/rename/remove, Name; bei new leer)
@@ -155,6 +157,8 @@ class SourceList(Gtk.ListView):
         self.sources = {}
         self._order = [key for key, _t, _i in sources]
         self._hidden = set()                 # von Hand ausgeblendet (set_hidden_sources)
+        self._has_favorites = False          # auch ohne Unterteilung (und damit ohne Einträge) zeigen
+        self._groups_of = lambda _key: ()    # Source -> ihre Unterteilungen (für das Kontextmenü)
         self._batch = False                  # während rebuild_groups: Sichtbarkeit erst am Ende
         for key, title, icon in sources:
             src = Item(title, icon, key=key, kind="source")
@@ -413,6 +417,8 @@ class SourceList(Gtk.ListView):
         return [self.sources[k] for k in self._order if self._has_content(k) and k not in VIEW_SOURCES]
 
     def _has_content(self, key):
+        if key == FAVORITES:
+            return self._has_favorites
         return key not in AUTO_SOURCES or bool(self.sources[key].children.get_n_items())
 
     def hideable_sources(self):
@@ -547,6 +553,12 @@ class SourceList(Gtk.ListView):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        self._group_actions = {}
+        for key in GROUP_KEYS:
+            action = Gio.SimpleAction.new_stateful("by-" + key, None, GLib.Variant("b", False))
+            action.connect("activate", self._on_group, key)
+            group.add_action(action)
+            self._group_actions[key] = action
         self.insert_action_group("src", group)
 
         def section(*entries):
@@ -564,6 +576,14 @@ class SourceList(Gtk.ListView):
         folder.append_section(None, new)
         folder.append_section(None, edit)
         hide = section(("Ausblenden", "src.hide"))
+        by = Gio.Menu()
+        by.append_section(None, section(*((title, "src.by-" + key) for key, title, _empty in GROUPINGS)))
+        by.append_section(None, section(("Lange Listen aufteilen", "src.by-" + SPLIT)))
+        library = Gio.Menu()
+        library.append_submenu("Unterteilen nach", by)
+        grouped = Gio.Menu()
+        grouped.append_section(None, library)
+        grouped.append_section(None, hide)
         tag = Gio.Menu()
         tag.append_section(None, derived)
         tag.append_section(None, section(("Tag umbenennen …", "src.tag-rename"),
@@ -580,7 +600,7 @@ class SourceList(Gtk.ListView):
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", playlists), ("edit", edit), ("folder", folder),
                                             ("derived", derived), ("import", import_root),
-                                            ("source", hide), ("tag", tag),
+                                            ("source", hide), ("library", library), ("grouped", grouped), ("tag", tag),
                                             ("inventory", inventory), ("location", location))}
 
 
@@ -591,6 +611,8 @@ class SourceList(Gtk.ListView):
                 return "new"
             if item.key == INVENTORY:
                 return "inventory"
+            if item.key in GROUPED_SOURCES:
+                return "library" if item.key in ALWAYS_SHOWN else "grouped"
             return None if item.key in ALWAYS_SHOWN else "source"
         if is_import_item(item):         # Abgleich-Playlists: nur sichern (den Ordner auch löschen)
             return "import" if is_import_root(item) else "derived"
@@ -628,6 +650,10 @@ class SourceList(Gtk.ListView):
         if menu is None:
             return
         self._ctx_item = item
+        if menu in ("library", "grouped"):
+            chosen = self._groups_of(item.key)
+            for key, action in self._group_actions.items():
+                action.set_state(GLib.Variant("b", key in chosen))
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)    # die Liste soll den Klick nicht auch behandeln
 
         ok, pt = (origin or gesture.get_widget()).compute_point(self, Graphene.Point().init(x, y))
@@ -668,6 +694,17 @@ class SourceList(Gtk.ListView):
             return
         self.set_hidden_sources(self.hidden_sources() + [item.key])
         self.emit("hidden-changed")
+
+    def set_groups_source(self, groups_of):
+        """groups_of(Source) -> ihre Unterteilungen; das Kontextmenü zeigt sie als Häkchen."""
+        self._groups_of = groups_of
+
+    def _on_group(self, _action, _param, key):
+        item = self._ctx_item
+        if item is not None and item.is_source:
+            chosen = list(self._groups_of(item.key))
+            (chosen.remove if key in chosen else chosen.append)(key)
+            self.emit("groups-requested", item.key, [k for k in GROUP_KEYS if k in chosen])
 
     def _on_delete(self):
         item = self._ctx_item
@@ -1036,33 +1073,26 @@ class SourceList(Gtk.ListView):
                 node = self._add_node(parent, spec.title, "group", "folder-symbolic")
                 self._add_specs(node, spec.children, leaf_icon)
 
-    def rebuild_groups(self, owned, gone, date_sources, library_specs=(), favorite_specs=(),
-                       undigitized=None, wanted=None, tag_specs=(), locations=None):
+    def rebuild_groups(self, grouped, gone, undigitized=None, wanted=None, favorites=False, tag_specs=(),
+                       locations=None):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
-        owned:        Iterable von (source_key, datumstext, track_id) für Exemplare im Besitz
+        grouped:      {source_key: Specs} der Sources mit wählbarer Unterteilung (autolists.source_nodes)
         gone:         Iterable von (status, Abgangsdatum, track_id) für verkaufte/verschenkte/verlorene
                       Exemplare; je Status Jahre des Abgangs (autolists.time_nodes)
-        date_sources: Schlüssel der Sources, die eine Struktur Jahr > Monat > Tag bekommen
-        library_specs:  Jahre unter "Mediathek" (autolists.time_nodes)
-        favorite_specs: Inhalt der Source „Favoriten“ (autolists.favorites_nodes)
         undigitized:  {source_key: Track-ids} ohne Audiodatei; als Liste „Nicht digitalisiert“
                       ganz oben in der Source
         wanted:       Track-ids mit gesuchtem Exemplar: Liste „Wunschliste“ ganz oben in der Mediathek
+        favorites:    Gibt es Favoriten? Sonst fehlt ihre Source
         tag_specs:    Inhalt der Source „Tags“: Listen je Tag (autolists.tag_nodes)
         locations:    Standorte unter „Inventar“ (Namen); danach immer „Ohne Standort“
-        Tracks ohne (gültiges) Datum landen bei der Source in "Ohne Datum", bei
-        Tonträgern in "Ohne Kaufdatum" (siehe Track.copy_date). Die Auswahl in der
-        Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
+        Die Auswahl in der Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
         selected = self.selected_item()
         path = None
         if selected is not None and selected.kind in ("group", "entry"):
             path = self._path_of(selected)
 
-        rows = {}
-        for key, date_text, tid in owned:
-            rows.setdefault(key, []).append((date_text, tid))
         gone_rows = {}                                  # Status -> [(Abgangsdatum, Track-id)]
         for status, date_gone, tid in gone:
             gone_rows.setdefault(status, []).append((date_gone, tid))
@@ -1070,33 +1100,18 @@ class SourceList(Gtk.ListView):
         self._quiet = True
         self._batch = True
         try:
-            for key in date_sources:
+            self._has_favorites = bool(favorites)
+            for key, specs in grouped.items():
                 src = self.sources.get(key)
                 if src is None:
                     continue
                 src.children.remove_all()
-                tree, rest = build_date_tree(rows.get(key, []))
+                if key == LIBRARY and wanted:
+                    self._add_node(src, "Wunschliste", "entry", "bookmark-new-symbolic", track_ids=list(wanted))
                 if (undigitized or {}).get(key):
                     self._add_node(src, "Nicht digitalisiert", "entry", "folder-download-symbolic",
                                    track_ids=undigitized[key])
-
-                for year in sorted(tree, reverse=True):               # neueste zuerst
-                    y = tree[year]
-                    y_item = self._add_node(src, str(year), "group", "folder-symbolic")
-                    for month in sorted(y["months"], reverse=True):
-                        m = y["months"][month]
-                        m_item = self._add_node(
-                            y_item, f"{month:02d} {MONTHS[month - 1]}", "group")
-                        for day in sorted(m["days"], reverse=True):
-                            self._add_node(m_item, f"{day:02d}", "entry",
-                                           track_ids=m["days"][day])
-                        if m["rest"]:
-                            self._add_node(m_item, "Ohne Tag", "entry", track_ids=m["rest"])
-                    if y["rest"]:
-                        self._add_node(y_item, "Ohne Monat", "entry", track_ids=y["rest"])
-                if rest:
-                    self._add_node(src, "Ohne Datum" if key == "file" else "Ohne Kaufdatum", "entry",
-                                   track_ids=rest)
+                self._add_specs(src, specs, "view-list-symbolic" if key == FAVORITES else "")
 
             gone_src = self.sources.get(GONE)
             if gone_src is not None:
@@ -1111,14 +1126,6 @@ class SourceList(Gtk.ListView):
                         group = self._add_node(gone_src, title, "group", "folder-symbolic")
                         self._add_specs(group, specs)
 
-            library_src = self.sources.get(LIBRARY)
-            if library_src is not None:
-                library_src.children.remove_all()
-                if wanted:
-                    self._add_node(library_src, "Wunschliste", "entry", "bookmark-new-symbolic",
-                                   track_ids=list(wanted))
-                self._add_specs(library_src, library_specs)
-
             inventory_src = self.sources.get(INVENTORY)
             if inventory_src is not None and locations is not None:
                 inventory_src.children.remove_all()
@@ -1129,11 +1136,10 @@ class SourceList(Gtk.ListView):
                     node.parent_item = inventory_src
                     inventory_src.children.append(node)
 
-            for key, specs in ((FAVORITES, favorite_specs), (TAGS, tag_specs)):
-                src = self.sources.get(key)
-                if src is not None:
-                    src.children.remove_all()
-                    self._add_specs(src, specs, "view-list-symbolic")
+            tags = self.sources.get(TAGS)
+            if tags is not None:
+                tags.children.remove_all()
+                self._add_specs(tags, tag_specs, "view-list-symbolic")
 
             self._batch = False
             self._update_visible()               # leere Favoriten/Tags verschwinden, neue erscheinen
