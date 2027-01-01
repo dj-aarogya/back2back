@@ -329,10 +329,11 @@ def on_activate(app):
         locations = inventory.locations(library.values(), settings.get(inventory.LOCATIONS_SETTING) or [])
         if locations != settings.get(inventory.LOCATIONS_SETTING):
             settings[inventory.LOCATIONS_SETTING] = locations
-        grouped = {key: autolists.source_nodes(key, found, autolists.groups_of(settings, key))
+        limit = autolists.limit_of(settings)
+        grouped = {key: autolists.source_nodes(key, found, autolists.groups_of(settings, key), limit)
                    for key, found in entries.items()}
         sl.rebuild_groups(grouped, gone, undigitized=undigitized, wanted=wanted, favorites=bool(entries["favorites"]),
-                          tag_specs=autolists.tag_nodes(tagged), locations=locations)
+                          tag_specs=autolists.tag_nodes(tagged), locations=locations, limit=limit)
 
     if autolists.GROUPS_SETTING not in settings:                # Mediatheken von früher behalten ihre Favoriten-Listen
         settings[autolists.GROUPS_SETTING] = dict(autolists.OLD_GROUPS) if library else {}
@@ -2266,7 +2267,7 @@ def on_activate(app):
                 apply_deck_settings(d, settings)
             notify_decks()
         browser.set_organize_enabled(bool(settings.get("library_folder")))
-        if any(before.get(k) != settings.get(k) for k in (autolists.GROUPS_SETTING, "color_names")):
+        if any(before.get(k) != settings.get(k) for k in (autolists.GROUPS_SETTING, autolists.LIMIT_SETTING, "color_names")):
             library_changed(check_files=False, save=False)
 
     def import_settings(groups, chosen):
@@ -2475,19 +2476,21 @@ def on_activate(app):
 
     sl.connect("hidden-changed", on_hidden_changed)
 
-    def lost_lists(chosen):
-        """Hinweis, wenn durch andere Unterteilungen (chosen: {Source: Schlüssel}) Listen wegfallen, die für einen
+    def lost_lists(chosen, limit=None):
+        """Hinweis, wenn durch andere Unterteilungen (chosen: {Source: Schlüssel}) oder eine andere Höchstlänge Listen wegfallen, die für einen
         Abgleich oder Export angehakt sind, sonst ""."""
         users = []
+        limit_now = autolists.limit_of(settings)
+        limit = limit or limit_now
         for source, groups in chosen.items():
             groups = autolists.groups_of({autolists.GROUPS_SETTING: {source: groups}}, source)
             now = autolists.groups_of(settings, source)
-            if groups == now:
+            if groups == now and (limit == limit_now or autolists.SPLIT not in now):
                 continue
             entries = group_state["entries"].get(source, ())
             left = {SEPARATOR.join((SOURCE_LABELS[source], *path)) for path in
-                    set(autolists.node_paths(autolists.source_nodes(source, entries, now)))
-                    - set(autolists.node_paths(autolists.source_nodes(source, entries, groups)))}
+                    set(autolists.node_paths(autolists.source_nodes(source, entries, now, limit_now)))
+                    - set(autolists.node_paths(autolists.source_nodes(source, entries, groups, limit)))}
             for key, name in LIST_USERS:
                 marks = settings.get(key)
                 if name not in users and isinstance(marks, dict) and any(marks.get(path) is True for path in left):

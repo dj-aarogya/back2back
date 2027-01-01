@@ -58,7 +58,7 @@ SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names",
                    "delete_files", "expert_mode", "export_copy", "export_sync", "field_ignore",
                    "field_sources", "hidden_sources",
                    "inventory_locations", "key_format",
-                   "mp3_offset_ms", "reorganize", "save_covers", "shortcuts", "source_groups",
+                   "mp3_offset_ms", "reorganize", "save_covers", "shortcuts", "source_groups", "split_length",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
                    "sync_rekordbox", "sync_rekordbox_modes",
                    "sync_traktor", "sync_traktor_modes", "sync_traktor_both")

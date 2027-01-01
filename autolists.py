@@ -155,7 +155,18 @@ def build_date_tree(rows):
 # ---------- Automatisch verwaltete Listen ----------
 Spec = namedtuple("Spec", "title ids children", defaults=(None,))
 
-THRESHOLD = 99                # Listen mit mehr Tracks werden weiter aufgeteilt
+THRESHOLD = 99                # Listen mit mehr Tracks werden weiter aufgeteilt (Vorgabe für LIMIT_SETTING)
+LIMIT_SETTING = "split_length"
+LIMIT_RANGE = (10, 5000)
+SHARED_MIN = 3                # so viele gemeinsame Tracks braucht ein weiteres Genre für eine eigene Liste
+
+
+def limit_of(settings):
+    """So viele Tracks darf eine Liste haben, bevor sie aufgeteilt wird."""
+    value = settings.get(LIMIT_SETTING)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return THRESHOLD
+    return int(min(max(value, LIMIT_RANGE[0]), LIMIT_RANGE[1]))
 
 
 def month_title(month):
@@ -166,10 +177,10 @@ def _unique(ids):
     return list(dict.fromkeys(ids))
 
 
-def time_nodes(rows, no_date="Ohne Datum", split=True):
+def time_nodes(rows, no_date="Ohne Datum", split=True, limit=THRESHOLD):
     """Jahre (neueste zuerst) aus (Datumstext, track_id)-Paaren.
 
-    split: Ein Jahr mit mehr als THRESHOLD Tracks wird ein Ordner mit einer Liste je Monat (Tracks mit Jahr, aber
+    split: Ein Jahr mit mehr als limit Tracks wird ein Ordner mit einer Liste je Monat (Tracks mit Jahr, aber
     ohne Monat: "Ohne Monat"). Tracks ohne gültiges Datum stehen am Ende in der Liste no_date.
     """
     tree, rest = build_date_tree(rows)
@@ -182,7 +193,7 @@ def time_nodes(rows, no_date="Ohne Datum", split=True):
         children = [Spec(month_title(month), months[month]) for month in sorted(months, reverse=True)]
         if children and y["rest"]:
             children.append(Spec("Ohne Monat", y["rest"]))
-        if split and len(year_ids) > THRESHOLD and len(children) > 1:
+        if split and len(year_ids) > limit and len(children) > 1:
             specs.append(Spec(str(year), [], children))
         else:
             specs.append(Spec(str(year), year_ids))
@@ -191,12 +202,12 @@ def time_nodes(rows, no_date="Ohne Datum", split=True):
     return specs
 
 
-def _split_long(title, rows):
-    """Eine Liste; mit mehr als THRESHOLD Tracks ein Ordner mit Jahren (darin evtl. Monaten). Eine Stufe mit nur
+def _split_long(title, rows, limit):
+    """Eine Liste; mit mehr als limit Tracks ein Ordner mit Jahren (darin evtl. Monaten). Eine Stufe mit nur
     einem Eintrag entfällt."""
     ids = _unique(tid for _date, tid in rows)
-    if len(ids) > THRESHOLD:
-        nodes = time_nodes(rows)
+    if len(ids) > limit:
+        nodes = time_nodes(rows, limit=limit)
         if len(nodes) == 1:
             nodes = nodes[0].children or []
         if nodes:
@@ -204,10 +215,36 @@ def _split_long(title, rows):
     return Spec(title, ids)
 
 
+def _split_genre(title, tracks, limit):
+    """Ein Genre; mit mehr als limit Tracks ein Ordner mit den Genres, die diese Tracks außerdem haben (alphabetisch).
+
+    Seltene Kombinationen (unter SHARED_MIN Tracks) stehen zusammen in „Weitere Genres“, Tracks ohne anderes Genre
+    in „Nur …“. Nach Jahren wird hier nicht geteilt."""
+    tracks = {track.id: track for track in tracks}              # bei Formaten je Exemplar ein Eintrag
+    whole = Spec(title, list(tracks))
+    if len(tracks) <= limit:
+        return whole
+    shared, only = {}, []                                       # Genre klein geschrieben -> (Titel, IDs)
+    for tid, track in tracks.items():
+        others = [g for g in track.genre_list() if g.casefold() != title.casefold()]
+        for genre in others:
+            shared.setdefault(genre.casefold(), (genre, []))[1].append(tid)
+        if not others:
+            only.append(tid)
+    nodes = [Spec(*shared[key]) for key in sorted(shared) if len(shared[key][1]) >= SHARED_MIN]
+    placed = set(only).union(*(node.ids for node in nodes))
+    rare = [tid for tid in tracks if tid not in placed]
+    if rare:
+        nodes.append(Spec("Weitere Genres", rare))
+    if only:
+        nodes.append(Spec(f"Nur {title}", only))
+    return Spec(title, [], nodes) if len(nodes) > 1 else whole
+
+
 # ---------- Unterteilung der Sources (einstellbar) ----------
 GROUPS_SETTING = "source_groups"        # {Source: [Unterteilungen]}; fehlt eine Source, gilt DEFAULT_GROUPS
 DATE, GENRE, RELEASED = "date", "genre", "released"
-SPLIT = "split"                         # lange Listen weiter aufteilen (siehe THRESHOLD)
+SPLIT = "split"                         # lange Listen weiter aufteilen (siehe limit_of)
 # (Schlüssel, Titel, Liste der Tracks ohne Angabe)
 GROUPINGS = (
     (DATE, "Datum", ""),
@@ -256,12 +293,13 @@ def _group_values(kind, track):
     return [(COLOR_ORDER.get(track.color, len(COLOR_ORDER)), name)] if name else []
 
 
-def source_nodes(source, entries, groups):
+def source_nodes(source, entries, groups, limit=THRESHOLD):
     """Die Listen unter einer Source. entries: Entry je Track (bei Formaten je Exemplar); groups: siehe groups_of.
 
     Eine Unterteilung steht direkt unter der Source, mehrere bekommen je einen Ordner. Ein Track mit mehreren
     Genres oder Daten steht in mehreren Listen; Tracks ohne Angabe in der letzten („Ohne Genre“). Mit SPLIT werden
-    lange Listen nach Jahren aufgeteilt: Jahrzehnte nach dem Erscheinen, die übrigen wie „Datum“."""
+    Listen mit mehr als limit Tracks aufgeteilt: Genres nach ihren weiteren Genres, Jahrzehnte nach Jahren des
+    Erscheinens, Bewertung und Farbe nach Jahren wie „Datum“."""
     if not entries:
         return []
     split = SPLIT in groups
@@ -272,7 +310,19 @@ def source_nodes(source, entries, groups):
         if kind == DATE:
             no_date = "Ohne Kaufdatum" if source in FORMAT_SOURCES and source != "file" else "Ohne Datum"
             parts.append((title, time_nodes([(date, e.track.id) for e in entries for date in (e.dates or [""])],
-                                            no_date, split)))
+                                            no_date, split, limit)))
+            continue
+        if kind == GENRE:
+            by_genre, missing = {}, []                          # Genre klein geschrieben -> (Titel, Tracks)
+            for track, _dates in entries:
+                values = _group_values(kind, track)
+                for order, name in values:
+                    by_genre.setdefault(order, (name, []))[1].append(track)
+                if not values:
+                    missing.append(track.id)
+            nodes = [_split_genre(name, tracks, limit if split else len(entries))
+                     for _order, (name, tracks) in sorted(by_genre.items())]
+            parts.append((title, nodes + ([Spec(empty, _unique(missing))] if missing else [])))
             continue
         found, missing = {}, []                                 # Sortierwert -> [Titel, Zeilen]
         for track, dates in entries:
@@ -283,7 +333,7 @@ def source_nodes(source, entries, groups):
             if not values:
                 missing.extend(rows)
         lists = [found[order] for order in sorted(found)] + ([[empty, missing]] if missing else [])
-        parts.append((title, [_split_long(name, rows) if split else Spec(name, _unique(tid for _d, tid in rows))
+        parts.append((title, [_split_long(name, rows, limit) if split else Spec(name, _unique(tid for _d, tid in rows))
                               for name, rows in lists]))
     if len(parts) == 1:
         return parts[0][1]

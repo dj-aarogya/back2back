@@ -560,6 +560,15 @@ def group_lists(app):
     window._on_take()
     assert titles("library")[-1] == "Ohne Bewertung" and titles("favorites") == ["House", "Ohne Genre"], titles("library")
     assert not window._groups_note.get_visible()
+
+    from models import Track
+    for i in range(100, 112):                                   # Höchstlänge: ab elf Tracks teilt sich das Genre
+        app.library[i] = Track(i, title=f"Track {i}", favorite=True, genre="House; Dub" if i < 105 else "House")
+    window._split_length.set_value(10)
+    window._on_take()
+    yield lambda: _settings(app).get("split_length") == 10
+    house = next(c for c in lists.sources["favorites"].children if c.title == "House")
+    assert [c.title for c in house.children] == ["Dub", "Nur House"]
     window.close()
 
 

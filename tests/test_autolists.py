@@ -43,7 +43,11 @@ class SourceNodes(unittest.TestCase):
         many = [entry(i, ["House"], [f"2024-{i % 2 + 1:02d}-01" if i < 150 else "2023-01-01"],
                       "1994" if i % 2 else "1991-03-01") for i in range(160)] + [entry(200, ["Dub"], ["2024"])]
         self.assertEqual(sizes(al.source_nodes("library", many, ("genre", "split"))), [
-            ("Dub", 1), ("House", [("2024", [("02 Februar", 75), ("01 Januar", 75)]), ("2023", 10)])])
+            ("Dub", 1), ("House", 160)])                            # Genres teilen sich nicht nach Jahren
+        rated = [entry(e.track.id, dates=e.dates, rating=5) for e in many[:160]]
+        self.assertEqual(sizes(al.source_nodes("library", rated, ("rating", "split"))), [
+            ("5 Sterne", [("2024", [("02 Februar", 75), ("01 Januar", 75)]), ("2023", 10)])])
+        self.assertEqual(sizes(al.source_nodes("library", rated, ("rating", "split"), 160)), [("5 Sterne", 160)])
         self.assertEqual(sizes(al.source_nodes("library", many, ("genre",))), [("Dub", 1), ("House", 160)])
         self.assertEqual(sizes(al.source_nodes("library", many, ("released", "split")))[0],
                          ("1990er", [("1994", 80), ("1991", 80)]))
@@ -51,11 +55,29 @@ class SourceNodes(unittest.TestCase):
 
     def test_no_single_step(self):
         """Eine Stufe mit nur einem Eintrag entfällt."""
-        year = [entry(i, ["House"], [f"2024-{i % 2 + 1:02d}"]) for i in range(120)]
-        self.assertEqual(sizes(al.source_nodes("library", year, ("genre", "split"))),
-                         [("House", [("02 Februar", 60), ("01 Januar", 60)])])
-        month = [entry(i, ["House"], ["2024-05"]) for i in range(120)]
-        self.assertEqual(sizes(al.source_nodes("library", month, ("genre", "split"))), [("House", 120)])
+        year = [entry(i, dates=[f"2024-{i % 2 + 1:02d}"], rating=5) for i in range(120)]
+        self.assertEqual(sizes(al.source_nodes("library", year, ("rating", "split"))),
+                         [("5 Sterne", [("02 Februar", 60), ("01 Januar", 60)])])
+        month = [entry(i, dates=["2024-05"], rating=5) for i in range(120)]
+        self.assertEqual(sizes(al.source_nodes("library", month, ("rating", "split"))), [("5 Sterne", 120)])
+
+    def test_long_genre(self):
+        """Ein langes Genre teilt sich nach den weiteren Genres; kein Track geht dabei verloren."""
+        kinds = [["House", "Deep House"]] * 6 + [["dub", "house", "deep house"]] * 3 + [["House", "Rare"]] * 2 + [["House"]] * 4
+        entries = [entry(i, genres, ["2024"]) for i, genres in enumerate(kinds)]
+        entries.append(entries[0])                                  # zweites Exemplar desselben Tracks
+        nodes = al.source_nodes("vinyl", entries, ("genre", "split"), 14)
+        self.assertEqual(sizes(nodes), [("Deep House", 9), ("dub", 3), ("House", [
+            ("Deep House", 9), ("dub", 3), ("Weitere Genres", 2), ("Nur House", 4)]), ("Rare", 2)])
+        self.assertEqual({tid for kid in nodes[2].children for tid in kid.ids}, set(range(15)))
+        self.assertEqual(sizes(al.source_nodes("vinyl", entries, ("genre", "split"), 15))[2], ("House", 15))
+        self.assertEqual(sizes(al.source_nodes("vinyl", entries, ("genre",), 14))[2], ("House", 15))
+        same = [entry(i, ["House", "Dub"]) for i in range(20)]      # nur ein Eintrag: keine Stufe
+        self.assertEqual(sizes(al.source_nodes("vinyl", same, ("genre", "split"), 10)), [("Dub", 20), ("House", 20)])
+
+    def test_limit_of(self):
+        self.assertEqual([al.limit_of({"split_length": v}) for v in (None, "x", True, 250, 1, 1e9)],
+                         [99, 99, 99, 250, 10, 5000])
 
     def test_groups_of(self):
         self.assertEqual(al.groups_of({}, "favorites"), ("genre", "split"))

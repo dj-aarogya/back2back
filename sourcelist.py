@@ -3,7 +3,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gtk, Gio, Gdk, GObject, GLib, Graphene, Pango
 
-from autolists import GROUPED_SOURCES, GROUPINGS, GROUP_KEYS, SPLIT, time_nodes
+from autolists import GROUPED_SOURCES, GROUPINGS, GROUP_KEYS, SPLIT, THRESHOLD, time_nodes
 from externalsync import IMPORT_FOLDERS, match_nodes
 from dnd import DropIndicator, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 
@@ -1074,7 +1074,7 @@ class SourceList(Gtk.ListView):
                 self._add_specs(node, spec.children, leaf_icon)
 
     def rebuild_groups(self, grouped, gone, undigitized=None, wanted=None, favorites=False, tag_specs=(),
-                       locations=None):
+                       locations=None, limit=THRESHOLD):
         """Baut die abgeleiteten Gruppen unter den Sources neu auf.
 
         grouped:      {source_key: Specs} der Sources mit wählbarer Unterteilung (autolists.source_nodes)
@@ -1086,6 +1086,7 @@ class SourceList(Gtk.ListView):
         favorites:    Gibt es Favoriten? Sonst fehlt ihre Source
         tag_specs:    Inhalt der Source „Tags“: Listen je Tag (autolists.tag_nodes)
         locations:    Standorte unter „Inventar“ (Namen); danach immer „Ohne Standort“
+        limit:        längere Jahre des Abgangs teilen sich nach Monaten auf
         Die Auswahl in der Seitenleiste wird, soweit möglich, wiederhergestellt (ohne item-selected zu senden).
         """
         selected = self.selected_item()
@@ -1119,7 +1120,7 @@ class SourceList(Gtk.ListView):
                 for status, title in GONE_GROUPS:
                     if not gone_rows.get(status):
                         continue
-                    specs = time_nodes(gone_rows[status])        # Jahre des Abgangs, neueste zuerst
+                    specs = time_nodes(gone_rows[status], limit=limit)        # Jahre des Abgangs, neueste zuerst
                     if len(specs) == 1 and specs[0].children is None and specs[0].title == "Ohne Datum":
                         self._add_node(gone_src, title, "entry", track_ids=specs[0].ids)
                     else:
