@@ -241,6 +241,9 @@ class Scenarios(unittest.TestCase):
     def test_cover_for_several(self):
         self.play("cover_for_several")
 
+    def test_edit_mixed_comment(self):
+        self.play("edit_mixed_comment")
+
     def test_edit_copies(self):
         self.play("edit_copies")
 

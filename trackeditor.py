@@ -115,7 +115,7 @@ def copy_summary(copy):
 
 
 class MultiLineEntry(Gtk.ScrolledWindow):
-    """Mehrzeiliges Textfeld mit der Schnittstelle eines Gtk.Entry (get_text/set_text)."""
+    """Mehrzeiliges Textfeld mit der Schnittstelle eines Gtk.Entry (get_text/set_text/set_placeholder_text)."""
     def __init__(self):
         super().__init__(hexpand=True, has_frame=True, min_content_height=64,
                          hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -129,6 +129,15 @@ class MultiLineEntry(Gtk.ScrolledWindow):
 
     def set_text(self, text):
         self._view.get_buffer().set_text(text or "")
+
+    def set_placeholder_text(self, text):
+        """Hinweis im leeren Feld; Gtk.TextView kennt das nicht von selbst."""
+        self.placeholder = Gtk.Label(label=text, can_target=False, margin_start=6, css_classes=["dim-label"])
+        self._view.add_overlay(self.placeholder, 0, 0)
+        buffer = self._view.get_buffer()
+        show = lambda *_a: self.placeholder.set_visible(buffer.get_char_count() == 0)
+        buffer.connect("changed", show)
+        show()
 
 
 class NameList(Gtk.Box):
@@ -282,6 +291,7 @@ class FieldForm(Gtk.Grid):
                 initial = "" if mixed else str(value or "")
                 widget.set_text(initial)
                 if mixed:
+                    widget.set_placeholder_text("(mehrere Werte)")
                     widget.set_tooltip_text("Mehrere Werte – leer lassen, um nichts zu ändern")
             else:
                 widget = Gtk.Entry(hexpand=True, activates_default=True, width_chars=32)
