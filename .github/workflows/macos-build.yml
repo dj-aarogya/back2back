@@ -19,12 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Probelauf: nur Apple Silicon (das Intel-Paket entsteht lokal mit build-local.sh)
-          # macos-15 bekam zweimal keinen Rechner zugeteilt
-          - runner: macos-14
-            arch: apple-silicon
-            conda_arch: arm64
-            min_macos: "11.0"
+          # Nur Apple Silicon, bei Bedarf von Hand gestartet (das Intel-Paket entsteht lokal mit build-local.sh).
+          # macos-15 bekam zweimal keinen Rechner zugeteilt, macos-14 gibt es nicht mehr
           - runner: macos-26
             arch: apple-silicon
             conda_arch: arm64
