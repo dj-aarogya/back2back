@@ -23,7 +23,9 @@ FILENAME = "Back2Back iTunes.xml"
 MARK = b"<!-- Back2Back -->\n"
 FOLDER_SETTING = "itunes_export_folder"
 MARKS_SETTING = "itunes_export_marks"
-AUTO_SETTING = "itunes_export_auto"        # nach Änderungen von selbst schreiben
+AUTO_SETTING = "itunes_export_auto"        # beim Beenden von selbst schreiben
+CLEAN_SETTING = "itunes_export_clean"      # beim letzten Beenden war die Datei aktuell
+ERROR_SETTING = "itunes_export_error"      # … oder ließ sich nicht schreiben (Meldung für den nächsten Start)
 
 Node = namedtuple("Node", "title children tracks")       # children: None bei einer Playlist, tracks: None beim Ordner
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")     # in XML verboten

@@ -52,7 +52,7 @@ class ItunesExportWindow(Gtk.Window):
         choose.connect("clicked", self._choose_folder)
         row.append(choose)
         box.append(row)
-        self._auto = Gtk.CheckButton(label="Nach Änderungen automatisch aktualisieren",
+        self._auto = Gtk.CheckButton(label="Beim Beenden automatisch aktualisieren",
                                      active=bool(settings.get(ie.AUTO_SETTING, False)))
         box.append(self._auto)
         note = _label("Die BPM stehen nicht in der Datei, weil das Format sie nur gerundet kennt. Neue Tracks am besten zuerst "

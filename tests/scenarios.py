@@ -2008,10 +2008,14 @@ def empty_deck(app):
 
 
 def itunes_export(app):
-    """Playlists mit Ordnern als iTunes-XML: im Fenster, danach von selbst nach einer Änderung."""
+    """Playlists mit Ordnern als iTunes-XML: im Fenster, danach von selbst beim Beenden."""
     import plistlib
     import itunesexport
-    app.function("plan_itunes_xml").__globals__["ITUNES_XML_DELAY"] = 1
+    from gi.repository import Gtk
+    told = []
+    Gtk.AlertDialog.show = lambda dialog, _parent: told.append(dialog.get_detail())
+    yield lambda: told == ["Laufwerk fehlt"]                        # Fehler vom letzten Beenden, einmal gemeldet
+    yield lambda: "itunes_export_error" not in _settings(app)
     target = os.path.join(app.path(""), itunesexport.FILENAME)
     app.window("ApplicationWindow").activate_action("menu.export_itunes", None)
     window = yield lambda: app.window("ItunesExportWindow")
@@ -2028,14 +2032,22 @@ def itunes_export(app):
             return [t["Name"] for t in plistlib.load(file)["Tracks"].values()]
     assert names(), window._status.get_label()
     window.close()
+    settings, finish = app.objects("InventoryView")[0]._settings, app.function("finish_itunes")
     track = app.library[1]
     track.title = "Neuer Name"
     app.function("library_changed")()
-    yield lambda: "Neuer Name" in names()
-    track.title = "Kurz vor Schluss"                                # steht beim Schließen noch aus
-    app.function("plan_itunes_xml")()
-    app.function("finish_itunes")()
-    assert "Kurz vor Schluss" in names()
+    yield lambda: _settings(app).get("itunes_export_auto") is True
+    assert "Neuer Name" not in names()                              # erst beim Beenden
+    finish()
+    assert "Neuer Name" in names() and settings["itunes_export_clean"] is True
+    os.remove(target)
+    finish()
+    assert "Neuer Name" in names()                                  # fehlt die Datei, entsteht sie neu
+
+    settings["itunes_export_folder"] = app.path("weg")              # Laufwerk fehlt: Hinweis beim nächsten Start
+    settings.pop("itunes_export_clean")
+    finish()
+    assert settings["itunes_export_error"] and "itunes_export_clean" not in settings
 
 
 def column_menus(app):

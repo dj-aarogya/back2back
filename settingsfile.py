@@ -143,6 +143,7 @@ LOCAL = SECRET + (
     "audio_latency", "deck_tempo", "net_device", "setup_done", "grid_check", "field_sources_conflicts",
     "field_sources_backup", "rekordbox_xml_mtime", "traktor_nml_mtime", "itunes_xml_mtime", "mixxx_marks",
     "traktor_marks", "export_marks", "playlist_export_marks", "itunes_export_marks",
+    "itunes_export_clean", "itunes_export_error",
     "navidrome_marks", "navidrome_owned",
     "navidrome_folder", "tidal_marks", "tidal_skip", "tidal_keep", "tidal_pushed")
 
