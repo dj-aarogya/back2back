@@ -46,6 +46,7 @@ AUTO_SOURCES = (FAVORITES, TAGS, SYNC)
 ALWAYS_SHOWN = (LIBRARY,)
 # Sources mit eigener Ansicht statt Trackliste (fehlen in Exporten und Abgleich-Auswahlen)
 VIEW_SOURCES = (INVENTORY,)
+ENTRY_INDENT = 12                      # Einträge beginnen bündig mit dem Text ihrer Source (Pixel)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 # Einstellung: von Hand ausgeblendete Listen der ersten Ebene, {Source: [Kennungen]} (siehe SourceList._hide_key)
 HIDDEN_LISTS_SETTING = "hidden_lists"
@@ -360,6 +361,7 @@ class SourceList(Gtk.ListView):
 
         expander.set_list_row(row)
         expander.set_hide_expander(item.is_source)      # GTK >= 4.10
+        expander.set_margin_start(0 if item.is_source else ENTRY_INDENT)
         list_item.set_selectable(True)
         list_item.set_activatable(True)
 
