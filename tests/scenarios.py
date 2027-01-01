@@ -301,6 +301,25 @@ def cover_for_several(app):
     yield lambda: not _saved(app)[1].get("cover")
 
 
+def edit_mixed_comment(app):
+    """Nur einer der markierten Tracks hat einen Kommentar: „(mehrere Werte)“, und er bleibt beim Speichern stehen."""
+    first, second = app.library[1], app.library[2]
+    first.comment, second.comment = "Nur hier", ""
+    app.function("edit_tracks")([first, second])
+    window = yield lambda: app.window("TrackEditor")
+    field = window._form.widget("comment")
+    yield lambda: field.placeholder.get_mapped()
+    assert field.placeholder.get_label() == "(mehrere Werte)" and field.get_text() == ""
+    assert "comment" not in window._form.collect()[0]
+    field.set_text("Neu")
+    assert not field.placeholder.get_visible() and window._form.collect()[0]["comment"] == "Neu"
+    field.set_text("")
+    assert field.placeholder.get_visible()
+    window._on_ok()
+    yield lambda: app.window("TrackEditor") is None
+    assert (first.comment, second.comment) == ("Nur hier", "")
+
+
 def edit_copies(app):
     """Reiter „Exemplare“: Das markierte Exemplar steht gleich daneben; Eingaben überstehen den Wechsel."""
     from models import Copy
