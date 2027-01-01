@@ -95,7 +95,31 @@ def make_popover(parent, menu):
     popover.set_has_arrow(False)
     popover.set_halign(Gtk.Align.START)
     _fit_short_menu(popover)
+    _grow_with_submenu(popover)
     return popover
+
+
+def _grow_with_submenu(popover):
+    """Ein Untermenü schiebt sich an die Stelle des Menüs. Seine Größe bekommt das Popover aber nur, wenn das
+    Elternwidget es neu anordnet; eine Liste tut das nicht, und ein längeres Untermenü wäre abgeschnitten."""
+    def find(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            found = child if isinstance(child, Gtk.Stack) else find(child)
+            if found is not None:
+                return found
+            child = child.get_next_sibling()
+        return None
+
+    def resize(_widget, _clock):
+        popover.queue_resize()
+        popover.present()
+        return stack.get_transition_running()               # mit der Animation wächst die Größe Bild für Bild
+
+    stack = find(popover)
+    if stack is not None:
+        for signal in ("notify::visible-child", "notify::transition-running"):      # das zweite auch am Ende
+            stack.connect(signal, lambda *_a: popover.get_mapped() and popover.add_tick_callback(resize))
 
 
 def _fit_short_menu(widget):

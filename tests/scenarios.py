@@ -607,6 +607,23 @@ def hide_lists(app):
     app.function("library_changed")()
     assert lists.selected_item() is library.fold and lists._menu_for(library.fold) == "fold"
 
+    def parts(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            yield child
+            yield from parts(child)
+            child = child.get_next_sibling()
+    from dnd import popup_at
+    from gi.repository import Gdk, Gtk
+    menu, rect = lists._popovers["library"], Gdk.Rectangle()
+    rect.x, rect.y, rect.width, rect.height = 60, 20, 1, 1
+    popup_at(menu, rect)
+    yield menu.get_mapped
+    low = yield menu.get_height
+    next(w for w in parts(menu) if w.get_css_name() == "modelbutton").activate()     # „Unterteilen nach“
+    yield lambda: menu.get_height() > 2 * low and menu.get_height() >= menu.measure(Gtk.Orientation.VERTICAL, -1)[1]
+    menu.popdown()
+
     lists.emit("groups-requested", "library", ["genre", "rating", "split"])     # mehrere: gilt im Ordner „Genre“ weiter
     genre = find("Genre")
     assert shown() == ["Genre", "Bewertung"] and shown(genre) == ["House", "Techno", "Ausgeblendet"], shown()
