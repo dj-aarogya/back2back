@@ -34,7 +34,7 @@ button.b2b-muted:hover, menubutton.b2b-muted > button:hover {{ background-color:
 /* Key-Taste ohne Keylock: verschobene (klingende) Tonart orange */
 button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 
-/* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
+/* "Einklappen"/"Aufklappen" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}
 
