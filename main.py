@@ -77,8 +77,8 @@ from player import DEVICE_SETTING, LATENCY_SETTING, PlayerBar, set_latency_mode
 import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
-from checktree import CheckTree
-from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+from checktree import SEPARATOR, CheckTree
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, HIDDEN_LISTS_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
 from trackbrowser import COPY_TAKEOVER, TrackBrowser
 from trackeditor import TrackEditor, _available_height
@@ -91,9 +91,12 @@ DECK_SMALLEST = 120                     # … und mindestens so hoch, auch auf k
 
 # Diese Sources bekommen eine Ordnerstruktur Jahr/Monat/Tag nach dem Kaufdatum der Exemplare
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
-DATE_SOURCES = ("vinyl", "cd", "cassette", "file")
+DATE_SOURCES = autolists.FORMAT_SOURCES
 UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nicht digitalisiert“
 FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
+# Wo Listen der Seitenleiste angehakt sein können: (Einstellung mit den Häkchen, Name)
+LIST_USERS = (("mixxx_marks", "Mixxx"), ("traktor_marks", "Traktor"), ("navidrome_marks", "Navidrome"),
+              ("tidal_marks", "Tidal"), ("export_marks", "USB-Export"), ("playlist_export_marks", "Playlist-Export"))
 # Track-Felder, die weder Listen noch Gruppen der Seitenleiste bestimmen (siehe TrackBrowser.depends_on)
 LISTS_IGNORE = frozenset(("number", "title", "comment", "isrc", "year"))
 
@@ -294,9 +297,12 @@ def on_activate(app):
         player.append(deck_toggle)
         bottom_bar = player
 
+    group_state = {"entries": {}}                               # zuletzt eingeordnete Tracks je Source
+
     def refresh_groups():
-        """Datumsordner und "Abgegeben" aus den Exemplaren aller Tracks neu ableiten."""
-        owned, gone, all_rows, favorites = [], [], [], []
+        """Die Listen unter den Sources (siehe autolists.groups_of) und "Abgegeben" aus allen Tracks neu ableiten."""
+        gone = []
+        entries = group_state["entries"] = {key: [] for key in autolists.GROUPED_SOURCES}
         undigitized = {}                                        # Format: Tracks ohne Audiodatei
         wanted = []                                             # Tracks mit gesuchtem Exemplar
         tagged = []                                             # (Tags, Track-id)
@@ -305,7 +311,8 @@ def on_activate(app):
                 tagged.append((track.tag_list(), track.id))
             for copy in track.copies:
                 if copy.status == "owned":
-                    owned.append((copy.format, track.copy_date(copy), track.id))
+                    if copy.format in autolists.FORMAT_SOURCES:
+                        entries[copy.format].append(autolists.Entry(track, (track.copy_date(copy),)))
                     if not track.path and copy.format in UNDIGITIZED_SOURCES:
                         ids = undigitized.setdefault(copy.format, [])
                         if track.id not in ids:
@@ -316,21 +323,25 @@ def on_activate(app):
                 wanted.append(track.id)
             if track.is_wanted():                               # nur auf der Wunschliste
                 continue
-            dates = track.acquisition_dates()
-            all_rows.extend((date, track.id) for date in dates or [""])
+            entry = autolists.Entry(track, track.acquisition_dates())
+            entries["library"].append(entry)
             if track.favorite:
-                favorites.append((dates, track.genre_list(), track.id))
+                entries["favorites"].append(entry)
         gone.sort(key=lambda entry: entry[1] or "", reverse=True)   # innerhalb der Listen: neueste zuerst
         # Standorte: benutzte und angelegte; jeder benutzte bleibt als Liste, bis man ihn entfernt
         locations = inventory.locations(library.values(), settings.get(inventory.LOCATIONS_SETTING) or [])
         if locations != settings.get(inventory.LOCATIONS_SETTING):
             settings[inventory.LOCATIONS_SETTING] = locations
-        sl.rebuild_groups(owned, gone, DATE_SOURCES,
-                          library_specs=autolists.time_nodes(all_rows),
-                          favorite_specs=autolists.favorites_nodes(favorites),
-                          undigitized=undigitized, wanted=wanted,
-                          tag_specs=autolists.tag_nodes(tagged), locations=locations)
+        limit = autolists.limit_of(settings)
+        grouped = {key: autolists.source_nodes(key, found, autolists.groups_of(settings, key), limit)
+                   for key, found in entries.items()}
+        sl.rebuild_groups(grouped, gone, undigitized=undigitized, wanted=wanted, favorites=bool(entries["favorites"]),
+                          tag_specs=autolists.tag_nodes(tagged), locations=locations, limit=limit)
 
+    if autolists.GROUPS_SETTING not in settings:                # Mediatheken von früher behalten ihre Favoriten-Listen
+        settings[autolists.GROUPS_SETTING] = dict(autolists.OLD_GROUPS) if library else {}
+    sl.set_groups_source(lambda key: autolists.groups_of(settings, key))
+    sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
     refresh_groups()
     hidden = settings.get(HIDDEN_SETTING)
     if isinstance(hidden, list):                                # von Hand ausgeblendete Sources
@@ -436,6 +447,11 @@ def on_activate(app):
     win.connect("close-request", on_close)
 
     # ---- Änderungen an der Mediathek ----
+    def lists_depend_on(names):
+        """Bestimmen diese Felder der Tracks eine Liste oder Gruppe der Seitenleiste?"""
+        by_year = any(autolists.RELEASED in autolists.groups_of(settings, key) for key in autolists.GROUPED_SOURCES)
+        return not LISTS_IGNORE.issuperset(names) or by_year and "year" in names
+
     def library_changed(check_files=True, save=True, tracks=None):
         """Nach Import, Bearbeiten oder Löschen: Datumsgruppen und Ansicht neu aufbauen.
         check_files: danach prüfen, ob die Audiodateien noch da sind (nicht nötig, wenn sich nur
@@ -651,7 +667,7 @@ def on_activate(app):
                     and any(name in importer.ORGANIZE_FIELDS for name in changes)):
                 organize(tracks)                                # Dateien folgen den neuen Daten
             save_edit()
-            if LISTS_IGNORE.issuperset(changes) and not browser.depends_on(changes):
+            if not lists_depend_on(changes) and not browser.depends_on(changes):
                 refresh_inventory()
             else:
                 library_changed(save=False, tracks=tracks)          # Exemplare bestimmen die Gruppen
@@ -2057,6 +2073,7 @@ def on_activate(app):
         notify_decks()
         shortcut_manager._reload()
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
@@ -2326,6 +2343,7 @@ def on_activate(app):
         theme.set_text_scale(settings.get("text_scale", 100))
         tagrules.use(settings)
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
         if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
             keys.set_format(settings.get("key_format"))
             browser.refresh_keys()
@@ -2335,6 +2353,8 @@ def on_activate(app):
                 apply_deck_settings(d, settings)
             notify_decks()
         browser.set_organize_enabled(bool(settings.get("library_folder")))
+        if any(before.get(k) != settings.get(k) for k in (autolists.GROUPS_SETTING, autolists.LIMIT_SETTING, "color_names")):
+            library_changed(check_files=False, save=False)
 
     def import_settings(groups, chosen):
         """Übernimmt Einstellungen aus einer Datei (settingsfile.plan) und zeigt sie sofort. Der Stand davor liegt
@@ -2399,7 +2419,7 @@ def on_activate(app):
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree, traktor_both_ways(), sl.hideable_sources(), backup_now=make_backup,
-                          on_setup=open_setup, on_import=take_file, notice=notice).present()
+                          lost_lists=lost_lists, on_setup=open_setup, on_import=take_file, notice=notice).present()
 
     def open_setup():
         """Einrichtungs-Assistent (firstrun): Einstellungen aus einer Datei oder Schritt für Schritt."""
@@ -2541,6 +2561,64 @@ def on_activate(app):
         schedule_save()
 
     sl.connect("hidden-changed", on_hidden_changed)
+
+    def on_hidden_lists_changed(_sl):
+        settings[HIDDEN_LISTS_SETTING] = sl.hidden_lists()
+        schedule_save()
+
+    sl.connect("hidden-lists-changed", on_hidden_lists_changed)
+
+    def lost_lists(chosen, limit=None):
+        """Hinweis, wenn durch andere Unterteilungen (chosen: {Source: Schlüssel}) oder eine andere Höchstlänge Listen wegfallen, die für einen
+        Abgleich oder Export angehakt sind, sonst ""."""
+        users = []
+        limit_now = autolists.limit_of(settings)
+        limit = limit or limit_now
+        for source, groups in chosen.items():
+            groups = autolists.groups_of({autolists.GROUPS_SETTING: {source: groups}}, source)
+            now = autolists.groups_of(settings, source)
+            if groups == now and (limit == limit_now or autolists.SPLIT not in now):
+                continue
+            entries = group_state["entries"].get(source, ())
+            left = {SEPARATOR.join((SOURCE_LABELS[source], *path)) for path in
+                    set(autolists.node_paths(autolists.source_nodes(source, entries, now, limit_now)))
+                    - set(autolists.node_paths(autolists.source_nodes(source, entries, groups, limit)))}
+            for key, name in LIST_USERS:
+                marks = settings.get(key)
+                if name not in users and isinstance(marks, dict) and any(marks.get(path) is True for path in left):
+                    users.append(name)
+        if not users:
+            return ""
+        return (f"Davon fallen Listen weg, die hier angehakt sind: {', '.join(users)}. Prüfe dort danach die Häkchen. "
+                "Beim nächsten Abgleich können die bisherigen Playlists im anderen Programm verschwinden.")
+
+    def on_groups_requested(_sl, source, chosen):
+        def apply():
+            saved = settings.get(autolists.GROUPS_SETTING)
+            settings[autolists.GROUPS_SETTING] = {**(saved if isinstance(saved, dict) else {}), source: list(chosen)}
+            library_changed(check_files=False)
+
+        warning = lost_lists({source: chosen})
+        if not warning:
+            apply()
+            return
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"„{SOURCE_LABELS[source]}“ anders unterteilen?")
+        dialog.set_detail(warning)
+        dialog.set_buttons(["Abbrechen", "Umstellen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                apply()
+        dialog.choose(win, None, done)
+
+    sl.connect("groups-requested", on_groups_requested)
 
     # ---- Tags in der ganzen Mediathek umbenennen oder entfernen (Rechtsklick unter „Tags“) ----
     def tagged_tracks(tag):
@@ -3394,7 +3472,14 @@ def on_activate(app):
     header_widgets.append(menu_bar)
     win.set_titlebar(header)
 
-    sidebar = Gtk.ScrolledWindow(child=sl)
+    sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    sidebar.append(Gtk.ScrolledWindow(child=sl, vexpand=True))
+    sidebar_done = Gtk.Button(label="Fertig", visible=False, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6,
+                              tooltip_text="Auswahl beenden: Einträge ohne Häkchen sind ausgeblendet (Esc)",
+                              css_classes=["suggested-action"])
+    sidebar_done.connect("clicked", lambda _b: sl.set_editing(False))
+    sl.connect("editing-changed", lambda _sl: sidebar_done.set_visible(sl.editing))
+    sidebar.append(sidebar_done)
     # Das Deck sitzt unter der Tabelle (so breit wie sie), die Seitenleiste behält ihre volle Höhe
     browser.set_vexpand(True)
     right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

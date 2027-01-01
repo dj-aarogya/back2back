@@ -512,6 +512,242 @@ def expert_settings(app):
     assert window._match(window._rows["rekordbox"]) == "page"
 
 
+def group_lists(app):
+    """„Unterteilen nach“: per Rechtsklick und in den Einstellungen; Warnung, wenn angehakte Listen wegfallen."""
+    from sourcelist import SourceList
+    asked, answer = [], [0]
+
+    def choose(dialog, _parent, _cancel, done):
+        asked.append(dialog.get_detail())
+        done(type("Answer", (), {"choose_finish": lambda _self, _result: answer[0]})(), None)
+    Gtk.AlertDialog.choose = choose
+    lists, settings = app.objects("SourceList")[0], app.objects("InventoryView")[0]._settings
+    assert isinstance(lists, SourceList)
+
+    def titles(key):
+        store = lists.sources[key].children
+        return [store.get_item(i).title for i in range(store.get_n_items())]
+    first, second = list(app.library.values())[:2]
+    first.genre, first.favorite, second.favorite = "House", True, True
+    app.function("library_changed")()
+    assert titles("favorites") == ["Datum", "Genre"], titles("favorites")       # wie vor der Einstellung
+
+    def toggle(key, kind):
+        lists._ctx_item = lists.sources[key]
+        lists._group_actions[kind].activate(None)
+    toggle("favorites", "date")
+    assert titles("favorites") == ["House", "Ohne Genre"] and not asked
+    toggle("favorites", "genre")                                # ohne Unterteilung bleibt die Source stehen
+    assert titles("favorites") == [] and lists.sources["favorites"] in lists.visible_sources()
+    toggle("favorites", "genre")
+    settings["mixxx_marks"] = {"Favoriten\x1fHouse": True}
+    toggle("favorites", "rating")
+    assert len(asked) == 1 and "Mixxx" in asked[0] and titles("favorites") == ["House", "Ohne Genre"], asked
+    answer[0] = 1
+    toggle("favorites", "rating")
+    assert titles("favorites") == ["Genre", "Bewertung"]
+    yield lambda: _settings(app).get("source_groups", {}).get("favorites") == ["genre", "rating", "split"]
+
+    app.function("open_preferences")(tab="display")
+    window = yield lambda: app.window("PreferencesWindow")
+    assert not window._changed_values(), window._changed_values()
+    window._group_checks["library"]["date"].set_active(False)
+    window._group_checks["library"]["rating"].set_active(True)
+    assert not window._groups_note.get_visible()
+    settings["mixxx_marks"]["Favoriten\x1fGenre\x1fHouse"] = True
+    window._group_checks["favorites"]["rating"].set_active(False)
+    assert "Mixxx" in window._groups_note.get_label() and window._groups_note.get_visible()
+    window._on_take()
+    assert titles("library")[-1] == "Ohne Bewertung" and titles("favorites") == ["House", "Ohne Genre"], titles("library")
+    assert not window._groups_note.get_visible()
+
+    from models import Track
+    for i in range(100, 112):                                   # Höchstlänge: ab elf Tracks teilt sich das Genre
+        app.library[i] = Track(i, title=f"Track {i}", favorite=True, genre="House; Dub" if i < 105 else "House")
+    window._split_length.set_value(10)
+    window._on_take()
+    yield lambda: _settings(app).get("split_length") == 10
+    house = next(c for c in lists.sources["favorites"].children if c.title == "House")
+    assert [c.title for c in house.children] == ["Dub", "Nur House"]
+    window.close()
+
+
+def hide_lists(app):
+    """Listen und Sources ausblenden, per Rechtsklick und im Modus „Einträge auswählen“; Exporte sehen weiter alles."""
+    from gi.repository import Gdk, Gtk
+    from dnd import popup_at
+    lists, tracks = app.objects("SourceList")[0], list(app.library.values())
+    for track, genre in zip(tracks, ("House", "Pop; House", "Techno")):
+        track.genre, track.tags = genre, "Warm-up"
+    lists.emit("groups-requested", "library", ["genre", "split"])
+    library, tags = lists.sources["library"], lists.sources["tags"]
+
+    def shown(item=library):
+        return [i.title for i in (item.children if item.shown is None else item.shown)]
+
+    def act(item, action):
+        lists._ctx_item = item
+        lists.activate_action("src." + action, None)
+
+    def find(title, parent=library):
+        return next(i for i in parent.children if i.title == title)
+
+    def bound(item):
+        return next((li.get_child() for li in lists._bound if li.get_item().get_item() is item), None)
+
+    def check(item):
+        return bound(item).get_child().get_first_child()
+    assert shown() == ["House", "Pop", "Techno"] and lists._menu_for(find("Pop")) == "list"
+    lists.selection.set_selected(lists._find_row(find("Pop"))[0])
+    act(find("Pop"), "hide-list")
+    assert shown() == ["House", "Techno"] and lists.selected_item() is library      # die Zeile ist weg: eine Ebene höher
+    assert [i.title for i in library.children] == ["House", "Pop", "Techno"]        # so lesen es Abgleich und Export
+    assert bound(library).get_tooltip_text() == "1 Eintrag ausgeblendet"
+    yield lambda: _settings(app).get("hidden_lists") == {"library": ["genre\x1fpop"]}
+
+    act(library, "choose")                                      # Modus: alles da, mit Häkchen
+    done = next(b for b in app.objects("Button") if b.get_label() == "Fertig" and b.has_css_class("suggested-action"))
+    assert lists.editing and done.get_visible() and shown() == ["House", "Pop", "Techno"]
+    yield lambda: bound(find("Pop")) is not None and bound(tags) is not None
+    assert not check(library).get_visible() and check(find("Pop")).get_visible()
+    assert not check(find("Pop")).get_active() and check(find("House")).get_active()
+    check(find("Pop")).set_active(True)
+    check(find("House")).set_active(False)
+    check(tags).set_active(False)
+    assert shown() == ["House", "Pop", "Techno"] and tags in lists.visible_sources()    # verschwindet erst am Ende
+    app.function("library_changed")()                           # Neuaufbau mittendrin
+    assert lists.editing and shown() == ["House", "Pop", "Techno"]
+    yield lambda: bound(find("House")) is not None and not check(find("House")).get_active()
+    done.emit("clicked")
+    assert shown() == ["Pop", "Techno"] and tags not in lists.visible_sources() and not done.get_visible()
+    yield lambda: not check(find("Pop")).get_visible()
+    yield lambda: _settings(app).get("hidden_sources") == ["tags"]
+    assert _settings(app)["hidden_lists"] == {"library": ["genre\x1fhouse"]}
+
+    def parts(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            yield child
+            yield from parts(child)
+            child = child.get_next_sibling()
+    menu, rect = lists._popovers["library"], Gdk.Rectangle()
+    rect.x, rect.y, rect.width, rect.height = 60, 20, 1, 1
+    popup_at(menu, rect)
+    yield menu.get_mapped
+    low = yield menu.get_height
+    next(w for w in parts(menu) if w.get_css_name() == "modelbutton").activate()     # „Unterteilen nach“
+    yield lambda: menu.get_height() > 1.5 * low and menu.get_height() >= menu.measure(Gtk.Orientation.VERTICAL, -1)[1]
+    menu.popdown()
+
+    lists.emit("groups-requested", "library", ["genre", "rating", "split"])     # mehrere: gilt im Ordner „Genre“ weiter
+    genre = find("Genre")
+    assert shown() == ["Genre", "Bewertung"] and shown(genre) == ["Pop", "Techno"], shown()
+    assert lists._menu_for(genre) == "derived"
+    act(library, "choose")
+    assert lists._menu_for(genre) == lists._menu_for(library) == "checks" and lists._menu_for(lists.sources["vinyl"]) == "checks"
+    assert lists._menu_for(lists.sources["playlists"]) == "done"
+    act(genre, "check-none")
+    assert lists._on_key(None, Gdk.KEY_Escape, 0, Gdk.ModifierType(0)) and not lists.editing
+    assert shown(genre) == [] and shown(find("Bewertung")) != []
+    act(library, "choose")
+    act(library, "check-all")
+    act(library, "done")
+    assert shown(genre) == ["House", "Pop", "Techno"]
+    yield lambda: not _settings(app).get("hidden_lists")
+
+
+def sidebar_aligned(app):
+    """Die Namen der Einträge stehen bündig unter dem ihrer Source, mit und ohne Dreieck, in jedem Thema."""
+    from gi.repository import Gdk, Graphene, Gtk
+    lists, tracks = app.objects("SourceList")[0], list(app.library.values())
+    for track, genre in zip(tracks, ("House; Dub", "House", "Techno")):
+        track.genre = genre
+    app.objects("InventoryView")[0]._settings["split_length"] = 10
+    from models import Track
+    for i in range(100, 112):
+        app.library[i] = Track(i, title=f"Track {i}", genre="House; Dub" if i % 2 else "House")
+    lists.emit("groups-requested", "library", ["genre", "split"])
+    library = lists.sources["library"]
+    house, techno = (next(i for i in library.children if i.title == t) for t in ("House", "Techno"))
+    assert house.children is not None and techno.children is None
+    provider = Gtk.CssProvider()
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_THEME)
+
+    def left(item):
+        expander = next((li.get_child() for li in lists._bound if li.get_item().get_item() is item), None)
+        label = lists._parts(expander)[1] if expander is not None else None
+        return None if label is None else label.compute_point(lists, Graphene.Point())[1].x
+    for css in ("", "treeexpander > expander { margin: 0 9px; padding: 3px; min-width: 24px; } treeexpander > indent { min-width: 5px; }",
+                "treeexpander > expander { -gtk-icon-size: 10px; min-width: 0; } treeexpander { border-spacing: 1px; }"):
+        provider.load_from_data(css.encode())
+        until = time.monotonic() + 0.4
+        yield lambda: time.monotonic() > until and None not in (left(library), left(house), left(techno))
+        assert left(library) == left(house) == left(techno), (css, left(library), left(house), left(techno))
+        lists._find_row(house)[1].set_expanded(True)
+        dub = house.children.get_item(0)
+        yield lambda: left(dub) is not None
+        assert left(dub) == left(house) + 16, (css, left(dub), left(house))
+
+
+def take_over_playlists(app):
+    """Playlists aus dem Abgleich samt Ordnern übernehmen: per Rechtsklick und durch Ziehen."""
+    from types import SimpleNamespace as Fake
+    from gi.repository import Gdk
+    lists = app.objects("SourceList")[0]
+    playlists, root = lists.sources["playlists"], lists.import_folder("rekordbox", create=True)
+
+    def playlist(title, *ids):
+        return {"type": "playlist", "title": title, "track_ids": list(ids)}
+    lists.sync_tree(root, [{"type": "folder", "title": "Clubs", "children": [playlist("Freitag", 1, 2), playlist("Leer")]},
+                           {"type": "folder", "title": "Nichts drin", "children": []}, playlist("Warm-up", 3)])
+    lists.set_sync_lists("rekordbox", {"missing": [1]})
+
+    def tree(item):
+        return [(i.title, i.track_ids if i.kind == "playlist" else tree(i)) for i in item.children]
+
+    def find(title, parent):
+        return next(i for i in parent.children if i.title == title)
+    clubs, missing = find("Clubs", root), root.children.get_item(0)
+    assert [lists._menu_for(i) for i in (root, clubs, find("Nichts drin", root), missing)] == \
+        ["tree-root", "tree", "derived", "derived"]
+    lists._ctx_item = root
+    for _ in range(2):                                          # zweimal: nichts wird überschrieben
+        lists.activate_action("src.copy-tree", None)
+    content = [("Clubs", [("Freitag", [1, 2])]), ("Warm-up", [3])]
+    assert tree(playlists) == [("Rekordbox", content), ("Rekordbox (2)", content)], tree(playlists)
+    assert lists.selected_item().title == "Rekordbox (2)" and lists.selected_item().renamable
+    own = find("Rekordbox", playlists)
+    find("Warm-up", own).track_ids.append(1)                    # eine eigene Kopie: der Abgleich bleibt, wie er ist
+    assert find("Warm-up", root).track_ids == [3]
+
+    def drag(item, target, y):
+        """Ziehen und Ablegen wie mit der Maus (ohne sie): y von 0 bis 100 in der Zeile des Ziels."""
+        def row(i):
+            return Fake(get_item=lambda: Fake(get_item=lambda: i))
+        actions = []
+        if lists._on_drag_prepare(Fake(set_actions=actions.append), 0, 0, row(item)) is None:
+            return None
+        zone = Fake(get_widget=lambda: Fake(get_height=lambda: 100))
+        done = lists._on_drop(zone, item, 0, y, row(target))
+        lists._on_drag_end(None, None, False)
+        return done and actions[0]
+    first, second = own, find("Rekordbox (2)", playlists)
+    assert drag(clubs, second, 10) == Gdk.DragAction.COPY        # davor, samt Inhalt
+    assert drag(find("Warm-up", root), find("Clubs", playlists), 50) == Gdk.DragAction.COPY     # hinein
+    assert drag(missing, playlists, 50) == Gdk.DragAction.COPY
+    assert [i.title for i in playlists.children] == ["Rekordbox", "Clubs", "Rekordbox (2)", "Abgleich – Rekordbox – Fehlt in Rekordbox"]
+    assert tree(find("Clubs", playlists)) == [("Freitag", [1, 2]), ("Warm-up", [3])]
+    assert drag(find("Nichts drin", root), playlists, 50) is None and not drag(clubs, root, 50)
+    assert drag(first, second, 90) == Gdk.DragAction.MOVE        # eigene werden weiter verschoben
+    assert [i.title for i in playlists.children][:3] == ["Clubs", "Rekordbox (2)", "Rekordbox"]
+    assert [i.title for i in root.children] == ["Fehlt in Rekordbox", "Clubs", "Nichts drin", "Warm-up"]
+
+    def saved():
+        with open(app.path("data/back2back/library.json"), encoding="utf-8") as file:
+            return json.load(file)["playlists"]
+    yield lambda: len(saved()) == 4
+
+
 def labels_ask_first(app):
     """Etiketten ohne Markierung: erst fragen; im Inventar gilt die Tabelle dort."""
     from models import Copy

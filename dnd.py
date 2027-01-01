@@ -34,7 +34,17 @@ button.b2b-muted:hover, menubutton.b2b-muted > button:hover {{ background-color:
 /* Key-Taste ohne Keylock: verschobene (klingende) Tonart orange */
 button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 
-/* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
+/* Sources der Seitenleiste: Großbuchstaben, damit sie sich von ihren Einträgen abheben */
+.navigation-sidebar label.source-title {{ text-transform: uppercase; font-size: 85%; letter-spacing: 1px; }}
+/* Dreieck und Platzhalter dafür (der letzte indent) so breit wie das Symbol einer Source: So stehen alle Namen bündig.
+   Der erste indent ist der linke Rand aller Zeilen, die übrigen rücken tiefere Ebenen ein. Themen bemaßen das alles
+   verschieden */
+.navigation-sidebar treeexpander {{ border-spacing: 8px; padding: 0; }}
+.navigation-sidebar treeexpander > expander, .navigation-sidebar treeexpander > indent {{
+  min-width: 16px; margin: 0; padding: 0; border: none; -gtk-icon-size: 16px; }}
+.navigation-sidebar treeexpander > indent:not(:nth-last-child(2)) {{ min-width: 8px; -gtk-icon-size: 8px; }}
+.navigation-sidebar treeexpander > indent:first-child {{ min-width: 4px; -gtk-icon-size: 4px; }}
+/* "Einklappen"/"Aufklappen" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}
 
@@ -95,7 +105,31 @@ def make_popover(parent, menu):
     popover.set_has_arrow(False)
     popover.set_halign(Gtk.Align.START)
     _fit_short_menu(popover)
+    _grow_with_submenu(popover)
     return popover
+
+
+def _grow_with_submenu(popover):
+    """Ein Untermenü schiebt sich an die Stelle des Menüs. Seine Größe bekommt das Popover aber nur, wenn das
+    Elternwidget es neu anordnet; eine Liste tut das nicht, und ein längeres Untermenü wäre abgeschnitten."""
+    def find(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            found = child if isinstance(child, Gtk.Stack) else find(child)
+            if found is not None:
+                return found
+            child = child.get_next_sibling()
+        return None
+
+    def resize(_widget, _clock):
+        popover.queue_resize()
+        popover.present()
+        return stack.get_transition_running()               # mit der Animation wächst die Größe Bild für Bild
+
+    stack = find(popover)
+    if stack is not None:
+        for signal in ("notify::visible-child", "notify::transition-running"):      # das zweite auch am Ende
+            stack.connect(signal, lambda *_a: popover.get_mapped() and popover.add_tick_callback(resize))
 
 
 def _fit_short_menu(widget):
