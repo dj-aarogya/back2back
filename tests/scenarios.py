@@ -557,6 +557,9 @@ def group_lists(app):
     settings["mixxx_marks"]["Favoriten\x1fGenre\x1fHouse"] = True
     window._group_checks["favorites"]["rating"].set_active(False)
     assert "Mixxx" in window._groups_note.get_label() and window._groups_note.get_visible()
+    settings["itunes_export_marks"] = {"Favoriten\x1fGenre\x1fHouse": True}
+    window._on_group_toggled(None)
+    assert "Mixxx, iTunes-XML" in window._groups_note.get_label(), window._groups_note.get_label()
     window._on_take()
     assert titles("library")[-1] == "Ohne Bewertung" and titles("favorites") == ["House", "Ohne Genre"], titles("library")
     assert not window._groups_note.get_visible()
@@ -2002,6 +2005,49 @@ def empty_deck(app):
     yield lambda: view.strips[0].player.position() > 0.2
     view.strips[0].deck.play_pause()
     assert view.strips[0].player.mode == "paused"
+
+
+def itunes_export(app):
+    """Playlists mit Ordnern als iTunes-XML: im Fenster, danach von selbst beim Beenden."""
+    import plistlib
+    import itunesexport
+    from gi.repository import Gtk
+    told = []
+    Gtk.AlertDialog.show = lambda dialog, _parent: told.append(dialog.get_detail())
+    yield lambda: told == ["Laufwerk fehlt"]                        # Fehler vom letzten Beenden, einmal gemeldet
+    yield lambda: "itunes_export_error" not in _settings(app)
+    target = os.path.join(app.path(""), itunesexport.FILENAME)
+    app.window("ApplicationWindow").activate_action("menu.export_itunes", None)
+    window = yield lambda: app.window("ItunesExportWindow")
+    assert not window._start.get_sensitive()                        # noch kein Ordner
+    for item in window.sources:
+        window._tree.checked.update(window._tree.children(item))
+    window.set_folder(app.path(""))
+    window._auto.set_active(True)
+    window._start.emit("clicked")
+    yield lambda: "geschrieben" in window._status.get_label()
+
+    def names():
+        with open(target, "rb") as file:
+            return [t["Name"] for t in plistlib.load(file)["Tracks"].values()]
+    assert names(), window._status.get_label()
+    window.close()
+    settings, finish = app.objects("InventoryView")[0]._settings, app.function("finish_itunes")
+    track = app.library[1]
+    track.title = "Neuer Name"
+    app.function("library_changed")()
+    yield lambda: _settings(app).get("itunes_export_auto") is True
+    assert "Neuer Name" not in names()                              # erst beim Beenden
+    finish()
+    assert "Neuer Name" in names() and settings["itunes_export_clean"] is True
+    os.remove(target)
+    finish()
+    assert "Neuer Name" in names()                                  # fehlt die Datei, entsteht sie neu
+
+    settings["itunes_export_folder"] = app.path("weg")              # Laufwerk fehlt: Hinweis beim nächsten Start
+    settings.pop("itunes_export_clean")
+    finish()
+    assert settings["itunes_export_error"] and "itunes_export_clean" not in settings
 
 
 def column_menus(app):

@@ -50,6 +50,8 @@ import recordings
 import tidal
 import tidaldialog
 import exportdialog
+import itunesexport
+import itunesexportdialog
 import m3udialog
 import navidromeapi as na
 import navidromedialog
@@ -93,7 +95,8 @@ UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nic
 FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
 # Wo Listen der Seitenleiste angehakt sein können: (Einstellung mit den Häkchen, Name)
 LIST_USERS = (("mixxx_marks", "Mixxx"), ("traktor_marks", "Traktor"), ("navidrome_marks", "Navidrome"),
-              ("tidal_marks", "Tidal"), ("export_marks", "USB-Export"), ("playlist_export_marks", "Playlist-Export"))
+              ("tidal_marks", "Tidal"), ("export_marks", "USB-Export"), ("playlist_export_marks", "Playlist-Export"),
+              (itunesexport.MARKS_SETTING, "iTunes-XML"))
 # Track-Felder, die weder Listen noch Gruppen der Seitenleiste bestimmen (siehe TrackBrowser.depends_on)
 LISTS_IGNORE = frozenset(("number", "title", "comment", "isrc", "year"))
 
@@ -348,13 +351,14 @@ def on_activate(app):
         sl.set_collapsed([key for key in collapsed if isinstance(key, str)])
 
     # ---- Speichern: 1 s nach der letzten Änderung und beim Schließen ----
-    pending = {"id": 0, "quiet": False, "timer": False}         # quiet: siehe save_when_quiet
+    pending = {"id": 0, "quiet": False, "timer": False, "changed": False}   # quiet: siehe save_when_quiet
     saved_hooks = []                                            # nach jedem Speichern gerufen
+    closing_hooks = []                                          # beim Schließen, vor dem letzten Speichern
 
     def do_save(background=False):
         """Speichern. background: nur der Schnappschuss im Hauptthread, Schreiben im Hintergrund
         (geplantes Speichern nach Änderungen); sonst sofort und erst danach zurück."""
-        pending["id"], pending["quiet"] = 0, False
+        pending["id"], pending["quiet"], pending["changed"] = 0, False, True
         for hook in saved_hooks:
             hook()
         try:
@@ -371,6 +375,7 @@ def on_activate(app):
         if pending["id"]:
             GLib.source_remove(pending["id"])
             pending["id"] = 0
+        pending["changed"] = True
         storage.save(DATA_FILE, library, sl, settings)
 
     def save_ahead():
@@ -380,6 +385,7 @@ def on_activate(app):
         if pending["id"]:
             GLib.source_remove(pending["id"])
             pending["id"] = 0
+        pending["changed"] = True
         storage.save_in_background(DATA_FILE, library, sl, settings)
 
     def save_edit():
@@ -392,7 +398,7 @@ def on_activate(app):
     def schedule_save(*_args):
         if pending["id"]:
             GLib.source_remove(pending["id"])
-        pending["id"] = GLib.timeout_add_seconds(1, do_save, True)
+        pending["id"], pending["changed"] = GLib.timeout_add_seconds(1, do_save, True), True
 
     def save_when_quiet():
         """Deck-Einstellungen (Tempo, Keylock, Lautstärke …) sichern, sobald nichts spielt: Gespeichert wird immer
@@ -435,6 +441,8 @@ def on_activate(app):
         remember_window_state()
         if pending["id"]:
             GLib.source_remove(pending["id"])
+        for hook in closing_hooks:
+            hook()
         do_save()                                               # immer, wegen Fenster und Spalten
         return False                                            # Fenster darf schließen
 
@@ -2248,6 +2256,69 @@ def on_activate(app):
             sl.sources.get(PLAYLISTS), settings, schedule_save,
             skip=skip_navidrome_lists).present()
 
+    # ---- Playlists als iTunes-XML (z. B. für Mixxx), von Hand (Fenster) und beim Beenden ----
+    # clean: Die Datei war beim letzten Beenden aktuell. Fehlt die Notiz (Absturz, Fehler), entsteht sie beim Beenden neu
+    itunes_xml = {"thread": None, "clean": settings.pop(itunesexport.CLEAN_SETTING, None) is True}
+
+    def write_itunes(nodes, done):
+        """Im Hintergrund schreiben, danach done(Bericht, Fehler) im Hauptthread. False, wenn es gerade schon läuft."""
+        if itunes_xml["thread"] is not None:
+            return False
+        folder = settings.get(itunesexport.FOLDER_SETTING) or ""
+
+        def work():
+            try:
+                result = itunesexport.write(folder, nodes), None
+            except Exception as err:                            # Meldung statt Absturz
+                result = None, err
+            GLib.idle_add(finish, *result, priority=GLib.PRIORITY_DEFAULT)
+
+        def finish(report, error):
+            itunes_xml["thread"] = None
+            done(report, error)
+            return GLib.SOURCE_REMOVE
+
+        itunes_xml["thread"] = threading.Thread(target=work, daemon=True)
+        itunes_xml["thread"].start()
+        return True
+
+    def itunes_nodes():
+        playlists = sl.sources.get(PLAYLISTS)
+        sources = sl.visible_sources(include_hidden=True)
+        tree = itunesexportdialog.selection(sources, settings, playlists)
+        return itunesexport.nodes(sources, tree.checked, playlists, browser._tracks_for)
+
+    def finish_itunes():
+        """Beim Beenden, wenn eingeschaltet und etwas geändert ist: Danach startet man oft Mixxx, und das liest die Datei
+        nur beim Start. Ein Fehler steht beim nächsten Start im Hinweis, jetzt sähe ihn niemand mehr."""
+        if itunes_xml["thread"] is not None:
+            itunes_xml["thread"].join()
+        folder = settings.get(itunesexport.FOLDER_SETTING)
+        if not (settings.get(itunesexport.AUTO_SETTING) and folder):
+            return
+        if pending["changed"] or not itunes_xml["clean"] or not os.path.exists(os.path.join(folder, itunesexport.FILENAME)):
+            try:
+                itunesexport.write(folder, itunes_nodes())
+            except Exception as err:                            # das Speichern danach darf nicht ausfallen
+                print("iTunes-XML nicht geschrieben:", err)
+                settings[itunesexport.ERROR_SETTING] = str(err)
+                return
+        settings[itunesexport.CLEAN_SETTING] = True
+
+    closing_hooks.append(finish_itunes)
+
+    def tell_itunes():
+        """Nach dem Start: Hat das Schreiben beim letzten Beenden nicht geklappt?"""
+        error = settings.pop(itunesexport.ERROR_SETTING, None)
+        if error:
+            schedule_save()
+            show_info("Playlists (iTunes-XML) beim letzten Beenden nicht aktualisiert", str(error))
+
+    def open_itunes_export(_button=None):
+        itunesexportdialog.ItunesExportWindow(
+            win, sl.visible_sources(include_hidden=True), browser._tracks_for,
+            sl.sources.get(PLAYLISTS), settings, schedule_save, write_itunes).present()
+
     def show_settings(before):
         """Zeigt die geänderten Einstellungen in der Oberfläche; before: Kopie von settings vor der Änderung."""
         fieldsources.forget_changed(library.values(), fieldsources.load(before)[0], fieldsources.load(settings)[0])
@@ -3244,7 +3315,7 @@ def on_activate(app):
         "sync_mixxx": start_mixxx, "sync_tidal": start_tidal, "sync_navidrome": open_navidrome,
         "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags,
         "sync_discogs": start_discogs, "discogs_positions": open_positions, "export_usb": open_export,
-        "export_m3u": open_playlist_export, "labels": open_labels}
+        "export_m3u": open_playlist_export, "export_itunes": open_itunes_export, "labels": open_labels}
     menu_parts = shortcuts.PARTS
 
     def run_menu(name):
@@ -3347,7 +3418,8 @@ def on_activate(app):
                        [("Im Netzwerk abgleichen …", "sync_network")],
                        [("Datei-Tags neu einlesen …", "read_tags"),
                         ("Fehlende Dateien suchen …", "find_missing")]]),
-        ("_Export", [[("USB-Stick (Pioneer) …", "export_usb"), ("Playlists (M3U) …", "export_m3u")],
+        ("_Export", [[("USB-Stick (Pioneer) …", "export_usb"), ("Playlists (M3U) …", "export_m3u"),
+                      ("Playlists (iTunes-XML, für Mixxx) …", "export_itunes")],
                      [("Etiketten drucken …", "labels")]]),
         ("_Hilfe", [[("Tastenkürzel …", "help"), ("Einrichtungs-Assistent …", "setup")]])]
     menu_extra = {"preferences": lambda: open_preferences(), "quit": lambda: win.close(),
@@ -3493,6 +3565,7 @@ def on_activate(app):
         GLib.timeout_add(500, lambda: auto_mixxx(window=mixxx_mode == "ask"))                       # nach dem ersten Zeichnen
     if settings.get(na.AUTO_SETTING, "off") != "off" and firstrun.used(settings, "navidrome") and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
+    GLib.timeout_add(300, lambda: tell_itunes() and False)
     GLib.timeout_add(200, notice_sources)                          # Quellen mit Widersprüchen?
     waiting = ["rekordbox", "traktor", "itunes"]                # neuere rekordbox.xml, collection.nml, iTunes-Mediathek?
 

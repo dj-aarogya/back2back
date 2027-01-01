@@ -139,6 +139,9 @@ class Scenarios(unittest.TestCase):
     def test_empty_deck(self):
         self.play("empty_deck")
 
+    def test_itunes_export(self):
+        self.play("itunes_export", itunes_export_error="Laufwerk fehlt")
+
     def test_column_menus(self):
         self.play("column_menus")
 
