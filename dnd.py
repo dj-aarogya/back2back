@@ -36,6 +36,7 @@ button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 
 /* Sources der Seitenleiste: Großbuchstaben, damit sie sich von ihren Einträgen abheben */
 .navigation-sidebar label.source-title {{ text-transform: uppercase; font-size: 85%; letter-spacing: 1px; }}
+.navigation-sidebar treeexpander {{ border-spacing: 8px; }}
 /* "Einklappen"/"Aufklappen" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}

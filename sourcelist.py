@@ -46,7 +46,8 @@ AUTO_SOURCES = (FAVORITES, TAGS, SYNC)
 ALWAYS_SHOWN = (LIBRARY,)
 # Sources mit eigener Ansicht statt Trackliste (fehlen in Exporten und Abgleich-Auswahlen)
 VIEW_SOURCES = (INVENTORY,)
-ENTRY_INDENT = 12                      # Einträge beginnen bündig mit dem Text ihrer Source (Pixel)
+ARROW_GAP = 8                          # Abstand zwischen Dreieck und Text, siehe dnd.CSS
+ENTRY_INDENT = 8                       # Einträge beginnen bündig mit dem Text ihrer Source (Pixel)
 HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sources
 # Einstellung: von Hand ausgeblendete Listen der ersten Ebene, {Source: [Kennungen]} (siehe SourceList._hide_key)
 HIDDEN_LISTS_SETTING = "hidden_lists"
@@ -361,7 +362,10 @@ class SourceList(Gtk.ListView):
 
         expander.set_list_row(row)
         expander.set_hide_expander(item.is_source)      # GTK >= 4.10
-        expander.set_margin_start(0 if item.is_source else ENTRY_INDENT)
+        expander.set_margin_start(0)
+        if not item.is_source:                          # das Dreieck steht links vor dem Text, der bündig bleibt
+            bindings.append(row.bind_property("expandable", expander, "margin-start", GObject.BindingFlags.SYNC_CREATE,
+                                              lambda _b, arrow: ENTRY_INDENT - (ARROW_GAP if arrow else 0)))
         list_item.set_selectable(True)
         list_item.set_activatable(True)
 
@@ -1275,14 +1279,15 @@ class SourceList(Gtk.ListView):
         parent.children.append(node)
         return node
 
-    def _add_specs(self, parent, specs, leaf_icon=""):
-        """Legt Ordner und Listen nach Spec-Beschreibung (siehe autolists) unter parent an."""
+    def _add_specs(self, parent, specs):
+        """Legt Ordner und Listen nach Spec-Beschreibung (siehe autolists) unter parent an. Ohne Symbole: Ordner
+        erkennt man am Dreieck, und lange Genres stehen mitten zwischen kurzen."""
         for spec in specs:
             if spec.children is None:
-                self._add_node(parent, spec.title, "entry", leaf_icon, track_ids=spec.ids)
+                self._add_node(parent, spec.title, "entry", track_ids=spec.ids)
             else:
-                node = self._add_node(parent, spec.title, "group", "folder-symbolic")
-                self._add_specs(node, spec.children, leaf_icon)
+                node = self._add_node(parent, spec.title, "group")
+                self._add_specs(node, spec.children)
 
     def rebuild_groups(self, grouped, gone, undigitized=None, wanted=None, favorites=False, tag_specs=(),
                        locations=None, limit=THRESHOLD):
@@ -1324,7 +1329,7 @@ class SourceList(Gtk.ListView):
                 if (undigitized or {}).get(key):
                     self._add_node(src, "Nicht digitalisiert", "entry", "folder-download-symbolic",
                                    track_ids=undigitized[key]).is_extra = True
-                self._add_specs(src, specs, "view-list-symbolic" if key == FAVORITES else "")
+                self._add_specs(src, specs)
                 self._mark_lists(src)
 
             gone_src = self.sources.get(GONE)
@@ -1337,7 +1342,7 @@ class SourceList(Gtk.ListView):
                     if len(specs) == 1 and specs[0].children is None and specs[0].title == "Ohne Datum":
                         self._add_node(gone_src, title, "entry", track_ids=specs[0].ids)
                     else:
-                        group = self._add_node(gone_src, title, "group", "folder-symbolic")
+                        group = self._add_node(gone_src, title, "group")
                         self._add_specs(group, specs)
 
             inventory_src = self.sources.get(INVENTORY)
@@ -1353,7 +1358,7 @@ class SourceList(Gtk.ListView):
             tags = self.sources.get(TAGS)
             if tags is not None:
                 tags.children.remove_all()
-                self._add_specs(tags, tag_specs, "view-list-symbolic")
+                self._add_specs(tags, tag_specs)
                 self._mark_lists(tags)
             self._update_shown()
 
