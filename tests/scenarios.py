@@ -319,6 +319,26 @@ def edit_mixed_comment(app):
     yield lambda: app.window("TrackEditor") is None
     assert (first.comment, second.comment) == ("Nur hier", "")
 
+    first.genre, second.genre, first.year, second.year = "House", "Techno", "1999", "2001"      # leeren bei allen
+    first.bpm, album = 121.0, first.album
+    app.function("edit_tracks")([first, second])
+    window = yield lambda: app.window("TrackEditor")
+    form = window._form
+    for name in ("comment", "genre", "year", "bpm", "album"):
+        form.clear_switches[name].toggle()
+    field, genre = form.widget("comment"), form.widget("genre")
+    assert field.placeholder.get_label() == genre.get_placeholder_text() == "(wird geleert)"
+    form.clear_switches["album"].toggle()                           # zurückgenommen
+    assert form.widget("album").get_placeholder_text() == "(mehrere Werte)"
+    genre.set_text("Dub")                                           # Getipptes gilt
+    assert not form.clear_switches["genre"].cleared and genre.get_icon_name(Gtk.EntryIconPosition.SECONDARY) is None
+    assert form.collect() == ({"comment": "", "genre": "Dub", "year": "", "bpm": 0.0}, True), form.collect()
+    assert (first.comment, first.year) == ("Nur hier", "1999")      # erst beim Sichern
+    window._on_ok()
+    yield lambda: app.window("TrackEditor") is None
+    assert [(t.comment, t.genre, t.year, t.bpm) for t in (first, second)] == [("", "Dub", "", 0.0)] * 2
+    assert first.album == album
+
 
 def edit_copies(app):
     """Reiter „Exemplare“: Das markierte Exemplar steht gleich daneben; Eingaben überstehen den Wechsel."""

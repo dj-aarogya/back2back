@@ -122,6 +122,7 @@ class MultiLineEntry(Gtk.ScrolledWindow):
         self._view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False,
                                   top_margin=4, bottom_margin=4, left_margin=6, right_margin=6)
         self.set_child(self._view)
+        self.placeholder = None
 
     def get_text(self):
         buffer = self._view.get_buffer()
@@ -132,12 +133,61 @@ class MultiLineEntry(Gtk.ScrolledWindow):
 
     def set_placeholder_text(self, text):
         """Hinweis im leeren Feld; Gtk.TextView kennt das nicht von selbst."""
-        self.placeholder = Gtk.Label(label=text, can_target=False, margin_start=6, css_classes=["dim-label"])
-        self._view.add_overlay(self.placeholder, 0, 0)
-        buffer = self._view.get_buffer()
-        show = lambda *_a: self.placeholder.set_visible(buffer.get_char_count() == 0)
-        buffer.connect("changed", show)
-        show()
+        if self.placeholder is None:
+            self.placeholder = Gtk.Label(can_target=False, margin_start=6, css_classes=["dim-label"])
+            self._view.add_overlay(self.placeholder, 0, 0)
+            buffer = self._view.get_buffer()
+            self.on_changed(lambda: self.placeholder.set_visible(buffer.get_char_count() == 0))
+            self.placeholder.set_visible(buffer.get_char_count() == 0)
+        self.placeholder.set_label(text)
+
+    def on_changed(self, function):
+        self._view.get_buffer().connect("changed", lambda _b: function())
+
+
+class ClearSwitch:
+    """Symbol rechts in einem Textfeld mit mehreren Werten: leert es beim Sichern bei allen, ein zweiter Klick nimmt das
+    zurück. Solange Text im Feld steht, gilt der, und das Symbol ist weg."""
+
+    def __init__(self, widget):
+        self.cleared = False
+        self._widget, self._button = widget, None
+        self.holder = None                          # statt widget ins Formular setzen
+        if isinstance(widget, MultiLineEntry):
+            self._button = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.START, focusable=False, margin_top=2,
+                                      margin_end=2, css_classes=["flat", "clear-switch"])
+            self._button.connect("clicked", lambda _b: self.toggle())
+            self.holder = Gtk.Overlay(child=widget)
+            self.holder.add_overlay(self._button)
+            widget.on_changed(self._typed)
+        else:
+            widget.connect("icon-press", lambda _e, _position: self.toggle())
+            widget.connect("changed", lambda _e: self._typed())
+        self._show()
+
+    def toggle(self):
+        self.cleared = not self.cleared
+        self._show()
+
+    def _typed(self):
+        if self._widget.get_text():
+            self.cleared = False
+        self._show()
+
+    def _show(self):
+        self._widget.set_placeholder_text("(wird geleert)" if self.cleared else "(mehrere Werte)")
+        icon = "edit-undo-symbolic" if self.cleared else "edit-clear-symbolic"
+        tip = "Doch nicht leeren" if self.cleared else "Bei allen leeren (erst beim Sichern)"
+        empty = not self._widget.get_text()
+        if self._button is not None:
+            self._button.set_icon_name(icon)
+            self._button.set_tooltip_text(tip)
+            self._button.set_visible(empty)
+        else:
+            end = Gtk.EntryIconPosition.SECONDARY
+            self._widget.set_icon_from_icon_name(end, icon if empty else None)
+            if empty:
+                self._widget.set_icon_tooltip_text(end, tip)
 
 
 class NameList(Gtk.Box):
@@ -238,7 +288,8 @@ class FieldForm(Gtk.Grid):
     """Formular für die Felder eines oder mehrerer gleichartiger Objekte (Tracks oder Exemplare).
 
     Bei mehreren Objekten zeigen Felder mit unterschiedlichen Werten "(mehrere Werte)" bzw. einen
-    unbestimmten Haken; collect() liefert nur die Felder, die der Nutzer geändert hat. Felder mit
+    unbestimmten Haken; collect() liefert nur die Felder, die der Nutzer geändert oder mit dem Symbol im Feld
+    geleert hat (ClearSwitch). Felder mit
     single_only gibt es nur bei einem einzelnen Objekt.
     """
 
@@ -246,6 +297,7 @@ class FieldForm(Gtk.Grid):
         super().__init__(row_spacing=8, column_spacing=12, hexpand=True)
         self._window = window                # Elternfenster für die Dateiauswahl
         self._fields = []                    # (Field, Widget, Ausgangswert)
+        self.clear_switches = {}             # Feldname -> ClearSwitch, nur bei mehreren Werten
         self._choices = {}                   # Feldname -> [(Schlüssel, Beschriftung)]
         known = {}                           # Vorschläge je Feld, siehe suggest.py
         multi = len(objs) > 1
@@ -291,13 +343,14 @@ class FieldForm(Gtk.Grid):
                 initial = "" if mixed else str(value or "")
                 widget.set_text(initial)
                 if mixed:
-                    widget.set_placeholder_text("(mehrere Werte)")
                     widget.set_tooltip_text("Mehrere Werte – leer lassen, um nichts zu ändern")
+                    switch = self.clear_switches[field.name] = ClearSwitch(widget)
+                    holder = switch.holder
             else:
                 widget = Gtk.Entry(hexpand=True, activates_default=True, width_chars=32)
                 if mixed:
                     initial = ""
-                    widget.set_placeholder_text("(mehrere Werte)")
+                    self.clear_switches[field.name] = ClearSwitch(widget)
                 else:
                     initial = self._to_text(field.kind, value)
                     widget.set_text(initial)
@@ -427,7 +480,8 @@ class FieldForm(Gtk.Grid):
                 valid = False
                 continue
             value, canonical = parsed
-            if canonical != initial:
+            switch = self.clear_switches.get(field.name)
+            if canonical != initial or switch is not None and switch.cleared:
                 changes[field.name] = value
         return changes, valid
 

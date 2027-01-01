@@ -39,6 +39,7 @@ button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 /* Dreieck und Platzhalter dafür (der letzte indent) so breit wie das Symbol einer Source: So stehen alle Namen bündig.
    Der erste indent ist der linke Rand aller Zeilen, die übrigen rücken tiefere Ebenen ein. Themen bemaßen das alles
    verschieden */
+.clear-switch {{ min-width: 24px; min-height: 24px; padding: 0; opacity: 0.7; }}
 .navigation-sidebar treeexpander {{ border-spacing: 8px; padding: 0; }}
 .navigation-sidebar treeexpander > expander, .navigation-sidebar treeexpander > indent {{
   min-width: 16px; margin: 0; padding: 0; border: none; -gtk-icon-size: 16px; }}
