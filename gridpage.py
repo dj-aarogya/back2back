@@ -1,8 +1,8 @@
-"""Reiter „Raster und Cues“ im Track-Editor: ansehen, anhören, gemeinsam verschieben, Cues und Loops setzen.
+"""Reiter „Raster und Cues“ im Track-Editor: ansehen, vorhören, gemeinsam verschieben, Cues und Loops setzen.
 
 Gearbeitet wird auf Kopien, erst „Sichern“ im Editor übernimmt sie (changes()). Verschoben werden Raster,
 Cues und Loops zusammen – das braucht es nach einem Wechsel der Audiodatei, wenn die neue etwas früher
-oder später beginnt. Zum Anhören wird ein Ausschnitt dekodiert, mit Klicks auf den Beats gemischt und als
+oder später beginnt. Zum Vorhören wird ein Ausschnitt dekodiert, mit Klicks auf den Beats gemischt und als
 kleine Datei über einen eigenen Player gespielt: So sitzen die Klicks auf das Sample genau.
 """
 import copy
@@ -22,16 +22,18 @@ import numpy as np
 import analysis
 import beatgrid
 import keys
-from deck import LOOP_SIZES, MIN_LOOP_SECONDS
+import shortcuts
+import tips
+from deck import CUE_AT_TOLERANCE, CUE_BUTTON_TOLERANCE, JUMP_EPSILON, LOOP_SIZES, MIN_LOOP_SECONDS
 from deckcontrols import size_label
 from deckpanel import _hex, fmt_time
 from models import HOT_CUE_COLORS, HOT_CUE_COUNT, MEMORY_CUE_COLOR, MEMORY_CUE_COUNT, Cue
 from player import PlayerBar
-from waveform import WaveformView, cue_color, cue_letter
+from waveform import ZOOM_STEP, WaveformView, cue_color, cue_letter, zoom_on_scroll
 
 RATE = 44100
-EXCERPT = 60.0                          # s: so viel wird zum Anhören auf einmal dekodiert
-WINDOWS = (1.0, 2.0, 4.0, 8.0, 16.0)    # Länge des Wellenform-Ausschnitts (s)
+EXCERPT = 60.0                          # s: so viel wird zum Vorhören auf einmal dekodiert
+WINDOW_RANGE = (1.0, 32.0)              # Länge des Wellenform-Ausschnitts (s)
 RESTART_MS = 200                        # nach dem Verschieben: so lange auf weitere Klicks warten
 
 
@@ -48,6 +50,10 @@ def with_clicks(samples, start, grid, rate=RATE):
     return np.clip(out, -1.0, 1.0)
 
 
+def _bpm_text(grid):
+    return f"{grid['bpm']:.2f} BPM".replace(".", ",") if grid else ""
+
+
 class _Item:
     """Ein Cue in Arbeit. `offset`: gemeinsame Verschiebung, für die seine Zeiten gelten."""
 
@@ -60,12 +66,14 @@ class _Item:
 
 class GridPage(Gtk.Box):
     """sound(): (Lautstärke 0–100, stumm) der Decks. on_open(): „Sichern und im Deck öffnen“.
-    snap: neue Cues rasten auf den nächsten Beat ein (umschaltbar)."""
+    snap: neue Cues rasten auf den nächsten Beat ein (umschaltbar). pause_decks(): laufende Decks anhalten,
+    True, wenn eines lief. keys_of(Aktion): Tasten des Hauptfensters, siehe press()."""
 
-    def __init__(self, track, sound, on_open, needs_check=False, snap=True):
+    def __init__(self, track, sound, on_open, needs_check=False, snap=True, pause_decks=lambda: False,
+                 keys_of=shortcuts.default_keys):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=4,
                          margin_start=4, margin_end=12)
-        self._track, self._sound = track, sound
+        self._track, self._sound, self._pause_decks = track, sound, pause_decks
         self._saved_path = track.path or ""
         self._needs_check = needs_check                  # steht unter „Raster prüfen“
         self._base_grid = copy.deepcopy(track.grid)      # unverschoben: Verschieben rechnet immer von hier
@@ -73,13 +81,16 @@ class GridPage(Gtk.Box):
         self._offset = 0.0                               # Verschiebung insgesamt (s)
         self._items = [_Item(cue) for cue in track.cues]
         self.analyzed = False
+        self._bar_set = False                            # „Takt 1 hier“ benutzt
         self._touched = False                            # für die gezeigte Datei angepasst
         self._path = None
         self._busy = False
         self._closed = False
         self._result = None                              # Ergebnis der Analyse von _path
         self._excerpt = None                             # (Anfang, Samples) des dekodierten Ausschnitts
-        self._wanted_at = None                           # Anhören ab hier, sobald dekodiert ist
+        self._wanted_at = None                           # Vorhören ab hier, sobald dekodiert ist
+        self._cue_point = None                           # Ziel der Cue-Taste (s)
+        self._cue_held = None                            # Cue-Taste gehalten: danach zurück hierher
         self._decoding = False
         self._playing_from = 0.0                         # Stelle im Track, an der die Hördatei beginnt
         self._folder, self._files = None, 0
@@ -90,7 +101,7 @@ class GridPage(Gtk.Box):
 
         self._notice = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         text = Gtk.Label(xalign=0, wrap=True, label="Der Track hat eine andere Audiodatei. Beginnt sie früher oder "
-                         "später als die alte, liegen Raster und Cues daneben: anhören und bei Bedarf verschieben.")
+                         "später als die alte, liegen Raster und Cues daneben: vorhören und bei Bedarf verschieben.")
         self._checked = Gtk.CheckButton(label="Geprüft, Raster und Cues passen")
         self._notice.append(text)
         self._notice.append(self._checked)
@@ -102,7 +113,8 @@ class GridPage(Gtk.Box):
         self._detail = WaveformView(detail=True, window=4.0, height=120)
         self._detail.playing = lambda: self._player.mode == "playing"
         self._detail.set_tooltip_text("Ziehen: Wellenform verschieben · Klick links oder rechts der Mitte: "
-                                      "ein Beat zurück oder vor · Rechtsklick: hierhin")
+                                      "ein Beat zurück oder vor · Rechtsklick: hierhin · Mausrad: zoomen")
+        zoom_on_scroll(self._detail, self._zoom)
         for view in (self._overview, self._detail):
             view.connect("seek-requested", lambda _v, t: self._go(t))
             self.append(view)
@@ -110,14 +122,18 @@ class GridPage(Gtk.Box):
         self._detail.connect("scrub-changed", self._on_scrub)
         self._scrubbed = False
 
-        self._listen = self._button("Anhören", self._on_listen, "Ab der Linie in der Mitte abspielen, über "
-                                    "dasselbe Ausgabegerät wie die Decks")
-        self._click = Gtk.CheckButton(label="Klick auf den Beats", active=True)
+        def key(name):
+            return f" ({shortcuts.pretty(keys_of(name)[0])})" if keys_of(name) else ""
+        self._listen = self._button("Vorhören", self._on_listen, "Abspielen; ab der Linie in der Mitte, über "
+                                    "dasselbe Ausgabegerät wie die Decks; laufende Decks halten an" + key("play_pause"))
+        self._click = Gtk.CheckButton(label="Metronom", active=True,
+                                      tooltip_text="Klick auf jedem Beat beim Vorhören; am Taktanfang höher")
+        setattr(self._click, tips.HELP_ATTR, True)       # „Metronom“ sagt schon alles
         self._click.connect("toggled", lambda _b: self._changed(rebuild=False))
         self._time = Gtk.Label(xalign=0, width_chars=9)
         self._time.add_css_class("numeric")
-        self._zoom_in = self._button("+", lambda: self._zoom(-1), "Wellenform vergrößern")
-        self._zoom_out = self._button("−", lambda: self._zoom(1), "Mehr Zeit zeigen")
+        self._zoom_in = self._button("+", lambda: self._zoom(1 / ZOOM_STEP), "Wellenform vergrößern" + key("zoom_in"))
+        self._zoom_out = self._button("−", lambda: self._zoom(ZOOM_STEP), "Mehr Zeit zeigen" + key("zoom_out"))
         self.append(self._row(self._listen, self._click, self._time, Gtk.Box(hexpand=True),
                               self._zoom_out, self._zoom_in))
 
@@ -125,18 +141,22 @@ class GridPage(Gtk.Box):
         self._shift_label.add_css_class("numeric")
         self._shift_buttons = [self._button(label, lambda dt=dt: self._shift(self._offset + dt)) for label, dt in
                                (("−10 ms", -0.010), ("−1 ms", -0.001), ("+1 ms", 0.001), ("+10 ms", 0.010))]
-        self._shift_buttons.append(self._button("Beat hierher", self._beat_here, "Der nächste Beat kommt an die "
-                                                "Linie in der Mitte; alles andere wandert mit"))
-        self._reset = self._button("Zurücksetzen", self._on_reset)
+        self._reset = self._button("Zurücksetzen", self._on_reset, "Alle Änderungen in diesem Reiter verwerfen: Raster, "
+                                   "Analyse, Verschiebung, Cues und Loops wie zuletzt gesichert")
         self.append(Gtk.Label(xalign=0, label="Raster, Cues und Loops gemeinsam verschieben"))
         self.append(self._row(*self._shift_buttons, self._shift_label, Gtk.Box(hexpand=True), self._reset))
 
         self._analyze = self._button("Neu analysieren", self._on_analyze, "Tempo und Raster aus der Datei neu "
                                      "bestimmen; Cues und Loops bleiben, wo sie sind")
+        self._bar = self._button("Takt 1 hier", self._bar_here, "Taktanfang an Abspielposition: das Raster wird so "
+                                 "verschoben, dass genau an der Linie in der Mitte der erste Schlag eines Takts liegt; Cues und Loops bleiben, wo sie sind"
+                                 + key("downbeat"))
         self._open = self._button("Sichern und im Deck öffnen", on_open, "Für die Feinarbeit an Raster, Cues und Loops")
         self._status = Gtk.Label(xalign=0, wrap=True, hexpand=True)
         self._status.add_css_class("dim-label")
-        self.append(self._row(self._analyze, self._open))
+        self._tempo = Gtk.Label(use_markup=True)
+        self._tempo.add_css_class("numeric")
+        self.append(self._row(self._tempo, self._analyze, self._bar, Gtk.Box(hexpand=True), self._open))
         self.append(self._status)
         self._status.set_visible(False)                  # nur mit Text
         self._status.connect("notify::label", lambda label, _p: label.set_visible(bool(label.get_text())))
@@ -144,7 +164,8 @@ class GridPage(Gtk.Box):
         self._kind = Gtk.DropDown.new_from_strings(["Cue"] + [f"Loop, {size_label(s)} Beat{'s' if s > 1 else ''}"
                                                                for s in LOOP_SIZES])
         self._kind.set_tooltip_text("Was die Knöpfe daneben an die Linie in der Mitte setzen")
-        self._memory = self._button("Memory", lambda: self._add(-1), "Memory-Cue oder Memory-Loop an die Linie setzen")
+        self._memory = self._button("Memory", self._on_memory, "Memory-Cue oder Memory-Loop an die Linie "
+                                    "setzen; löschen, wenn die Linie darauf steht" + key("memory_add"))
         self._pads = []
         pads = Gtk.Box()
         pads.add_css_class("linked")
@@ -154,10 +175,14 @@ class GridPage(Gtk.Box):
             pads.append(pad)
             self._pads.append(pad)
         self._snap = Gtk.CheckButton(label="Auf Beat", active=snap, tooltip_text="Neue Cues und Loops rasten auf den "
-                                     "nächsten Beat ein")
+                                     "nächsten Beat ein" + key("snap"))
         self.append(Gtk.Label(xalign=0, label="Cues und Loops setzen"))
         self.append(self._row(self._kind, self._memory, pads, self._snap))
 
+        self._loop_hint = Gtk.Label(xalign=0, wrap=True, label="Loops laufen beim Vorhören nur einmal durch, sie "
+                                    "werden nicht wiederholt.")
+        self._loop_hint.add_css_class("dim-label")
+        self.append(self._loop_hint)
         self._cue_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.append(self._cue_list)
         self._cue_rows = []                              # (_Item, Zeitanzeige, Knöpfe), nach Zeit
@@ -200,7 +225,7 @@ class GridPage(Gtk.Box):
     def changes(self):
         """Geändertes für Track.apply_changes."""
         out = {}
-        if self.analyzed or self._offset and self._base_grid:
+        if self.analyzed or self._bar_set or self._offset and self._base_grid:
             out["grid"] = copy.deepcopy(self.grid)
         if self.cues != self._track.cues:
             out["cues"] = self.cues
@@ -213,7 +238,7 @@ class GridPage(Gtk.Box):
             return
         self._path = path
         self._stop()
-        self._result = self._excerpt = None
+        self._result = self._excerpt = self._cue_point = self._cue_held = None
         self._checked.set_active(False)
         self._touched = False
         marks = bool(self._track.grid or self._track.cues)
@@ -242,7 +267,7 @@ class GridPage(Gtk.Box):
         first = min((c.start for c in self.cues), default=None)
         if first is None:
             first = beatgrid.nearest_beat(self.grid, 0.0)[0] if self.grid else 0.0
-        self._go(max(0.0, first))
+        self._go_cue(max(0.0, first))
         self._sensitive()
 
     def _decode(self, then=None):
@@ -290,17 +315,25 @@ class GridPage(Gtk.Box):
 
     # ---------- Verschieben, Analyse ----------
     def _shift(self, offset):
+        if self._cue_point is not None:
+            self._cue_point = max(0.0, self._cue_point + offset - self._offset)
         self._offset = round(offset, 4)
         self._changed()
 
-    def _beat_here(self):
-        beat = beatgrid.nearest_beat(self.grid, self.time())
-        if beat is not None:
-            self._shift(self._offset + self.time() - beat[0])
+    def _bpm(self):
+        """Tempo für ein neues Raster: das des Tracks, sonst das der Analyse; None, wenn keines bekannt ist."""
+        return self._track.bpm or (self._result or {}).get("bpm")
+
+    def _bar_here(self):
+        """Wie „Takt 1 hier“ im Deck."""
+        grid, now = self.grid, self.time()
+        self._base_grid = beatgrid.with_downbeat_exactly(grid, now) if grid else beatgrid.make_constant(self._bpm(), now)
+        self._base_offset, self._bar_set = self._offset, True
+        self._changed()
 
     def _on_reset(self):
         self._base_grid, self._base_offset = copy.deepcopy(self._track.grid), 0.0
-        self.analyzed, self._offset = False, 0.0
+        self.analyzed, self._bar_set, self._offset = False, False, 0.0
         self._items = [_Item(cue) for cue in self._track.cues]
         self._build_cues()
         self._status.set_text("")
@@ -325,12 +358,12 @@ class GridPage(Gtk.Box):
             if bar is not None:
                 grid = beatgrid.with_downbeat_at(grid, bar)
         self._base_grid, self._base_offset, self.analyzed = grid, self._offset, True
-        self._status.set_text(f"Analyse: {result['bpm']:.2f} BPM. Bitte anhören; Tempo und Takt lassen sich im Deck "
+        self._status.set_text(f"Analyse: {_bpm_text(result)}. Bitte vorhören; Tempo und Takt lassen sich im Deck "
                               "unter „Details“ ändern.")
         self._changed()
 
     def _changed(self, rebuild=True):
-        """Raster oder Cues haben sich geändert: neu zeigen; läuft das Anhören, geht es damit weiter."""
+        """Raster oder Cues haben sich geändert: neu zeigen; läuft das Vorhören, geht es damit weiter."""
         if rebuild:
             self._touched = True
             self._refresh()
@@ -345,7 +378,7 @@ class GridPage(Gtk.Box):
             self._play(self.time())
         return GLib.SOURCE_REMOVE
 
-    # ---------- Stelle und Anhören ----------
+    # ---------- Stelle und Vorhören ----------
     def time(self):
         if self._player.mode == "playing":
             return self._playing_from + self._player.position()
@@ -356,6 +389,11 @@ class GridPage(Gtk.Box):
         if self._player.mode == "playing" or self._wanted_at is not None:
             self._play(seconds)
         self._place(seconds)
+
+    def _go_cue(self, seconds):
+        """Zu einem Cue; die Cue-Taste führt danach hierher zurück."""
+        self._cue_point = seconds
+        self._go(seconds)
 
     def _place(self, seconds):
         self._detail.set_position(seconds)
@@ -377,21 +415,87 @@ class GridPage(Gtk.Box):
         elif self._scrubbed:
             self._play(self._detail.position)
 
-    def _zoom(self, step):
-        at = WINDOWS.index(self._detail.window) + step
-        if 0 <= at < len(WINDOWS):
-            self._detail.set_window(WINDOWS[at])
-            self._place(self.time())
+    def _zoom(self, factor):
+        """factor > 1: mehr Zeit sehen, < 1: vergrößern."""
+        low, high = WINDOW_RANGE
+        self._detail.set_window(max(low, min(high, self._detail.window * factor)))
+        self._place(self.time())
         self._sensitive()
 
     def _on_listen(self):
         if self._player.mode == "playing" or self._wanted_at is not None:
             self._stop()
         else:
+            self._pause_decks()
             self._play(self._detail.position)
 
+    # ---------- Tasten ----------
+    def press(self, name, key):
+        """Kürzel des Decks, soweit sie hier dasselbe tun; name: Aktion aus shortcuts.SHORTCUTS."""
+        if self._overview.waveform is None:
+            return
+        if name == "play_pause" and self._cue_held is not None:
+            self._cue_held = None                        # zur Cue-Taste gedrückt: es läuft nach dem Loslassen weiter
+        elif name == "play_pause":
+            # Lief ein Deck, hält die Taste nur das an: Vielleicht war es gemeint
+            if self._pause_decks():
+                self._status.set_text("Deck angehalten. Noch einmal: vorhören.")
+            else:
+                self._on_listen()
+        elif name in ("beat_back", "beat_forward", "bar_back", "bar_forward"):
+            self._on_step(None, 1 if name.endswith("forward") else -1, name.startswith("bar"))
+        elif name in ("zoom_in", "zoom_out"):
+            self._zoom(ZOOM_STEP if name == "zoom_out" else 1 / ZOOM_STEP)
+        elif name == "downbeat" and self._bar.get_sensitive():
+            self._bar_here()
+        elif name == "snap" and self._snap.get_sensitive():
+            self._snap.set_active(not self._snap.get_active())
+        elif name == "memory_add":
+            self._on_memory()
+        elif name in ("memory_prev", "memory_next"):
+            now, starts = self.time(), sorted(cue.start for cue in self.cues if cue.slot < 0)
+            if name == "memory_next":
+                target = next((t for t in starts if t > now + JUMP_EPSILON), None)
+            else:
+                target = next((t for t in reversed(starts) if t < now - JUMP_EPSILON), None)
+            if target is not None:
+                self._go_cue(target)
+        elif name == "hot_cue":
+            self._on_pad(int(key) - 1)
+        elif name == "hot_cue_delete":
+            item = next((i for i in self._items if i.cue.slot == int(key[-1]) - 1), None)
+            if item is not None:
+                self._delete(item)
+
+    def cue_press(self):
+        """Cue-Taste wie im Deck. Beim Vorhören: anhalten und zurück zum Cue. Auf einem Cue: vorhören, solange sie
+        gehalten wird. Sonst wird die Linie zum Cue-Punkt (nur gemerkt; einen Memory-Cue setzt M)."""
+        if self._overview.waveform is None:
+            return
+        if self._player.mode == "playing" or self._wanted_at is not None:
+            self._stop()
+            self._go_cue(self._cue_point or 0.0)
+            return
+        now, points = self.time(), [cue.start for cue in self.cues]
+        if self._cue_point is not None:
+            points.insert(0, self._cue_point)
+        start = next((t for t in points if abs(t - now) < CUE_BUTTON_TOLERANCE), None)
+        if start is None:
+            self._go_cue(self._here())
+        elif self._pause_decks():
+            self._status.set_text("Deck angehalten. Noch einmal: vorhören.")
+        else:
+            self._cue_point = self._cue_held = start
+            self._play(start)
+
+    def cue_release(self):
+        start, self._cue_held = self._cue_held, None
+        if start is not None:
+            self._stop()
+            self._go(start)
+
     def _play(self, seconds):
-        """Ab dieser Stelle anhören; fehlt der Ausschnitt noch, wird er erst dekodiert."""
+        """Ab dieser Stelle vorhören; fehlt der Ausschnitt noch, wird er erst dekodiert."""
         end = self._detail.duration
         if end and seconds >= end - 0.05:
             seconds = 0.0
@@ -423,7 +527,7 @@ class GridPage(Gtk.Box):
                 self._stop()
             elif error is not None:
                 self._stop()
-                self._status.set_text(f"Anhören nicht möglich: {error}")
+                self._status.set_text(f"Vorhören nicht möglich: {error}")
             else:
                 self._excerpt = (seconds, samples)
                 if wanted == seconds:                    # auch wenn die Datei kurz danach endet
@@ -455,7 +559,7 @@ class GridPage(Gtk.Box):
         self._player.set_volume(volume)
         self._player.set_muted(muted)
         self._playing_from = start + first / RATE
-        self._player.play_track(SimpleNamespace(path=path, artist="", title="Anhören", duration=len(samples) / RATE,
+        self._player.play_track(SimpleNamespace(path=path, artist="", title="Vorhören", duration=len(samples) / RATE,
                                                 cover_path=lambda: None))
         self._remove_file(self._files - 1)
         self._sensitive()
@@ -468,7 +572,7 @@ class GridPage(Gtk.Box):
             pass
 
     def _stop(self):
-        """Anhören beenden; die Linie bleibt, wo sie gerade ist."""
+        """Vorhören beenden; die Linie bleibt, wo sie gerade ist."""
         self._wanted_at = None
         if self._restart_id:
             GLib.source_remove(self._restart_id)
@@ -504,35 +608,39 @@ class GridPage(Gtk.Box):
     # ---------- Anzeige ----------
     def _sensitive(self):
         ready = self._overview.waveform is not None
-        self._listen.set_label("Anhalten" if self._player.mode == "playing" or self._wanted_at is not None else "Anhören")
+        self._listen.set_label("Anhalten" if self._player.mode == "playing" or self._wanted_at is not None else "Vorhören")
         self._listen.set_sensitive(ready)
         self._click.set_sensitive(bool(self._base_grid))
         for button in self._shift_buttons:
             button.set_sensitive(bool(self._base_grid or self._items))
-        self._shift_buttons[-1].set_sensitive(ready and bool(self._base_grid))
+        self._bar.set_sensitive(ready and bool(self._base_grid or self._bpm()))
         for _item, _label, buttons in self._cue_rows:
             for button in buttons:
                 button.set_sensitive(ready)
-        self._memory.set_sensitive(ready and sum(i.cue.slot < 0 for i in self._items) < MEMORY_CUE_COUNT)
+        self._memory.set_sensitive(ready)
         for pad in self._pads:
             pad.set_sensitive(ready)
         self._snap.set_sensitive(bool(self._base_grid))
-        self._reset.set_sensitive(bool(self._offset) or self.analyzed or self.cues != self._track.cues)
+        self._reset.set_sensitive(bool(self._offset) or self.analyzed or self._bar_set or self.cues != self._track.cues)
         self._analyze.set_sensitive(ready and not self._busy)
         self._open.set_sensitive(bool(self._path) and os.path.isfile(self._path))
-        self._zoom_in.set_sensitive(self._detail.window > WINDOWS[0])
-        self._zoom_out.set_sensitive(self._detail.window < WINDOWS[-1])
+        self._zoom_in.set_sensitive(self._detail.window > WINDOW_RANGE[0])
+        self._zoom_out.set_sensitive(self._detail.window < WINDOW_RANGE[1])
 
     def _refresh(self):
         grid, cues, track = self.grid, self.cues, self._track
         for view in (self._overview, self._detail):
             view.set_grid(grid)
             view.set_cues(cues)
-        tempo = "Kein Raster" if not grid else (f"{grid['bpm']:.2f} BPM".replace(".", ",")
+        tempo = "Kein Raster" if not grid else (_bpm_text(grid)
                                                + (" (dynamisches Raster)" if beatgrid.is_dynamic(grid) else ""))
         key = keys.convert(track.musical_key) if track.musical_key else ""
         self._info.set_text(" · ".join(x for x in (tempo, f"Tonart {key}" if key else "",
                                                    f"{len(cues)} Cues und Loops" if len(cues) != 1 else "1 Cue") if x))
+        old = _bpm_text(self._track.grid)
+        self._tempo.set_markup(f"<b>{_bpm_text(grid) or 'Kein Raster'}</b>"
+                               + (f"  vorher {old}" if old and old != _bpm_text(grid) else ""))
+        self._loop_hint.set_visible(any(cue.kind == "loop" for cue in cues))
         ms = self._offset * 1000
         self._shift_label.set_text(f"{ms:+.0f} ms".replace("-", "−") if self._offset else "0 ms")
         for item, label, _buttons in self._cue_rows:
@@ -568,7 +676,7 @@ class GridPage(Gtk.Box):
             name = Gtk.Entry(text=cue.name, hexpand=True, width_chars=6,
                              placeholder_text="Loop" if cue.kind == "loop" else "Cue")
             name.connect("changed", lambda entry, i=item: self._rename(i, entry.get_text()))
-            buttons = [self._icon("go-jump-symbolic", "Hinspringen", lambda i=item: self._go(i.at(self._offset).start)),
+            buttons = [self._icon("go-jump-symbolic", "Hinspringen", lambda i=item: self._go_cue(i.at(self._offset).start)),
                        self._icon("mark-location-symbolic", "Nur diesen an die Linie setzen",
                                   lambda i=item: self._move(i)),
                        self._button("Alles hierher", lambda i=item: self._cue_here(i), "Raster, Cues und Loops so "
@@ -597,20 +705,25 @@ class GridPage(Gtk.Box):
             now = max(0.0, beatgrid.nearest_beat(self.grid, now)[0])
         return round(now, 3)
 
+    def _loop_end(self, start):
+        """Ende des links gewählten Loops ab start; None, wenn dort „Cue“ steht."""
+        choice, grid = self._kind.get_selected(), self.grid
+        if not choice:
+            return None
+        beats = LOOP_SIZES[choice - 1]
+        if grid and beats >= 1:
+            return round(beatgrid.time_after_beats(grid, start, beats), 3)
+        return round(start + beats * (beatgrid.period_at(grid, start) if grid else 0.5), 3)      # ohne Raster: 120 BPM
+
     def _add(self, slot):
         """An der Linie setzen, was links gewählt ist; slot -1 = Memory."""
-        start, end, choice = self._here(), None, self._kind.get_selected()
-        if choice:
-            beats, grid = LOOP_SIZES[choice - 1], self.grid
-            if grid and beats >= 1:
-                end = beatgrid.time_after_beats(grid, start, beats)
-            else:                                        # ohne Raster wie im Deck: 120 BPM
-                end = start + beats * (beatgrid.period_at(grid, start) if grid else 0.5)
-            end = round(end, 3)
+        start = self._here()
+        end = self._loop_end(start)
+        if end is not None:
             if self._detail.duration and end > self._detail.duration:
                 self._status.set_text("Der Loop reicht über das Ende des Tracks hinaus.")
                 return
-        kind = "loop" if choice else "cue"
+        kind = "cue" if end is None else "loop"
         if slot < 0 and any(c.slot < 0 and c.kind == kind and abs(c.start - start) < MIN_LOOP_SECONDS
                             and (end is None or abs(c.end - end) < MIN_LOOP_SECONDS) for c in self.cues):
             self._status.set_text("Hier liegt schon ein Memory-Cue.")
@@ -620,12 +733,31 @@ class GridPage(Gtk.Box):
         self._items.append(_Item(Cue(kind=kind, slot=slot, start=start, end=end, color=color), self._offset))
         self._cues_changed()
 
+    def _on_memory(self):
+        """Wie im Deck: Steht die Linie auf einem Memory-Cue, wird er gelöscht, sonst einer gesetzt. Ist links ein Loop
+        gewählt, zählt nur ein gleich langer."""
+        if self._player.mode != "playing" and self._wanted_at is None:
+            now, end = self.time(), self._loop_end(self._here())
+            there = [i for i in self._items if i.cue.slot < 0
+                     and abs(i.at(self._offset).start - now) < CUE_AT_TOLERANCE]
+            if end is not None:
+                there = [i for i in there if i.cue.end is not None
+                         and abs(i.at(self._offset).end - end) < CUE_AT_TOLERANCE]
+            if there:
+                self._status.set_text("")
+                self._delete(min(there, key=lambda i: i.cue.kind == "loop"))       # zuerst der Cue, dann ein Loop
+                return
+        if sum(i.cue.slot < 0 for i in self._items) >= MEMORY_CUE_COUNT:
+            self._status.set_text(f"Mehr als {MEMORY_CUE_COUNT} Memory-Cues gehen nicht.")
+            return
+        self._add(-1)
+
     def _on_pad(self, slot):
         item = next((i for i in self._items if i.cue.slot == slot), None)
         if item is None:
             self._add(slot)
         else:
-            self._go(item.at(self._offset).start)
+            self._go_cue(item.at(self._offset).start)
 
     def _delete(self, item):
         self._items.remove(item)

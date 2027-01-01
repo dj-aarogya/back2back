@@ -8,6 +8,7 @@ Listen je Quelle; sie bleiben auf diesem Gerät) und Einstellungen. Die Gruppen 
 import json
 import os
 import threading
+import time
 
 from gi.repository import GLib
 
@@ -21,6 +22,9 @@ TRACK_FIELDS = ("title", "artist", "album", "genre", "number", "duration",
                 "path", "date_added", "bpm", "musical_key",
                 "album_artist", "artists", "disc", "compilation", "favorite", "origin",
                 "itunes_id", "rekordbox_id", "rating", "color", "year", "isrc", "comment", "tags", "cover")
+
+
+PAUSE = 0.002            # s Pause je Stück beim Schreiben im Hintergrund
 
 
 def user_data_dir():
@@ -67,7 +71,7 @@ def _plain(value):
     if isinstance(value, dict):
         return {k: _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_plain(v) for v in value]
+        return list(value) if smooth.flat(value) else [_plain(v) for v in value]
     return value
 
 
@@ -89,13 +93,12 @@ def snapshot(library, sidebar, settings=None):
     }
 
 
-def write(path, data):
+def write(path, data, pause=lambda: None):
     """Schreibt atomar (erst in eine temporäre Datei, dann umbenennen). Kompakt, ohne Einrückung:
-    etwa halb so groß und deutlich schneller als eingerückt."""
-    text = smooth.dump_json(data)
+    etwa halb so groß und deutlich schneller als eingerückt. `data` ist danach leer (smooth.write_json)."""
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    with open(tmp, "wb") as fh:
+        smooth.write_json(fh, data, pause)
     os.replace(tmp, path)
 
 
@@ -104,6 +107,7 @@ def save(path, library, sidebar, settings=None):
     data = snapshot(library, sidebar, settings)
     background.wait()
     write(path, data)
+    background.error = None                # ein früherer Fehler im Hintergrund ist damit erledigt
 
 
 class BackgroundSaver:
@@ -114,6 +118,7 @@ class BackgroundSaver:
         self._lock = threading.Lock()
         self._next = None                  # (Pfad, Daten) oder None
         self._thread = None
+        self._hurry = False
         self.error = None                  # letzter Fehler (OSError) oder None
 
     def save(self, path, data):
@@ -130,15 +135,35 @@ class BackgroundSaver:
                 if job is None:
                     self._thread = None
                     return
+            path, data = job
+            del job                            # sonst hielte es die Daten bis zum Schluss fest
             try:
-                write(*job)
+                write(path, data, self._pause)
                 self.error = None
             except OSError as err:
                 self.error = err
                 print("Speichern fehlgeschlagen:", err)
 
+    def _pause(self):
+        if not self._hurry:
+            time.sleep(PAUSE)
+
     def wait(self):
         """Bis alles geschrieben ist (vor sofortigem Speichern, Sicherung und Beenden)."""
+        self._hurry = True                 # jetzt wartet jemand darauf
+        try:
+            self._wait()
+        finally:
+            self._hurry = False
+
+    def finish(self):
+        """Aus einem anderen Thread: warten, bis alles geschrieben ist; wirft den Fehler (OSError), wenn es nicht
+        ging. Der Hauptthread läuft dabei weiter, auch wenn die Festplatte lange braucht."""
+        self._wait()
+        if self.error is not None:
+            raise self.error
+
+    def _wait(self):
         while True:
             with self._lock:
                 thread = self._thread

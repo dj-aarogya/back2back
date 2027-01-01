@@ -127,10 +127,11 @@ class Deck:
         return first if first is not None else 0.0
 
     def snap_time(self, t):
-        """Auf den nächsten Beat einrasten (falls eingeschaltet und ein Raster vorhanden ist)."""
+        """Auf den nächsten Beat einrasten (falls eingeschaltet und ein Raster vorhanden ist). Liegt der vor dem Anfang
+        der Datei, dann auf den Anfang: Davor lässt sich nichts abspielen."""
         grid = self.grid
         if self.snap and grid:
-            return round(beatgrid.nearest_beat(grid, t)[0], 3)
+            return round(max(0.0, beatgrid.nearest_beat(grid, t)[0]), 3)
         return round(t, 3)
 
     # ---------- Rückgängig ----------
@@ -237,25 +238,17 @@ class Deck:
             self.track.grid = beatgrid.normalize(beatgrid.shifted(self.grid, seconds))
             self._done()
 
-    def beat_here(self, default_bpm=120.0):
-        """Raster so legen, dass an der Abspielposition ein Beat liegt."""
+    def downbeat_here(self, default_bpm=None):
+        """Das Raster so verschieben, dass genau an der Abspielposition ein Takt beginnt. Ohne Raster entsteht
+        eines mit default_bpm (sonst dem Tempo des Tracks oder 120)."""
         if not self.track:
             return
-        base = self.grid or {"bpm": default_bpm, "offset": 0.0, "downbeat": 0}
         self._begin()
-        self.track.grid = beatgrid.with_beat_at(base, self.time())
-        self._done()
-
-    def downbeat_here(self):
-        """Taktanfang an der Abspielposition. Mit Einrasten wird der nächste Beat zum Taktanfang;
-        ohne Einrasten wird das Raster so verschoben, dass genau hier der erste Beat liegt."""
         if self.grid:
-            self._begin()
-            if self.snap:
-                self.track.grid = beatgrid.with_downbeat_at(self.grid, self.time())
-            else:
-                self.track.grid = beatgrid.with_downbeat_exactly(self.grid, self.time())
-            self._done()
+            self.track.grid = beatgrid.with_downbeat_exactly(self.grid, self.time())
+        else:
+            self.track.grid = beatgrid.make_constant(default_bpm or self.track.bpm or 120.0, self.time())
+        self._done()
 
     def clear_grid(self):
         if self.grid:

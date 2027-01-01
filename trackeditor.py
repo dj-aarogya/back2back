@@ -5,7 +5,7 @@ from collections import namedtuple
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gdk, Gio, GLib
+from gi.repository import Gtk, Gdk, Gio, GLib, Pango
 
 import beatgrid
 import coverinput
@@ -82,7 +82,8 @@ HINTS = {
     "number": "Auch Text ist möglich, z. B. A2",
     "key": "z. B. Am, F#, 8A oder 1m – wird im eingestellten Tonart-Format gespeichert",
     "media_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
-    "position": "Stelle auf dieser Ausgabe, z. B. A1; steht in der Spalte „Position“ und auf Etiketten",
+    "position": "Stelle auf dieser Ausgabe, z. B. A1; steht in der Spalte „Nr.“ und auf Etiketten. Leer gilt die "
+                "Track-Nr. Für eine ganze Platte: Rechtsklick im Inventar → Positionen eintragen …",
     "sleeve_condition": "z. B. Goldmine-Skala: M, NM, VG+, VG, G+, G, F, P",
     "date_gone": "Wann verkauft oder abgegeben, " + DATE_HINT,
 }
@@ -107,24 +108,21 @@ def _money(value):
 
 
 def copy_summary(copy):
-    """Eine Zeile für die Exemplarliste, z. B. "Vinyl · Im Besitz · 2022-11-05 · 25,00 €"."""
-    parts = [FORMAT_LABELS.get(copy.format, copy.format),
-             STATUS_LABELS.get(copy.status, copy.status)]
-    if copy.date_purchased:
-        parts.append(copy.date_purchased)
-    if copy.price is not None:
-        parts.append(f"{_money(copy.price)} €")
-    return " · ".join(parts)
+    """Zwei Zeilen für die Exemplarliste: „Vinyl · Im Besitz“ und „R&S · RS 95 · 2022-11-05 · 25,00 €“."""
+    title = f"{FORMAT_LABELS.get(copy.format, copy.format)} · {STATUS_LABELS.get(copy.status, copy.status)}"
+    price = f"{_money(copy.price)} €" if copy.price is not None else ""
+    return title, " · ".join(filter(None, (copy.label, copy.catalog_number, copy.date_purchased, price)))
 
 
 class MultiLineEntry(Gtk.ScrolledWindow):
-    """Mehrzeiliges Textfeld mit der Schnittstelle eines Gtk.Entry (get_text/set_text)."""
+    """Mehrzeiliges Textfeld mit der Schnittstelle eines Gtk.Entry (get_text/set_text/set_placeholder_text)."""
     def __init__(self):
         super().__init__(hexpand=True, has_frame=True, min_content_height=64,
                          hscrollbar_policy=Gtk.PolicyType.NEVER)
         self._view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False,
                                   top_margin=4, bottom_margin=4, left_margin=6, right_margin=6)
         self.set_child(self._view)
+        self.placeholder = None
 
     def get_text(self):
         buffer = self._view.get_buffer()
@@ -132,6 +130,64 @@ class MultiLineEntry(Gtk.ScrolledWindow):
 
     def set_text(self, text):
         self._view.get_buffer().set_text(text or "")
+
+    def set_placeholder_text(self, text):
+        """Hinweis im leeren Feld; Gtk.TextView kennt das nicht von selbst."""
+        if self.placeholder is None:
+            self.placeholder = Gtk.Label(can_target=False, margin_start=6, css_classes=["dim-label"])
+            self._view.add_overlay(self.placeholder, 0, 0)
+            buffer = self._view.get_buffer()
+            self.on_changed(lambda: self.placeholder.set_visible(buffer.get_char_count() == 0))
+            self.placeholder.set_visible(buffer.get_char_count() == 0)
+        self.placeholder.set_label(text)
+
+    def on_changed(self, function):
+        self._view.get_buffer().connect("changed", lambda _b: function())
+
+
+class ClearSwitch:
+    """Symbol rechts in einem Textfeld mit mehreren Werten: leert es beim Sichern bei allen, ein zweiter Klick nimmt das
+    zurück. Solange Text im Feld steht, gilt der, und das Symbol ist weg."""
+
+    def __init__(self, widget):
+        self.cleared = False
+        self._widget, self._button = widget, None
+        self.holder = None                          # statt widget ins Formular setzen
+        if isinstance(widget, MultiLineEntry):
+            self._button = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.START, focusable=False, margin_top=2,
+                                      margin_end=2, css_classes=["flat", "clear-switch"])
+            self._button.connect("clicked", lambda _b: self.toggle())
+            self.holder = Gtk.Overlay(child=widget)
+            self.holder.add_overlay(self._button)
+            widget.on_changed(self._typed)
+        else:
+            widget.connect("icon-press", lambda _e, _position: self.toggle())
+            widget.connect("changed", lambda _e: self._typed())
+        self._show()
+
+    def toggle(self):
+        self.cleared = not self.cleared
+        self._show()
+
+    def _typed(self):
+        if self._widget.get_text():
+            self.cleared = False
+        self._show()
+
+    def _show(self):
+        self._widget.set_placeholder_text("(wird geleert)" if self.cleared else "(mehrere Werte)")
+        icon = "edit-undo-symbolic" if self.cleared else "edit-clear-symbolic"
+        tip = "Doch nicht leeren" if self.cleared else "Bei allen leeren (erst beim Sichern)"
+        empty = not self._widget.get_text()
+        if self._button is not None:
+            self._button.set_icon_name(icon)
+            self._button.set_tooltip_text(tip)
+            self._button.set_visible(empty)
+        else:
+            end = Gtk.EntryIconPosition.SECONDARY
+            self._widget.set_icon_from_icon_name(end, icon if empty else None)
+            if empty:
+                self._widget.set_icon_tooltip_text(end, tip)
 
 
 class NameList(Gtk.Box):
@@ -232,7 +288,8 @@ class FieldForm(Gtk.Grid):
     """Formular für die Felder eines oder mehrerer gleichartiger Objekte (Tracks oder Exemplare).
 
     Bei mehreren Objekten zeigen Felder mit unterschiedlichen Werten "(mehrere Werte)" bzw. einen
-    unbestimmten Haken; collect() liefert nur die Felder, die der Nutzer geändert hat. Felder mit
+    unbestimmten Haken; collect() liefert nur die Felder, die der Nutzer geändert oder mit dem Symbol im Feld
+    geleert hat (ClearSwitch). Felder mit
     single_only gibt es nur bei einem einzelnen Objekt.
     """
 
@@ -240,6 +297,7 @@ class FieldForm(Gtk.Grid):
         super().__init__(row_spacing=8, column_spacing=12, hexpand=True)
         self._window = window                # Elternfenster für die Dateiauswahl
         self._fields = []                    # (Field, Widget, Ausgangswert)
+        self.clear_switches = {}             # Feldname -> ClearSwitch, nur bei mehreren Werten
         self._choices = {}                   # Feldname -> [(Schlüssel, Beschriftung)]
         known = {}                           # Vorschläge je Feld, siehe suggest.py
         multi = len(objs) > 1
@@ -286,11 +344,13 @@ class FieldForm(Gtk.Grid):
                 widget.set_text(initial)
                 if mixed:
                     widget.set_tooltip_text("Mehrere Werte – leer lassen, um nichts zu ändern")
+                    switch = self.clear_switches[field.name] = ClearSwitch(widget)
+                    holder = switch.holder
             else:
                 widget = Gtk.Entry(hexpand=True, activates_default=True, width_chars=32)
                 if mixed:
                     initial = ""
-                    widget.set_placeholder_text("(mehrere Werte)")
+                    self.clear_switches[field.name] = ClearSwitch(widget)
                 else:
                     initial = self._to_text(field.kind, value)
                     widget.set_text(initial)
@@ -420,7 +480,8 @@ class FieldForm(Gtk.Grid):
                 valid = False
                 continue
             value, canonical = parsed
-            if canonical != initial:
+            switch = self.clear_switches.get(field.name)
+            if canonical != initial or switch is not None and switch.cleared:
                 changes[field.name] = value
         return changes, valid
 
@@ -433,6 +494,9 @@ class FieldForm(Gtk.Grid):
         for field, widget, _i in self._fields:
             if field.name == name:
                 widget.grab_focus()
+
+    def widget(self, name):
+        return next(widget for field, widget, _initial in self._fields if field.name == name)
 
     def text(self, name):
         """Eingetragener Text eines Feldes."""
@@ -483,9 +547,10 @@ def _scrolled(child, parent, reserve):
                               max_content_height=_available_height(parent, reserve))
 
 
-def _wrap_dialog(window, content, on_ok, start=None):
+def _wrap_dialog(window, content, on_ok, start=None, on_apply=None):
     """Setzt Inhalt plus Schaltflächen (Abbrechen/Sichern) und Escape-Taste in ein Fenster.
-    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter)."""
+    start: ein Widget links in der Zeile der Schaltflächen (z. B. der Expertenschalter).
+    on_apply: Knopf „Übernehmen“, der sichert und das Fenster offen lässt; True = übernommen."""
     cancel = Gtk.Button(label="Abbrechen")
     cancel.connect("clicked", lambda b: window.close())
     ok = Gtk.Button(label="Sichern")
@@ -495,7 +560,29 @@ def _wrap_dialog(window, content, on_ok, start=None):
     if start is not None:
         buttons.append(start)
     buttons.append(Gtk.Box(hexpand=True))
-    buttons.append(cancel)
+    if on_apply is not None:
+        done = Gtk.Label(label="Übernommen", css_classes=["dim-label"], opacity=0)      # Platz ist immer frei
+        timer = [0]
+
+        def hide():
+            timer[0] = 0
+            done.set_opacity(0)
+            return GLib.SOURCE_REMOVE
+
+        def apply(_button):
+            if timer[0]:
+                GLib.source_remove(timer[0])
+                hide()
+            if on_apply():
+                done.set_opacity(1)
+                timer[0] = GLib.timeout_add(2500, hide)
+        take = Gtk.Button(label="Übernehmen", tooltip_text="Sichern und das Fenster offen lassen")
+        take.connect("clicked", apply)
+        buttons.append(done)
+        buttons.append(cancel)
+        buttons.append(take)
+    else:
+        buttons.append(cancel)
     buttons.append(ok)
 
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
@@ -525,30 +612,17 @@ def _show_error(window, message, detail=""):
     dialog.show(window)
 
 
-class CopyEditor(Gtk.Window):
-    """Bearbeitet ein einzelnes Exemplar. on_apply(changes) bekommt die geänderten Felder."""
-
-    def __init__(self, parent, copy, on_apply, title="Exemplar"):
-        super().__init__(title=title, transient_for=parent, modal=True)
-        self.set_default_size(640, -1)
-        self._on_apply = on_apply
-        self._form = FieldForm(COPY_FIELDS, [copy], self)
-        _wrap_dialog(self, _scrolled(self._form, parent, 180), self._on_ok)
-
-    def _on_ok(self):
-        changes, valid = self._form.collect()
-        if not valid:
-            return
-        self.close()
-        self._on_apply(changes)
+def number_hint(number):
+    """Grau im leeren Feld „Position“: was dann gilt."""
+    return f"wie Track-Nr.: {number.strip()}" if number.strip() else "z. B. A1"
 
 
 class TrackEditor(Gtk.Window):
     """Bearbeitet einen oder mehrere Tracks.
 
-    Ein Track: Reiter "Track" (mit Cover) und "Exemplare" (Liste mit Hinzufügen/Bearbeiten/
-    Entfernen und Umsortieren). Mehrere Tracks: Reiter "Track" und "Exemplare"; Änderungen
-    dort gelten für alle Exemplare des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
+    Ein Track: Reiter "Track" (mit Cover) und "Exemplare" (Liste, daneben das
+    Formular des markierten). Mehrere Tracks: dieselben Reiter, ein Cover gilt für genau diese Tracks; Änderungen
+    unter "Exemplare" gelten für alle des gewählten Formats und Status. Beim Sichern wird on_apply(changes) aufgerufen
     (Schlüssel wie bei Track.apply_changes: Track-Felder, "copies" oder "matching_copies"; bei neuen
     Tracks auch leer). Ein neu gewähltes Cover gilt für das Album: Im verwalteten Basis-Pfad
     `cover_base` wird es zur cover.png neben der Audiodatei, sonst kommt es in die eigene Ablage (Schlüssel
@@ -566,7 +640,8 @@ class TrackEditor(Gtk.Window):
     """
 
     def __init__(self, parent, tracks, on_apply, title=None, sound=None, needs_check=lambda _track: False,
-                 show_grid=False, cover_base="", siblings=None, on_step=None, snap=True):
+                 show_grid=False, cover_base="", siblings=None, on_step=None, snap=True,
+                 pause_decks=lambda: False, keys_of=shortcuts.default_keys):
         multi = len(tracks) > 1
         if title is None:
             title = f"{len(tracks)} Tracks bearbeiten" if multi else "Eigenschaften"
@@ -575,6 +650,7 @@ class TrackEditor(Gtk.Window):
         self._parent, self._multi = parent, multi
         self._on_apply, self._on_step = on_apply, on_step
         self._sound, self._needs_check, self._snap = sound, needs_check, snap
+        self._pause_decks, self._keys_of = pause_decks, keys_of
         self._cover_base = cover_base
         self._siblings, self._index = siblings or ([], 0)
         self.stepping = False
@@ -583,8 +659,15 @@ class TrackEditor(Gtk.Window):
         self._show(tracks, show_grid)
 
         self.connect("close-request", lambda _w: self._close_grid_page())
-        if not multi:
-            coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
+        if sound is not None and not multi:              # beim Blättern ist es jeweils ein anderer Reiter
+            names = ("play_pause", "memory_add", "memory_prev", "memory_next", "hot_cue", "hot_cue_delete", "beat_back",
+                     "beat_forward", "bar_back", "bar_forward", "downbeat", "snap", "zoom_in", "zoom_out")
+            actions = {name: lambda key, name=name: self._grid_page.press(name, key) for name in names}
+            actions["cue_button"] = (lambda _key: self._grid_page.cue_press(),
+                                     lambda: self._grid_page is not None and self._grid_page.cue_release())
+            shortcuts.attach(self, keys_of, actions,
+                             lambda: self._grid_page is not None and self._grid_page.get_mapped())
+        coverinput.add_paste_key(self, shortcuts.primary("v"), self._paste_cover)
         _wrap_dialog(self, self._holder, self._on_ok, start=self._build_steps() if len(self._siblings) > 1 else None)
 
     def _show(self, tracks, show_grid=False):
@@ -598,19 +681,18 @@ class TrackEditor(Gtk.Window):
         self._form = FieldForm(TRACK_FIELDS, tracks, self)
         notebook = self._notebook = Gtk.Notebook(hexpand=True)
         reserve = 220                        # Titelleiste, Reiter, Schaltflächen, Ränder, Leisten
-        if multi:
-            notebook.append_page(_scrolled(self._form, parent, reserve), Gtk.Label(label="Track"))
-        else:
-            page = Gtk.Box(spacing=16, margin_end=12)       # Platz für die Bildlaufleiste
-            page.append(self._form)
-            page.append(self._build_cover_box(tracks[0]))
-            notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
+        page = Gtk.Box(spacing=16, margin_end=12)           # Platz für die Bildlaufleiste
+        page.append(self._form)
+        page.append(self._build_cover_box(tracks))
+        notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Track"))
 
         if multi:
             notebook.append_page(self._build_multi_copies_page(parent, reserve), Gtk.Label(label="Exemplare"))
         else:
             self._copies = [dataclasses.replace(c) for c in tracks[0].copies]   # Arbeitskopie
-            notebook.append_page(self._build_copies_page(), Gtk.Label(label="Exemplare"))
+            notebook.append_page(self._build_copies_page(parent, reserve), Gtk.Label(label="Exemplare"))
+            notebook.connect("switch-page", self._before_switch)
+            notebook.connect_after("switch-page", self._after_switch)
             if self._sound is not None:
                 self._add_grid_page(notebook, parent, reserve, show_grid)
 
@@ -655,6 +737,7 @@ class TrackEditor(Gtk.Window):
         if changes is None:                              # ungültige Eingabe: hierbleiben
             return
         page, field = self._notebook.get_current_page(), self._form.focused()
+        copy_field = self._copy_form.focused() if self._copy_form is not None else None
         self._close_grid_page()
         self.stepping = True
         self._on_apply(changes)
@@ -664,6 +747,8 @@ class TrackEditor(Gtk.Window):
         self._notebook.set_current_page(page)
         if field is not None:
             self._form.focus(field)
+        elif copy_field is not None and self._copy_form is not None:
+            self._copy_form.focus(copy_field)
         self._update_steps()
         if self._on_step is not None:
             self._on_step(self.tracks[0])
@@ -675,7 +760,8 @@ class TrackEditor(Gtk.Window):
         except ImportError:
             return
         track = self.tracks[0]
-        page = self._grid_page = GridPage(track, self._sound, self._save_and_open, self._needs_check(track), self._snap)
+        page = self._grid_page = GridPage(track, self._sound, self._save_and_open, self._needs_check(track), self._snap,
+                                          self._pause_decks, self._keys_of)
         number = notebook.append_page(_scrolled(page, parent, reserve), Gtk.Label(label="Raster und Cues"))
 
         def switched(_notebook, _child, index):
@@ -696,10 +782,17 @@ class TrackEditor(Gtk.Window):
         self._on_ok()
         self.open_deck = False                           # nicht gesichert (ungültige Eingabe)
 
-    # ---------- Cover (ein Track) ----------
-    def _build_cover_box(self, track):
+    # ---------- Cover ----------
+    def _build_cover_box(self, tracks):
+        track = tracks[0]
         self._cover = Gtk.Image(pixel_size=180)
-        self._show_cover(covers.load_texture(track.cover_path()))
+        # Eigener Platzhalter statt eines Symbols aus dem Theme: sagt auch gleich, was hier geht
+        self._no_cover = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=16,
+                                   width_request=180, height_request=180, tooltip_text=coverinput.DROP_HINT,
+                                   css_classes=["b2b-no-cover", "dim-label"])
+        shown = {t.cover_path() for t in tracks}
+        self._show_cover(covers.load_texture(track.cover_path()) if len(shown) == 1 else None,
+                         "Kein Cover" if len(shown) == 1 else "Verschiedene Cover")
 
         choose = Gtk.Button(label="Cover wählen …")
         choose.connect("clicked", lambda b: coverinput.choose(self, self._cover_chosen, self._cover_failed))
@@ -707,20 +800,30 @@ class TrackEditor(Gtk.Window):
         self._cover.set_tooltip_text(coverinput.DROP_HINT)
         insert = Gtk.Button(label="Cover einfügen", tooltip_text="Ein kopiertes Bild aus der Zwischenablage")
         insert.connect("clicked", lambda b: self._paste_cover())
-        self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=not track.album,
+        self._cover_only = Gtk.CheckButton(label="Nur für diesen Track", active=self._multi or not track.album,
                                            halign=Gtk.Align.CENTER, visible=False)
         self._cover_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=26, visible=False)
         self._cover_hint.add_css_class("dim-label")
         self._cover_only.connect("toggled", lambda _b: self._update_cover_hint())
-        self._cover_remove = Gtk.Button(label="Eigenes Cover entfernen", visible=bool(track.cover),
+        self._cover_remove = Gtk.Button(label="Eigenes Cover entfernen", visible=any(t.cover for t in tracks),
                                         tooltip_text="Dann gilt wieder die cover.png im Ordner der Datei "
                                                      "oder das Bild eines Exemplars")
         self._cover_remove.connect("clicked", lambda _b: self._remove_cover())
 
+        self._shown_cover = track.cover_path() if len(shown) == 1 else ""
+        self._cover_folder = Gtk.CheckButton()
+        self._cover_folder.set_child(Gtk.Label(label="Auch als cover.png in den Albumordner", wrap=True, xalign=0,
+                                               max_width_chars=20))
+        self._cover_folder.connect("toggled", lambda _b: self._update_folder_option())
+        self._folder_hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=26, visible=False,
+                                      css_classes=["dim-label"])
+        self._update_folder_option()
+
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START)
         coverinput.add_drop(box, lambda value, _x, _y: coverinput.read_value(
             value, self._cover_chosen, self._cover_failed))
-        for widget in (self._cover, choose, insert, self._cover_only, self._cover_hint, self._cover_remove):
+        for widget in (self._cover, self._no_cover, choose, insert, self._cover_only, self._cover_hint,
+                       self._cover_folder, self._folder_hint, self._cover_remove):
             box.append(widget)
         return box
 
@@ -728,7 +831,28 @@ class TrackEditor(Gtk.Window):
         """Liegt die Audiodatei im verwalteten Basis-Pfad? Dort gehört das Bild als cover.png daneben."""
         return bool(path and self._cover_base) and importer._inside(path, self._cover_base)
 
+    def _update_folder_option(self):
+        """Das Häkchen gibt es nur, wo ein Bild da ist, das nicht ohnehin die cover.png des Ordners ist."""
+        folders = covers.folders_of(self.tracks)
+        if self._new_cover:
+            possible = self._multi or self._cover_only.get_active() or not self._cover_managed(self.tracks[0].path)
+        else:
+            possible = self._new_cover is None and self._shown_cover and any(
+                os.path.join(folder, covers.COVER_NAME) != self._shown_cover for folder in folders)
+        self._cover_folder.set_visible(bool(possible and folders))
+        there = sum(os.path.exists(os.path.join(folder, covers.COVER_NAME)) for folder in folders)
+        self._folder_hint.set_label(
+            ("gilt dort für alle Tracks im Ordner" if len(folders) == 1 else f"{len(folders)} Ordner")
+            + ("; ersetzt die vorhandene cover.png" if there else ""))
+        self._cover_folder.set_tooltip_text("\n".join(folders[:8]))
+        self._folder_hint.set_visible(self._cover_folder.get_visible() and self._cover_folder.get_active())
+
     def _update_cover_hint(self):
+        self._update_folder_option()
+        if self._multi:
+            self._cover_hint.set_label(f"gilt für die {len(self.tracks)} markierten Tracks")
+            self._cover_hint.set_visible(True)
+            return
         managed = self._cover_managed(self._form.text("path"))
         self._cover_hint.set_label(
             "gilt nur für diesen Track" if self._cover_only.get_active() else
@@ -745,7 +869,7 @@ class TrackEditor(Gtk.Window):
     def _cover_chosen(self, data):
         self._new_cover = data
         self._show_cover(coverinput.texture_of(data))
-        self._cover_only.set_visible(True)
+        self._cover_only.set_visible(not self._multi)
         self._cover_remove.set_visible(False)
         self._update_cover_hint()
 
@@ -753,6 +877,7 @@ class TrackEditor(Gtk.Window):
         self._new_cover = b""
         self._show_cover(None)
         self._cover_remove.set_visible(False)
+        self._update_folder_option()
         self._cover_hint.set_label("wird beim Sichern entfernt")
         self._cover_hint.set_visible(True)
 
@@ -768,11 +893,12 @@ class TrackEditor(Gtk.Window):
         self.cover_for_album = not only
         return name
 
-    def _show_cover(self, texture):
-        if texture is not None:
-            self._cover.set_from_paintable(texture)
-        else:
-            self._cover.set_from_icon_name("audio-x-generic-symbolic")
+    def _show_cover(self, texture, missing="Kein Cover"):
+        self._cover.set_from_paintable(texture)
+        self._cover.set_visible(texture is not None)
+        self._no_cover.set_label(f"{missing}\n\nBild hierher ziehen oder mit "
+                                 f"{shortcuts.pretty(shortcuts.primary('v'))} einfügen")
+        self._no_cover.set_visible(texture is None)
 
     # ---------- Exemplare mehrerer Tracks ----------
     def _build_multi_copies_page(self, parent, reserve):
@@ -817,107 +943,146 @@ class TrackEditor(Gtk.Window):
         self._copy_count = len(copies)
         self._copy_scroller.set_child(self._copy_form)
 
-    # ---------- Exemplarliste (ein Track) ----------
-    def _build_copies_page(self):
-        # Einfacher Klick markiert, Doppelklick (oder Eingabetaste) bearbeitet
-        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE,
-                                 activate_on_single_click=False)
-        self._list.connect("row-activated", lambda lb, row: self._edit_copy())
-        scroll = Gtk.ScrolledWindow(child=self._list, min_content_height=150,
-                                    min_content_width=420, vexpand=True)
-
-        buttons = Gtk.Box(spacing=8)
-        for label, callback in (("Hinzufügen …", self._add_copy), ("Bearbeiten …", self._edit_copy),
-                                ("Duplizieren …", self._duplicate_copy),
-                                ("Entfernen", self._remove_copy)):
-            button = Gtk.Button(label=label)
-            button.connect("clicked", lambda b, cb=callback: cb())
-            buttons.append(button)
-        for icon, tip, delta in (("go-up-symbolic", "Nach oben", -1),
-                                 ("go-down-symbolic", "Nach unten", 1)):
+    # ---------- Exemplare (ein Track): links die Liste, rechts das Formular des markierten ----------
+    def _build_copies_page(self, parent, reserve):
+        self._list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
+        self._shown = None                               # das Exemplar im Formular
+        self._keep = None                                # Zeile, die beim Wechsel des Reiters markiert bleibt
+        scroll = Gtk.ScrolledWindow(child=self._list, has_frame=True, vexpand=True, width_request=250,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        buttons = Gtk.Box(spacing=6)
+        self._copy_buttons = []                          # nur mit einem markierten Exemplar
+        for icon, tip, callback in (("list-add-symbolic", "Exemplar hinzufügen", self._add_copy),
+                                    ("edit-copy-symbolic", "Exemplar duplizieren", self._duplicate_copy),
+                                    ("list-remove-symbolic", "Exemplar entfernen", self._remove_copy),
+                                    ("go-up-symbolic", "Nach oben", lambda: self._move_copy(-1)),
+                                    ("go-down-symbolic", "Nach unten", lambda: self._move_copy(1))):
             button = Gtk.Button(icon_name=icon, tooltip_text=tip)
-            button.connect("clicked", lambda b, d=delta: self._move_copy(d))
+            button.connect("clicked", lambda _b, callback=callback: callback())
             buttons.append(button)
-
+            if callback != self._add_copy:
+                self._copy_buttons.append(button)
         hint = Gtk.Label(label="Das erste Exemplar im Besitz bestimmt Label, Katalognummer "
-                               "und Datum in der Tabelle.", xalign=0, wrap=True)
+                               "und Datum in der Tabelle.", xalign=0, wrap=True, max_width_chars=30)
         hint.add_css_class("dim-label")
 
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        page.append(scroll)
-        page.append(buttons)
-        page.append(hint)
-        self._refresh_copies()
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=False)
+        for widget in (scroll, buttons, hint):
+            left.append(widget)
+        self._copy_scroller = _scrolled(Gtk.Box(), parent, reserve + 16)
+        self._copy_scroller.set_hexpand(True)
+        page = Gtk.Box(spacing=16, margin_top=8, margin_bottom=8, margin_start=8)
+        page.append(left)
+        page.append(self._copy_scroller)
+        self._refresh_copies(0)
+        self._list.connect("row-selected", self._on_copy_selected)
         return page
 
-    def _refresh_copies(self, select=None):
-        child = self._list.get_first_child()
-        while child is not None:
-            following = child.get_next_sibling()
-            self._list.remove(child)
-            child = following
+    def _refresh_copies(self, select):
+        """Liste neu füllen und das Exemplar an dieser Stelle zeigen."""
+        self._shown = None
+        while (row := self._list.get_row_at_index(0)) is not None:
+            self._list.remove(row)
         for copy in self._copies:
-            label = Gtk.Label(label=copy_summary(copy), xalign=0,
-                              margin_top=6, margin_bottom=6, margin_start=8, margin_end=8)
-            self._list.append(label)
-        if select is not None and 0 <= select < len(self._copies):
-            self._list.select_row(self._list.get_row_at_index(select))
+            self._list.append(self._copy_row(copy))
+        if self._copies:
+            self._list.select_row(self._list.get_row_at_index(min(select, len(self._copies) - 1)))
+        self._show_copy()
+
+    @staticmethod
+    def _copy_row(copy):
+        title, details = copy_summary(copy)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=6, margin_bottom=6, margin_start=8,
+                      margin_end=8)
+        for text in filter(None, (title, details)):
+            box.append(Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                 max_width_chars=30, css_classes=[] if text is title else ["dim-label"]))
+        return box
+
+    def _show_copy(self):
+        index = self._selected_index()
+        for button in self._copy_buttons:
+            button.set_sensitive(index is not None)
+        if index is None:
+            self._shown = self._copy_form = None
+            self._copy_scroller.set_child(Gtk.Label(label="Noch kein Exemplar", css_classes=["dim-label"],
+                                                    width_chars=48))
+            return
+        self._shown = self._copies[index]
+        self._untouched = dataclasses.replace(self._shown)
+        self._copy_form = FieldForm(COPY_FIELDS, [self._shown], self)
+        self._copy_form.set_margin_end(12)               # Platz für die Bildlaufleiste
+        self._show_number()
+        self._copy_scroller.set_child(self._copy_form)
+
+    def _show_number(self):
+        """Grau im leeren Feld „Position“ steht die Track-Nr.; sie gilt dann."""
+        if self._copy_form is not None and not self._multi:
+            self._copy_form.widget("position").set_placeholder_text(number_hint(self._form.text("number")))
+
+    def _before_switch(self, *_args):
+        """Beim Wechsel zum Reiter „Exemplare“ setzt GTK den Fokus in die Liste und markiert dabei andere Zeilen."""
+        self._keep = self._selected_index()
+        self._show_number()
+
+    def _after_switch(self, *_args):
+        keep, self._keep = self._keep, None
+        if keep is not None and keep != self._selected_index():
+            self._list.select_row(self._list.get_row_at_index(keep))
+
+    def _on_copy_selected(self, _list, row):
+        if self._keep is not None or self._shown is None or row is None or self._copies[row.get_index()] is self._shown:
+            return
+        before = self._list.get_row_at_index(
+            next(i for i, copy in enumerate(self._copies) if copy is self._shown))
+        if self._take_copy():
+            before.set_child(self._copy_row(self._shown))
+            self._show_copy()
+        else:                                            # ungültige Eingabe: erst berichtigen
+            self._list.select_row(before)
+
+    def _take_copy(self):
+        """Eingaben des Formulars in die Arbeitskopie übernehmen; False, wenn etwas nicht stimmt."""
+        if self._shown is None:
+            return True
+        changes, valid = self._copy_form.collect()
+        if valid:                                        # vom Stand beim Zeigen aus: auch Zurückgenommenes stimmt
+            for part in dataclasses.fields(self._shown):
+                setattr(self._shown, part.name, getattr(self._untouched, part.name))
+            self._shown.apply(changes)
+        return valid
 
     def _selected_index(self):
         row = self._list.get_selected_row()
         return None if row is None else row.get_index()
 
+    def _insert_copy(self, index, copy):
+        self._copies.insert(index, copy)
+        self._refresh_copies(index)
+        self._copy_form.focus("format")
+
     def _add_copy(self):
-        copy = Copy()
-
-        def apply(changes):
-            copy.apply(changes)
-            self._copies.append(copy)
-            self._refresh_copies(select=len(self._copies) - 1)
-
-        CopyEditor(self, copy, apply, title="Neues Exemplar").present()
-
-    def _edit_copy(self):
-        index = self._selected_index()
-        if index is None:
-            return
-        copy = self._copies[index]
-
-        def apply(changes):
-            copy.apply(changes)
-            self._refresh_copies(select=index)
-
-        CopyEditor(self, copy, apply).present()
+        if self._take_copy():
+            self._insert_copy(len(self._copies), Copy())
 
     def _duplicate_copy(self):
-        """Legt eine Kopie des markierten Exemplars direkt dahinter an und öffnet sie zum
-        Bearbeiten; Abbrechen verwirft die Kopie."""
-        index = self._selected_index()
-        if index is None:
-            return
-        copy = dataclasses.replace(self._copies[index], uid="", discogs_id="", discogs_fixed=False)   # ein anderes Exemplar
-
-        def apply(changes):
-            copy.apply(changes)
-            self._copies.insert(index + 1, copy)
-            self._refresh_copies(select=index + 1)
-
-        CopyEditor(self, copy, apply, title="Exemplar duplizieren").present()
+        """Eine Kopie des markierten Exemplars direkt dahinter."""
+        if self._take_copy():
+            index = self._selected_index()
+            self._insert_copy(index + 1, dataclasses.replace(self._copies[index], uid="", discogs_id="",
+                                                             discogs_fixed=False))   # ein anderes Exemplar
 
     def _remove_copy(self):
         index = self._selected_index()
-        if index is not None:
-            del self._copies[index]
-            self._refresh_copies(select=min(index, len(self._copies) - 1))
+        del self._copies[index]
+        self._refresh_copies(index)
 
     def _move_copy(self, delta):
         index = self._selected_index()
-        if index is None:
-            return
         target = index + delta
-        if 0 <= target < len(self._copies):
+        if 0 <= target < len(self._copies) and self._take_copy():
             self._copies[index], self._copies[target] = self._copies[target], self._copies[index]
-            self._refresh_copies(select=target)
+            self._refresh_copies(target)
 
     # ---------- Sichern ----------
     def _on_ok(self):
@@ -932,6 +1097,12 @@ class TrackEditor(Gtk.Window):
         if self._multi:
             copy_changes, copy_valid = self._copy_form.collect()
             valid = valid and copy_valid
+        else:
+            if not self._take_copy():                    # sonst bliebe unklar, warum nichts geschieht
+                self._notebook.set_current_page(1)
+                valid = False
+            elif not valid and self._notebook.get_current_page() == 1:
+                self._notebook.set_current_page(0)
         if not valid:
             return None
 
@@ -939,6 +1110,13 @@ class TrackEditor(Gtk.Window):
             if copy_changes and self._copy_count:
                 fmt, status = self._copy_filter()
                 changes["matching_copies"] = (fmt, status, copy_changes)
+            if self._new_cover is not None:              # genau die markierten Tracks: eigene Ablage, keine cover.png
+                try:
+                    changes["cover"] = covers.store(self._new_cover) if self._new_cover else ""
+                except OSError as err:
+                    _show_error(self, "Cover konnte nicht gespeichert werden", str(err))
+                    return None
+                self.cover_changed = True
         else:
             if self._copies != self.tracks[0].copies:
                 changes["copies"] = self._copies
@@ -960,4 +1138,13 @@ class TrackEditor(Gtk.Window):
                 if name != self.tracks[0].cover:
                     changes["cover"] = name
                 self.cover_changed = True
+        if self._cover_folder.get_visible() and self._cover_folder.get_active():
+            try:
+                path = changes.get("path")               # im selben Dialog geändert
+                covers.copy_to_folders(self._new_cover or self._shown_cover,
+                                       [os.path.dirname(path)] if path else covers.folders_of(self.tracks))
+            except OSError as err:
+                _show_error(self, "Cover konnte nicht kopiert werden", str(err))
+                return None
+            self.cover_changed = True
         return changes

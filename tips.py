@@ -4,7 +4,8 @@ Die Programmteile setzen ihre Tooltips wie gewohnt (tooltip_text=…, set_toolti
 Anzeigen ruft GTK auf dem Widget „query-tooltip“ auf; ein Emission-Hook auf diesem Signal ersetzt
 den Text dann je nach Modus:
     "full"   der ganze Text
-    "short"  nur der erste Satzteil (bis „;“, „:“, „.“ oder „–“) und das Tastenkürzel
+    "short"  nur der erste Satzteil (bis „;“, „:“, „.“ oder „–“) und das Tastenkürzel;
+             reine Bedienhilfen (HELP_ATTR, z. B. an den Wellenformen) entfallen
     "off"    kein Tooltip
 
 Tastenkürzel: bind(widget, aktion) verknüpft ein Bedienelement mit einer Aktion der
@@ -31,6 +32,7 @@ _state = {"mode": "full", "keys": None, "installed": False}
 # schwache Referenz wäre weg).
 ACTION_ATTR = "_b2b_tip_action"             # Name der Aktion (Tastenkürzel)
 TEXT_ATTR = "_b2b_tip_texts"                # (ganzer Text, angezeigter Text)
+HELP_ATTR = "_b2b_tip_help"                 # True: reine Bedienhilfe, entfällt bei „Kurz“
 _touched = weakref.WeakSet()                # Widgets mit geändertem Text (für restore)
 
 
@@ -51,8 +53,8 @@ GRID_TIPS = {
     "Tonart analysieren": "Tonart des Tracks bestimmen",
     "−10 ms": "Raster 10 ms früher", "−1 ms": "Raster 1 ms früher",
     "+1 ms": "Raster 1 ms später", "+10 ms": "Raster 10 ms später",
-    "Beat hier": "Beat an die Abspielposition: das Raster wird so verschoben, dass hier ein Beat liegt",
-    "Takt 1 hier": "Taktanfang an die Abspielposition; mit Einrasten wird der nächste Beat zu Takt 1",
+    "Takt 1 hier": "Taktanfang an Abspielposition: das Raster wird so verschoben, dass genau hier der erste "
+                   "Schlag eines Takts liegt",
     "Loop-In": "Loop-Anfang an der Abspielposition setzen",
     "Loop-Out": "Loop-Ende setzen; mit gesetztem Anfang startet der Loop",
     "Loop an/aus": "Loop an/aus: Auto-Loop mit der eingestellten Länge",
@@ -169,8 +171,8 @@ def _on_query(widget, *_args):
         text = _KEY_PLACEHOLDER.sub(lambda m: _lookup(m.group(1)), full)
     shown = {"full": lambda: full_text(text, key), "short": lambda: short_text(text, key),
              "off": lambda: None}[_state["mode"]]()
-    if _state["mode"] == "short" and shown == _label_of(widget):
-        shown = None                                    # wiederholt nur die Beschriftung
+    if _state["mode"] == "short" and (shown == _label_of(widget) or getattr(widget, HELP_ATTR, False)):
+        shown = None                                    # wiederholt nur die Beschriftung oder ist nur ausführlich nützlich
     if shown != current:
         setattr(widget, TEXT_ATTR, (full, shown))
         _touched.add(widget)

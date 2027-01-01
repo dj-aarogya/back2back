@@ -109,10 +109,9 @@ class PlayerBar(Gtk.Box):
         "loop-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
-    def __init__(self, default_track=None):
+    def __init__(self):
         super().__init__(spacing=10, margin_top=6, margin_bottom=6,
                          margin_start=12, margin_end=12)
-        self._default_track = default_track     # Funktion: Track für "Abspielen" ohne Titel
         self.track = None
         self._loaded_path = None                # Datei von track beim Laden (track.path kann sich ändern)
         self._channel = None                    # Zweig in der gemeinsamen Engine
@@ -336,23 +335,21 @@ class PlayerBar(Gtk.Box):
             self._seek_to(self.position())          # Rückfall: kurzer Sprung an dieselbe Stelle
 
     def set_keylock(self, on):
-        """Keylock an (Tonhöhe bleibt) oder aus (Vinyl). Beim Abspielen geht es an derselben
-        Stelle im neuen Modus weiter (kurzer Sprung, im Takt wie beim Sync-Start)."""
+        """Keylock an (Tonhöhe bleibt) oder aus (Vinyl). Beim Abspielen ohne Unterbrechung; klappt das
+        nicht, mit einem kurzen Sprung im Takt."""
         on = bool(on)
         if on == self._keylock:
             return
         self._keylock = on
         if self._channel is None:
             return
-        self._channel.set_keylock(on)
-        if self._mode == "playing":
+        if not self._channel.set_keylock(on) and self._mode == "playing":
             self._resume_here()
 
     def _resume_here(self):
-        """Mit Flush an die aktuelle Stelle springen (Keylock umgeschaltet). Spielt ein anderes
-        Deck, setzt der Ton im Takt dort wieder ein, wo er ohne Sprung wäre: Die Stelle wird für
-        den Zeitpunkt nach dem Vorlauf der Engine vorausberechnet. Allein geht es sofort weiter
-        (die Laufzeit der Pipeline beginnt dann neu, ein Zeitpunkt davor gälte nicht mehr)."""
+        """Mit Flush an die aktuelle Stelle springen (Keylock umgeschaltet). Der Ton setzt im Takt
+        dort wieder ein, wo er ohne Sprung wäre: Die Stelle wird für den Zeitpunkt nach dem Vorlauf
+        der Engine vorausberechnet."""
         channel = self._channel
         now = channel.engine.running_time()
         at = None if now is None else now + channel.engine.margin * 1_000_000   # wie jeder Sprung
@@ -360,8 +357,6 @@ class PlayerBar(Gtk.Box):
         if position is None:
             self._seek_to(self.position())
             return
-        if not channel.engine.others_playing(channel):
-            at = None
         channel.set_loop(*(self._loop or (None, None)))
         channel.seek(position, self._rate, True, at, bridge=True)
 
@@ -488,8 +483,7 @@ class PlayerBar(Gtk.Box):
             self.emit("loop-changed")
         self._jumped = (channel, clock, target)
         channel.set_loop(*(self._loop or (None, None)))
-        channel.seek(target, self._rate, True, at if channel.engine.others_playing(channel) else None,
-                     bridge=True)
+        channel.seek(target, self._rate, True, at, bridge=True)
 
     # ---------- Schleifen ----------
     def set_loop(self, start, end, from_position=None):
@@ -567,11 +561,11 @@ class PlayerBar(Gtk.Box):
         return True
 
     def toggle(self):
-        """Abspielen / Pause. Ohne geladenen Titel wird der markierte (sonst erste) gespielt."""
-        if self.track is None or self._channel is None:
-            track = self.track or (self._default_track() if self._default_track else None)
-            if track is not None:
-                self.play_track(track)
+        """Abspielen / Pause. Ohne geladenen Track geschieht nichts."""
+        if self.track is None:
+            return
+        if self._channel is None:
+            self.play_track(self.track)
             return
         if self._mode == "playing":
             self._channel.pause()

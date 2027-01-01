@@ -2,9 +2,11 @@
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gtk, Gdk, GLib, GObject, Pango
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gtk, Gdk, GLib, GObject, Graphene, Pango
 
 ACCENT = "#3584e4"
+POPOVER_EDGE = 30                   # Rand und Schatten eines Popovers samt etwas Luft
 
 CSS = f"""
 /* Das Theme zeichnet Drop-Ziele von sich aus mit einem Rahmen (:drop(active)), hier also um
@@ -19,6 +21,8 @@ CSS = f"""
                box-shadow: inset 0 0 0 2px {ACCENT}; border-radius: 6px; }}
 /* Fortschritt einer Arbeit im Hintergrund, oben links über dem Inhalt (busy) */
 .b2b-busy    {{ border-radius: 8px; box-shadow: 0 2px 8px alpha(black, 0.35); }}
+/* Platz für ein Cover, solange keines da ist (Track-Eigenschaften) */
+.b2b-no-cover {{ border: 2px dashed alpha(currentColor, 0.35); border-radius: 8px; }}
 .file-drop   {{ box-shadow: inset 0 0 0 3px {ACCENT}; }}
 
 /* Umschalttasten: Akzentfarbe (Klasse suggested-action) = Funktion ist an und wirkt auf Wiedergabe, Einrasten
@@ -30,7 +34,18 @@ button.b2b-muted:hover, menubutton.b2b-muted > button:hover {{ background-color:
 /* Key-Taste ohne Keylock: verschobene (klingende) Tonart orange */
 button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 
-/* "Ausblenden"/"Einblenden" bei den Sources der Seitenleiste */
+/* Sources der Seitenleiste: Großbuchstaben, damit sie sich von ihren Einträgen abheben */
+.navigation-sidebar label.source-title {{ text-transform: uppercase; font-size: 85%; letter-spacing: 1px; }}
+/* Dreieck und Platzhalter dafür (der letzte indent) so breit wie das Symbol einer Source: So stehen alle Namen bündig.
+   Der erste indent ist der linke Rand aller Zeilen, die übrigen rücken tiefere Ebenen ein. Themen bemaßen das alles
+   verschieden */
+.clear-switch {{ min-width: 24px; min-height: 24px; padding: 0; opacity: 0.7; }}
+.navigation-sidebar treeexpander {{ border-spacing: 8px; padding: 0; }}
+.navigation-sidebar treeexpander > expander, .navigation-sidebar treeexpander > indent {{
+  min-width: 16px; margin: 0; padding: 0; border: none; -gtk-icon-size: 16px; }}
+.navigation-sidebar treeexpander > indent:not(:nth-last-child(2)) {{ min-width: 8px; -gtk-icon-size: 8px; }}
+.navigation-sidebar treeexpander > indent:first-child {{ min-width: 4px; -gtk-icon-size: 4px; }}
+/* "Einklappen"/"Aufklappen" bei den Sources der Seitenleiste */
 .source-toggle {{ padding: 0 6px; min-height: 0; min-width: 0; font-size: smaller; opacity: 0.75; }}
 .source-toggle:hover {{ opacity: 1; }}
 
@@ -91,7 +106,31 @@ def make_popover(parent, menu):
     popover.set_has_arrow(False)
     popover.set_halign(Gtk.Align.START)
     _fit_short_menu(popover)
+    _grow_with_submenu(popover)
     return popover
+
+
+def _grow_with_submenu(popover):
+    """Ein Untermenü schiebt sich an die Stelle des Menüs. Seine Größe bekommt das Popover aber nur, wenn das
+    Elternwidget es neu anordnet; eine Liste tut das nicht, und ein längeres Untermenü wäre abgeschnitten."""
+    def find(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            found = child if isinstance(child, Gtk.Stack) else find(child)
+            if found is not None:
+                return found
+            child = child.get_next_sibling()
+        return None
+
+    def resize(_widget, _clock):
+        popover.queue_resize()
+        popover.present()
+        return stack.get_transition_running()               # mit der Animation wächst die Größe Bild für Bild
+
+    stack = find(popover)
+    if stack is not None:
+        for signal in ("notify::visible-child", "notify::transition-running"):      # das zweite auch am Ende
+            stack.connect(signal, lambda *_a: popover.get_mapped() and popover.add_tick_callback(resize))
 
 
 def _fit_short_menu(widget):
@@ -110,20 +149,41 @@ def _fit_short_menu(widget):
     return False
 
 
-def popup_at(popover, rect):
+def popup_at(popover, rect, shrink=None):
     """Zeigt das Popover an der Stelle rect (Gdk.Rectangle in Koordinaten seines Elternwidgets).
 
     Der Aufruf erfolgt erst im Leerlauf, also nachdem GTK die Mausereignisse des Klicks (Auswahl,
     Fokus, Gesten der Liste) fertig verarbeitet hat. Öffnet man das Popover mitten im Ereignis,
     kann GTK den "aktiv"-Zustand von Widgets nicht sauber verbuchen ("Broken accounting of
     active state").
+
+    shrink: Gtk.ScrolledWindow im Popover, der bei wenig Platz niedriger wird. Ist ein Popover zu hoch für den Platz
+    über oder unter der Stelle, schließt GTK es sofort wieder, ohne Meldung.
     """
     def show():
+        if shrink is not None:
+            root = popover.get_parent().get_root()
+            ok, point = popover.get_parent().compute_point(root, Graphene.Point().init(rect.x, rect.y))
+            space = max(point.y, root.get_height() - point.y) if ok else root.get_height() / 2
+            vertical = Gtk.Orientation.VERTICAL
+            shrink.set_max_content_height(-1)
+            rest = popover.get_child().measure(vertical, -1)[1] - shrink.measure(vertical, -1)[1]
+            shrink.set_max_content_height(max(int(space) - rest - POPOVER_EDGE, 60))
         popover.set_pointing_to(rect)
         popover.popup()
         return GLib.SOURCE_REMOVE
 
     GLib.idle_add(show, priority=GLib.PRIORITY_HIGH_IDLE)        # vor dem Zeichnen (siehe audioengine.NOTIFY)
+
+
+def check_list(checks, columns=1):
+    """Haken für ein Popover in Spalten, von oben nach unten gelesen; als shrink für popup_at."""
+    grid = Gtk.Grid(column_spacing=18)
+    rows = -(-len(checks) // columns)
+    for i, check in enumerate(checks):
+        grid.attach(check, i // rows, i % rows, 1, 1)
+    return Gtk.ScrolledWindow(child=grid, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                              propagate_natural_width=True)
 
 
 def enable_header_drag(view, fill=None):

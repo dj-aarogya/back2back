@@ -49,6 +49,10 @@ def _texts(value):
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _text_lists(value):
+    return isinstance(value, dict) and all(_texts(v) for v in value.values())
+
+
 def _table(value):
     return isinstance(value, dict)
 
@@ -93,7 +97,7 @@ GROUPS = (
         "theme": _choice("system", "light", "dark"), "text_scale": _number(50, 300), "tooltips": _text,
         "key_format": _text, "waveform_scheme": _text, "waveform_colors": _texts, "color_names": _text_table,
         "expert_mode": _flag, "used_parts": _texts, "medium": _choice("vinyl", "digital", "both"),
-        "hidden_sources": _texts}),
+        "hidden_sources": _texts, "hidden_lists": _text_lists, "source_groups": _text_lists, "split_length": _number(10, 5000)}),
     ("tables", "Tabellen", "Spalten, Breiten, Sortierung und Filter der Tracks und des Inventars", {
         "table": _track_table, "browser_filters": _flag, "inventory_view": _unit_table}),
     ("library", "Mediathek und Import", "Umgang mit Dateien, Import-Regeln, Artist-Ausnahmen, Standorte", {
@@ -106,10 +110,10 @@ GROUPS = (
         "sync_traktor_modes": _text_table, "sync_traktor_both": _table, "traktor_both": _flag,
         "sync_itunes_added": _flag, "sync_itunes_playlists": _flag, "sync_itunes_modes": _text_table,
         "sync_discogs_create": _flag, "mp3_offset_ms": _number(0, 1000),
-        "mixxx_autosync": _flag, "rekordbox_auto": _AUTO, "traktor_auto": _AUTO, "itunes_auto": _AUTO,
+        "mixxx_autosync": lambda v: isinstance(v, bool) or v == "ask", "rekordbox_auto": _AUTO, "traktor_auto": _AUTO, "itunes_auto": _AUTO,
         "navidrome_auto": _choice("off", "start", "changes"), "navidrome_scan": _flag, "navidrome_ratings": _flag,
         "navidrome_import": _flag, "tidal_wishlist": _flag, "net_audio_sync": _flag, "net_prefer": _text,
-        "export_copy": _flag, "export_sync": _flag}),
+        "export_copy": _flag, "export_sync": _flag, "itunes_export_auto": _flag}),
     ("deck", "Decks", "Laden, Raster, Loops, Ansicht", {
         "deck_autoplay": _text, "deck_snap": _flag, "deck_analyze_key": _flag, "deck_loop_beats": _number(0, 1024),
         "two_decks": _flag, "decks_minimized": _flag, "deck_zoom": _number(0.1, 600), "deck_remaining": _flag}),
@@ -118,7 +122,7 @@ GROUPS = (
         "label_paper_rows": _number(1, 1000), "label_paper_scale": _number(1, 1000), "label_paper_color": _flag,
         "label_uniform": _flag}),
     ("shortcuts", "Tastenkürzel", "alle geänderten Kürzel", {
-        "shortcuts": lambda v: isinstance(v, dict) and all(_texts(keys) for keys in v.values())}),
+        "shortcuts": _text_lists}),
     ("services", "Zugänge", "Adresse und Benutzer von Navidrome, Client-ID von Tidal; ohne Passwörter und Anmeldungen", {
         "navidrome_url": _text, "navidrome_user": _text, "tidal_client_id": _text, "tidal_redirect": _text}),
     ("paths", "Ordner und Dateien", "Basis-Pfad, Import-Ordner, Dateien der DJ-Programme, Netzwerk", {
@@ -126,7 +130,7 @@ GROUPS = (
         "vinyl_recordings_folder": _path, "mixxx_db": _path, "rekordbox_xml": _path, "traktor_nml": _path,
         "itunes_xml": _path, "discogs_csv": _path, "net_folder": _path, "net_audio": _path, "export_folder": _path,
         "playlist_export_folder": _path, "playlist_export_paths": _text, "playlist_export_from": _text,
-        "playlist_export_to": _text}),
+        "playlist_export_to": _text, "itunes_export_folder": _path}),
 )
 CHECKS = {key: check for _g, _t, _i, checks in GROUPS for key, check in checks.items()}
 KEEP = ("services", "paths")                       # „nicht gesetzt“ in der Datei lässt den hiesigen Wert stehen
@@ -138,7 +142,9 @@ LOCAL = SECRET + (
     "window", "sidebar_width", "browser_height", "collapsed_sources", "volume", "muted", "audio_device",
     "audio_latency", "deck_tempo", "net_device", "setup_done", "grid_check", "field_sources_conflicts",
     "field_sources_backup", "rekordbox_xml_mtime", "traktor_nml_mtime", "itunes_xml_mtime", "mixxx_marks",
-    "traktor_marks", "export_marks", "playlist_export_marks", "navidrome_marks", "navidrome_owned",
+    "traktor_marks", "export_marks", "playlist_export_marks", "itunes_export_marks",
+    "itunes_export_clean", "itunes_export_error",
+    "navidrome_marks", "navidrome_owned",
     "navidrome_folder", "tidal_marks", "tidal_skip", "tidal_keep", "tidal_pushed")
 
 

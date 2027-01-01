@@ -124,11 +124,47 @@ class Scenarios(unittest.TestCase):
     def test_edit_cues(self):
         self.play("edit_cues")
 
+    def test_deck_settings_wait(self):
+        self.play("deck_settings_wait")
+
+    def test_cue_before_start(self):
+        self.play("cue_before_start")
+
+    def test_downbeat_here(self):
+        self.play("downbeat_here")
+
+    def test_grid_page_keys(self):
+        self.play("grid_page_keys")
+
+    def test_empty_deck(self):
+        self.play("empty_deck")
+
+    def test_itunes_export(self):
+        self.play("itunes_export", itunes_export_error="Laufwerk fehlt")
+
+    def test_column_menus(self):
+        self.play("column_menus")
+
+    def test_tempo_popover_keeps_shortcuts(self):
+        self.play("tempo_popover_keeps_shortcuts")
+
+    def test_bpm_buttons_keep_shortcuts(self):
+        self.play("bpm_buttons_keep_shortcuts")
+
+    def test_slow_drawing(self):
+        self.play("slow_drawing")
+
     def test_cue_while_playing(self):
         self.play("cue_while_playing")
 
     def test_edit_is_saved(self):
         self.play("edit_is_saved")
+
+    def test_background_analysis(self):
+        self.paths += [self.path("ton4.wav"), self.path("ton5.wav")]
+        for path in self.paths[3:]:
+            clicks(path, 120, 0.1)
+        self.play("background_analysis")
 
     def test_undo_analysis(self):
         for path in self.paths[:2]:
@@ -140,9 +176,25 @@ class Scenarios(unittest.TestCase):
         tone(self.path("woanders/ton3.wav"), 500, seconds=12)
         self.play("found_file_differs")
 
+    def test_file_moved_by_hand(self):
+        self.play("file_moved_by_hand")
+
     def test_auto_mixxx(self):
         make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
         self.play("auto_mixxx", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"))
+
+    def test_auto_mixxx_window(self):
+        make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
+        self.play("auto_mixxx_window", mixxx_autosync="ask", mixxx_db=self.path("mixxxdb.sqlite"))
+
+    def test_unused_parts(self):
+        make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 4)])
+        self.play("unused_parts", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"),
+                  used_parts=["traktor", "purchases"])
+
+    def test_mixxx_store_choice(self):
+        make_db(self.path("mixxxdb.sqlite"))
+        self.play("mixxx_store_choice", mixxx_db=self.path("mixxxdb.sqlite"))
 
     def test_sync_rekordbox(self):
         self.write("rekordbox.xml", rekordbox(self.paths))
@@ -183,12 +235,67 @@ class Scenarios(unittest.TestCase):
     def test_discogs_link(self):
         self.play("discogs_link")
 
+    def test_inventory_keeps_rows(self):
+        self.play("inventory_keeps_rows")
+
+    def test_cover_for_several(self):
+        self.play("cover_for_several")
+
+    def test_edit_mixed_comment(self):
+        self.play("edit_mixed_comment")
+
+    def test_edit_copies(self):
+        self.play("edit_copies")
+
+    def test_number_edit_is_light(self):
+        self.play("number_edit_is_light")
+
+    def test_cover_to_folder(self):
+        self.play("cover_to_folder")
+
+    def test_enter_positions(self):
+        self.play("enter_positions")
+
+    def test_mixxx_settings(self):
+        self.play("mixxx_settings")
+
+    def test_expert_settings(self):
+        self.play("expert_settings")
+
+    def test_group_lists(self):
+        self.play("group_lists")
+
+    def test_sidebar_aligned(self):
+        self.play("sidebar_aligned")
+
+    def test_take_over_playlists(self):
+        self.play("take_over_playlists")
+
+    def test_hide_lists(self):
+        self.play("hide_lists")
+
+    def test_labels_ask_first(self):
+        self.play("labels_ask_first")
+
+    def test_settings_apply(self):
+        self.play("settings_apply")
+
+    def test_traktor_settings(self):
+        self.play("traktor_settings")
+
     def test_sync_traktor_both_ways(self):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("sync_traktor_both_ways")
 
     def test_sync_network(self):
         self.play("sync_network", net_folder=self.path("netz"), net_audio_sync=False)
+
+    def test_sync_network_orphans(self):
+        self.play("sync_network_orphans", net_folder=self.path("netz"), library_folder=self.folder)
+
+    def test_sync_network_not_mounted(self):
+        os.makedirs(self.path("netz"))
+        self.play("sync_network_not_mounted", net_folder=self.path("netz"), net_audio="Music", library_folder=self.folder)
 
     def test_sync_itunes_unclear(self):
         entries = [{"Track ID": 10 + i, "Persistent ID": f"P{i}", "Name": "Track 1", "Artist": "Artist 1",
@@ -204,6 +311,13 @@ class Scenarios(unittest.TestCase):
 
     def test_menus(self):
         self.play("menus")
+
+    def test_auto_traktor_both(self):
+        self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
+        make_db(self.path("mixxxdb.sqlite"), [(self.paths[0], 0)])
+        path = self.path("collection.nml")
+        self.play("auto_traktor_both", traktor_nml=path, traktor_nml_mtime=os.path.getmtime(path) + 100, traktor_both=True,
+                  traktor_auto="auto", mixxx_autosync=True, mixxx_db=self.path("mixxxdb.sqlite"))
 
     def test_traktor_direction(self):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))

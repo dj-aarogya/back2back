@@ -15,7 +15,7 @@ import beatgrid
 import keys
 import tips
 from deck import LOOP_SIZES
-from deckcontrols import size_label
+from deckcontrols import focus_for_typing_only, size_label
 from models import HOT_CUE_COUNT, MEMORY_CUE_COUNT
 from waveform import cue_color, cue_letter
 
@@ -84,6 +84,7 @@ class DeckPanel(Gtk.Box):
         self._bpm_spin = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01)
         self._bpm_spin.set_digits(2)
         self._bpm_spin.connect("value-changed", self._on_bpm_spin)
+        focus_for_typing_only(self._bpm_spin)
         self._grid_mode = Gtk.Label(xalign=0)
         self._grid_mode.add_css_class("dim-label")
         grid_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8,
@@ -108,8 +109,7 @@ class DeckPanel(Gtk.Box):
             self._button("−1 ms", lambda: self.deck.nudge(-0.001)),
             self._button("+1 ms", lambda: self.deck.nudge(0.001)),
             self._button("+10 ms", lambda: self.deck.nudge(0.010)),
-            self._button("Beat hier", lambda: self.deck.beat_here(self._bpm_spin.get_value())),
-            self._button("Takt 1 hier", lambda: self.deck.downbeat_here())))
+            self._button("Takt 1 hier", lambda: self.deck.downbeat_here(self._bpm_spin.get_value()), action="downbeat")))
         # Beatgrid und Tonart braucht man vor allem anfangs: ganz unten, nach Loops und Cues
         grid_frame = Gtk.Frame(label="Beatgrid und Tonart", child=grid_box)
 

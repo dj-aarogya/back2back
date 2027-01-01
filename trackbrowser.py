@@ -14,7 +14,7 @@ import shortcuts
 import tips
 from coverstrip import CoverStrip, STRIP_HEIGHT, STRIP_WIDTH, refresh_decks
 from searchresults import SearchResults
-from dnd import DropIndicator, enable_header_drag, make_popover, popup_at, row_of, set_drag_card, text_drop_target
+from dnd import DropIndicator, check_list, enable_header_drag, make_popover, popup_at, row_of, set_drag_card, text_drop_target
 from models import (COLOR_LABELS, COLOR_ORDER, COLOR_VALUES, FORMAT_LABELS, FORMATS, RATING_MAX, TRACK_COLORS,
                     GENRE_SEPARATOR, Copy, Track, color_label, format_bpm, format_rating, normalize_genres,
                     normalize_rating, parse_genres)
@@ -374,6 +374,7 @@ class TrackBrowser(Gtk.Paned):
         "organize-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "analysis-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will Raster und Tonart der Tracks wie vor der letzten Analyse haben
+        "grid-checked": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "analysis-undo-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "tags-requested": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         # Nutzer will die Album-Exemplare der Tracks im Inventar sehen
@@ -563,6 +564,21 @@ class TrackBrowser(Gtk.Paned):
         self._refresh(0)
         self._update_results()
 
+    def depends_on(self, names):
+        """Hängt von diesen Feldern der Tracks ab, was die Tabelle zeigt oder in welcher Reihenfolge? Die Zellen
+        selbst folgen einer Änderung von allein."""
+        if self._query or self.match_active:
+            return True
+        names = set(names)
+        if "number" in names:
+            names.add("copy_position")
+        if "year" in names:
+            names.add("date_released")
+        sorter = self.view.get_sorter()
+        used = {self._column_attrs.get(sorter.get_nth_sort_column(i)[0]) for i in range(sorter.get_n_sort_columns())}
+        used.update(col.attr for col in self._visible_columns())
+        return bool(names & used)
+
     # ---------- Sortieren ----------
     def _sort_key(self, attr):
         kind = self._sort_kinds.get(attr)
@@ -652,7 +668,8 @@ class TrackBrowser(Gtk.Paned):
             check.connect("toggled", lambda c, attr=attr: self.set_column_visible(
                 attr, c.get_active()))
             self._column_checks[attr] = check
-            box.append(check)
+        self._column_list = check_list(list(self._column_checks.values()), columns=3)
+        box.append(self._column_list)
 
         show_all = Gtk.Button(label="Alle einblenden")
         show_all.connect("clicked", lambda b: [self.set_column_visible(attr, True)
@@ -720,7 +737,7 @@ class TrackBrowser(Gtk.Paned):
     def _popup_column_menu(self, x, y):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-        popup_at(self._popovers["columns"], rect)
+        popup_at(self._popovers["columns"], rect, self._column_list)
 
     # ---------- Suche ----------
     def _global_results(self):
@@ -982,7 +999,8 @@ class TrackBrowser(Gtk.Paned):
             check = Gtk.CheckButton(label=title, active=attr in self._shown_filters)
             check.connect("toggled", lambda c, attr=attr: self._toggle_filter(attr, c.get_active()))
             self._filter_checks[attr] = check
-            box.append(check)
+        listed = check_list(list(self._filter_checks.values()))
+        box.append(listed)
         standard = Gtk.Button(label="Standard")
         standard.connect("clicked", lambda b: self.set_shown_filters(DEFAULT_FILTERS))
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
@@ -993,17 +1011,20 @@ class TrackBrowser(Gtk.Paned):
         popover = Gtk.Popover(child=box, has_arrow=False, halign=Gtk.Align.START)
         popover.set_parent(area)
         done.connect("clicked", lambda b: popover.popdown())
-        self._filter_popover = popover
+        self._filter_popover, self._filter_list = popover, listed
 
         def pressed(gesture, _n, x, y):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-            rect = Gdk.Rectangle()
-            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-            popup_at(popover, rect)
+            self._popup_filter_menu(x, y)
         click = Gtk.GestureClick(button=3)
         click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         click.connect("pressed", pressed)
         area.add_controller(click)
+
+    def _popup_filter_menu(self, x, y):
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popup_at(self._filter_popover, rect, self._filter_list)
 
     # ---------- Zustand der Track-Tabelle (für die Einstellungen) ----------
     def table_state(self):
@@ -1260,13 +1281,6 @@ class TrackBrowser(Gtk.Paned):
     def _selected_tracks(self):
         bits = self.selection.get_selection()
         return [self.selection.get_item(bits.get_nth(i)) for i in range(bits.get_size())]
-
-    def current_track(self):
-        """Erster markierter Track, sonst die erste Zeile (für den Abspielen-Knopf)."""
-        tracks = self._selected_tracks()
-        if tracks:
-            return tracks[0]
-        return self.selection.get_item(0)
 
     # ---------- Drag & Drop ----------
     def _on_view_drag_prepare(self, source, x, y):
@@ -1544,6 +1558,7 @@ class TrackBrowser(Gtk.Paned):
             ("deck_b", lambda a, p: self._request_deck(self._selected_tracks(), 1)),
             ("bulk-analyze", lambda a, p: self._request_analysis(self._selected_tracks())),
             ("undo-analysis", lambda a, p: self.emit("analysis-undo-requested", self._selected_tracks())),
+            ("grid-checked", lambda a, p: self.emit("grid-checked", self._selected_tracks())),
             ("read-tags", lambda a, p: self._request_tags(self._selected_tracks())),
             ("reveal", lambda a, p: self._reveal_file(self._selected_tracks())),
             ("organize", lambda a, p: self._request_organize(self._selected_tracks())),
@@ -1556,6 +1571,8 @@ class TrackBrowser(Gtk.Paned):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", cb)
             group.add_action(action)
+        self.grid_checks = lambda: ()       # ids der Tracks unter „Raster prüfen“ (setzt main)
+        self._grid_checked_action = group.lookup_action("grid-checked")
         self._organize_action = group.lookup_action("organize")
         self._undo_analysis_action = group.lookup_action("undo-analysis")    # wählbar je nach Auswahl
         # mit Parameter: tracks.rating(3), tracks.color('red')
@@ -1608,6 +1625,9 @@ class TrackBrowser(Gtk.Paned):
         menu.append_section(None, load)
         edit = Gio.Menu()
         edit.append("Eigenschaften …", "tracks.edit")
+        checked = Gio.MenuItem.new("Raster als geprüft markieren", "tracks.grid-checked")
+        checked.set_attribute_value("hidden-when", GLib.Variant.new_string("action-disabled"))
+        edit.append_item(checked)                         # nur für Tracks unter „Raster prüfen“
         copies = Gio.Menu()
         for key, label in FORMATS:
             item = Gio.MenuItem.new(label, None)
@@ -1757,6 +1777,8 @@ class TrackBrowser(Gtk.Paned):
         in_playlist = self._drop_playlist() is not None    # „Aus Playlist entfernen“ anbieten?
         self._fill_tag_menu(self._tag_menus[in_playlist], self._selected_tracks())
         self._undo_analysis_action.set_enabled(any(map(analysisundo.can_undo, self._selected_tracks())))
+        waiting = set(self.grid_checks())
+        self._grid_checked_action.set_enabled(any(t.id in waiting for t in self._selected_tracks()))
         popup_at(self._popovers[in_playlist], rect)
 
     # ---------- Exemplare ----------

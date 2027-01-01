@@ -38,6 +38,26 @@ BAND_ALPHA = 0.92
 STRIP = 3                             # Detail: vorab gezeichneter Streifen, in Fensterbreiten
 
 
+ZOOM_STEP = 1.25                      # Faktor je Raste / Tastendruck
+TOUCHPAD_PIXELS_PER_STEP = 40         # Touchpad: so viel Wischstrecke ergibt eine Zoomstufe
+
+
+def zoom_on_scroll(view, on_zoom):
+    """Mausrad über der Wellenform: on_zoom(Faktor), über 1 (nach unten) ist mehr Zeit zu sehen."""
+    def scrolled(controller, _dx, dy):
+        # Mausrad: eine Stufe je Raste (feine Räder melden Bruchteile). Touchpad: stufenlos nach
+        # Wischstrecke, sonst zoomt jedes der vielen kleinen Ereignisse eine volle Stufe
+        steps = dy / TOUCHPAD_PIXELS_PER_STEP if controller.get_unit() == Gdk.ScrollUnit.SURFACE else dy
+        steps = max(-2.0, min(2.0, steps))
+        if steps:
+            on_zoom(ZOOM_STEP ** steps)
+        return True
+
+    wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+    wheel.connect("scroll", scrolled)
+    view.add_controller(wheel)
+
+
 # Farbschemata (Einstellung „Darstellung → Wellenform“): je drei Farben für tief, mittel, hoch.
 # Einfarbig heißt: ein Farbton in drei Helligkeiten, damit die Bänder unterscheidbar bleiben.
 SCHEMES = (("bands", "Drei Bänder (Standard)"), ("blue", "Blau"), ("orange", "Orange"),
@@ -170,6 +190,8 @@ class WaveformView(Gtk.DrawingArea):
         # Ziehen der Wellenform beginnt (True) bzw. endet (False); die Wiedergabe soll dabei ruhen
         "scrub-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
     }
+
+    _b2b_tip_help = True                      # tips.HELP_ATTR: Der Tooltip erklärt nur die Maus
 
     def __init__(self, detail=False, window=8.0, height=100):
         super().__init__(hexpand=True, content_height=height)

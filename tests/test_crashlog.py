@@ -42,6 +42,20 @@ class CrashLog(unittest.TestCase):
             with open(old, encoding="utf-8") as file:
                 self.assertIn("in sichern", file.read())
 
+    def test_busy_survives(self):
+        """Lange beschäftigt ist nicht abgestürzt: Mitschreiben darf das arbeitende Programm nicht mitreißen."""
+        with tempfile.TemporaryDirectory() as folder:
+            done = self.run_python("import time; crashlog.HANG = 0.01; crashlog.NATIVE_AFTER = 99; crashlog.alive()\n"
+                                   "end = time.monotonic() + 2\n"
+                                   "while time.monotonic() < end:\n"
+                                   "    names = {}\n"
+                                   "    exec('def f():\\n return [i for i in range(3)]', names)\n"
+                                   "    names['f']()\n"
+                                   "print('fertig')", folder)
+            self.assertEqual((done.returncode, done.stdout.split()[-1]), (0, "fertig"), done.stderr)
+            with open(os.path.join(folder, crashlog.NAME), encoding="utf-8") as file:
+                self.assertGreater(file.read().count("Timeout ("), 20)
+
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("gdb"), "braucht gdb")
     def test_native_trace(self):
         with tempfile.TemporaryDirectory() as folder:

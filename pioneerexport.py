@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import keys
+import mp3offset
 import pioneerdata
 import pioneeranlz as anlz
 import pioneerpdb as pdb
@@ -297,7 +298,7 @@ def playlist_tables(nodes, by_source):
 
 
 def _write_analysis(root, t, path, waveform_for, mp3_ms):
-    shift = mp3_ms if t.src.lower().endswith(".mp3") else 0
+    shift = round(mp3offset.offset_ms(t.src, mp3_ms))
     wave, duration = (None, t.duration)
     if waveform_for:
         got = waveform_for(t.src)
