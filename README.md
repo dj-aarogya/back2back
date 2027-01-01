@@ -19,6 +19,7 @@ verfügbar.
   Gesucht, Verkauft, Verschenkt, Verloren, Andere). Pro Exemplar lassen sich Kauf- und
   Abgangsdatum, Preis und Verkaufswert speichern. Im Mehrfach-Editor ändert der Reiter
   „Exemplare“ die Exemplare eines Formats und Status in allen markierten Tracks.
+  Felder mit „(mehrere Werte)“ bleiben unverändert; das Symbol rechts im Feld leert sie beim Sichern bei allen.
   Rechtsklick → „Exemplar hinzufügen“ gibt allen markierten Tracks ein Exemplar in einem
   Format (z. B. das Vinyl zum Download); Label, Kat.-Nr. und Kaufdaten kommen vom Vorhandenen.
 - Inventar: alle Album-Exemplare als Tabelle (eine Zeile je Album und Pressung, über alle
