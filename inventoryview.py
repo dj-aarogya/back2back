@@ -16,7 +16,7 @@ import tips
 import coverinput
 import covers
 from coverstrip import CoverStrip, STRIP_WIDTH
-from dnd import enable_header_drag, make_popover, popup_at, set_drag_card
+from dnd import check_list, enable_header_drag, make_popover, popup_at, set_drag_card
 from models import FORMAT_LABELS, FORMATS, STATUS_LABELS
 from sourcelist import INVENTORY_DND_PREFIX
 
@@ -89,17 +89,17 @@ class InventoryView(Gtk.Box):
     Einstellung geändert (speichern). Aktionen bekommen die markierten Units:
     on_edit(units), on_dispose(units), on_show(units), on_add(units, Format),
     on_locate(units, Standort; "" = keiner, NEW_LOCATION = neuen anlegen), on_labels(units),
-    on_discogs(units, ansehen?), on_cover(units, "choose"|"paste"|"remove"),
+    on_discogs(units, ansehen?), on_cover(units, "choose"|"paste"|"remove"), on_positions(units),
     on_drop(Exemplar unter dem Zeiger oder None, value) für hereingezogene Bilder und Dateien."""
 
     def __init__(self, settings, on_settings, on_edit, on_dispose, on_show, on_add, on_locate,
-                 on_labels, on_discogs, on_cover, on_drop):
+                 on_labels, on_discogs, on_cover, on_positions, on_drop):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._settings, self._on_settings = settings, on_settings
         self._on_edit, self._on_dispose = on_edit, on_dispose
         self._on_show, self._on_add, self._on_locate = on_show, on_add, on_locate
         self._on_labels = on_labels
-        self._on_discogs, self._on_cover = on_discogs, on_cover
+        self._on_discogs, self._on_cover, self._on_positions = on_discogs, on_cover, on_positions
         self._location = None                # None = alle, "" = ohne Standort, sonst Name
         self.drag_units = []                 # die gerade gezogenen Zeilen (für main)
         self._drag_text = ""
@@ -147,11 +147,13 @@ class InventoryView(Gtk.Box):
         self.view.add_css_class("data-table")
         self.selection = Gtk.MultiSelection(model=self._store)
         self.view.set_model(self.selection)
+        self._bound = {}                     # (Zelle, Spalte) -> Text der Spalte; nur was gerade angelegt ist
         self._columns = {}
         for key, title, text, sort_key, _vis in COLUMNS:
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._setup_cell, key, text)
             factory.connect("bind", self._bind_cell, key, text)
+            factory.connect("unbind", lambda _f, list_item, key=key: self._bound.pop((list_item, key), None))
             column = Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True,
                                           visible=key in self._shown)
             # nur für Klick und Pfeil im Spaltenkopf, sortiert wird in _refill
@@ -229,8 +231,10 @@ class InventoryView(Gtk.Box):
                                ("show", self._on_show), ("labels", self._on_labels),
                                ("discogs", lambda units: self._on_discogs(units, True)),
                                ("discogs-link", lambda units: self._on_discogs(units, False)),
+                               ("positions", self._on_positions),
                                ("cover", lambda units: self._on_cover(units, "choose")),
                                ("cover-paste", lambda units: self._on_cover(units, "paste")),
+                               ("cover-folder", lambda units: self._on_cover(units, "folder")),
                                ("cover-remove", lambda units: self._on_cover(units, "remove"))):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, cb=callback: self._act(cb))
@@ -262,11 +266,13 @@ class InventoryView(Gtk.Box):
         images = Gio.Menu()
         images.append("Cover wählen …", "inv.cover")
         images.append("Cover einfügen", "inv.cover-paste")
+        images.append("Cover als cover.png in den Ordner", "inv.cover-folder")
         images.append("Cover entfernen", "inv.cover-remove")
         menu.append_section(None, images)
         online = Gio.Menu()
         online.append("Auf Discogs ansehen", "inv.discogs")
         online.append("Discogs-Ausgabe zuordnen …", "inv.discogs-link")
+        online.append("Positionen eintragen …", "inv.positions")
         menu.append_section(None, online)
         third = Gio.Menu()
         third.append("Etiketten drucken …", "inv.labels")
@@ -343,8 +349,12 @@ class InventoryView(Gtk.Box):
             return
         self._actions["discogs"].set_enabled(any(u.value("discogs_id") for u in units))
         self._actions["cover-paste"].set_enabled(coverinput.can_paste(self))
+        self._actions["cover-folder"].set_enabled(
+            len(units) == 1 and any(t.path for t in units[0].tracks)
+            and any(kind == "file" for kind, _path in covers.unit_sources(units[0])))
         self._actions["cover-remove"].set_enabled(any(u.value("cover") for u in units))
-        self._actions["discogs-link"].set_enabled(len(units) == 1 and units[0].format != "file")
+        for name in ("discogs-link", "positions"):
+            self._actions[name].set_enabled(len(units) == 1 and units[0].format != "file")
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
@@ -371,7 +381,8 @@ class InventoryView(Gtk.Box):
             check = Gtk.CheckButton(label=title, active=key in self._shown)
             check.connect("toggled", lambda c, key=key: self.set_column_visible(key, c.get_active()))
             self._column_checks[key] = check
-            box.append(check)
+        self._column_list = check_list(list(self._column_checks.values()), columns=2)
+        box.append(self._column_list)
         show_all = Gtk.Button(label="Alle einblenden")
         show_all.connect("clicked", lambda _b: [c.set_active(True) for c in self._column_checks.values()])
         done = Gtk.Button(label="Fertig", css_classes=["suggested-action"])
@@ -420,7 +431,7 @@ class InventoryView(Gtk.Box):
     def popup_column_menu(self, x, y):
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-        popup_at(self._column_popover, rect)
+        popup_at(self._column_popover, rect, self._column_list)
 
     def _on_filter_changed(self, *_a):
         self._fmt = inventory.FORMAT_FILTERS[self._fmt_drop.get_selected()][0]
@@ -557,6 +568,11 @@ class InventoryView(Gtk.Box):
         self.view.add_tick_callback(tick)
 
     def _bind_cell(self, _factory, list_item, key, text):
+        self._bound[list_item, key] = text
+        self._show_cell(list_item, key, text)
+
+    @staticmethod
+    def _show_cell(list_item, key, text):
         unit = list_item.get_item().unit
         if key == "cover":
             list_item.get_child().show_sources(covers.unit_sources(unit))
@@ -589,7 +605,6 @@ class InventoryView(Gtk.Box):
         und noch zu sehen ist, bleibt markiert."""
         if self._load_id:                                        # load() füllt sie gleich
             return
-        selected = {id(c) for u in self.selected_units() for c in u.copies}
         items = [item for item in self._items if self._match(item)]
         sorter = self.view.get_sorter()
         names = {column: key for key, column in self._columns.items()}
@@ -599,13 +614,28 @@ class InventoryView(Gtk.Box):
             if sort_key is not None:
                 items.sort(key=lambda item, f=sort_key: f(item.unit),
                            reverse=order == Gtk.SortType.DESCENDING)
-        self._store.splice(0, self._store.get_n_items(), items)
-        if selected:
-            self.selection.unselect_all()
-            for pos, item in enumerate(items):
-                if any(id(c) in selected for c in item.unit.copies):
-                    self.selection.select_item(pos, False)
+        self._replace_rows(items)
         self._update_footer()
+
+    def _replace_rows(self, items):
+        """Tauscht nur den Bereich aus, in dem sich Zeilen geändert haben: Alles neu zu füllen, dauert bei großen
+        Mediatheken Sekunden, und die Tabelle verliert dabei Fokus und Stelle."""
+        old = list(self._store)
+        most = min(len(old), len(items))
+        start = next((i for i in range(most) if old[i] is not items[i]), most)
+        end = next((i for i in range(most - start) if old[-1 - i] is not items[-1 - i]), most - start)
+        if start == len(old) == len(items):
+            return
+        selected = {id(old[p]) for p in self._selected_positions()}
+        root = self.get_root()
+        focus = root.get_focus() if root is not None else None
+        focused = focus is not None and focus.is_ancestor(self.view)
+        self._store.splice(start, len(old) - end - start, items[start:len(items) - end])
+        again = [pos for pos in range(start, len(items) - end) if id(items[pos]) in selected]
+        for pos in again:
+            self.selection.select_item(pos, False)
+        if again and focused:                                    # sonst landet der Fokus in der Seitenleiste
+            self._scroll_later(items[again[0]])
 
     def load(self, get_tracks):
         """Beim Wechsel ins Inventar: get_tracks() liefert die Tracks. Bei einer großen Mediathek
@@ -650,15 +680,35 @@ class InventoryView(Gtk.Box):
         return inventory.matches(item.unit, self._fmt, self._status, self.search.get_text())
 
     def show_tracks(self, tracks):
-        """Neu aufbauen; die Auswahl bleibt erhalten, soweit die Exemplare noch da sind."""
+        """Auffrischen; Zeilen, deren Exemplare noch da sind, bleiben samt Auswahl und Stelle erhalten."""
         if self._load_id:
             return                                               # gleich lädt load() ohnehin alles
-        self._items = [UnitItem(u) for u in inventory.build_units(tracks)]
+        known = {id(copy): item for item in self._items for copy in item.unit.copies}
+        items, used = [], set()
+        for unit in inventory.build_units(tracks):
+            item = next((known[id(c)] for c in unit.copies if id(c) in known and id(known[id(c)]) not in used), None)
+            if item is None:
+                item = UnitItem(unit)
+            used.add(id(item))
+            items.append((item, unit))
+        for item, unit in items:                                 # erst jetzt: known zählt auf die alten Exemplare
+            item.unit = unit
+        self._items = [item for item, _unit in items]
         self._refill()
+        self.refresh_cells()
+
+    def refresh_cells(self):
+        """Die sichtbaren Zeilen neu beschriften, ohne die Tabelle anzufassen (auch nach neuen Bildern)."""
+        for (list_item, key), text in list(self._bound.items()):
+            if list_item.get_item() is not None:
+                self._show_cell(list_item, key, text)
+
+    def _selected_positions(self):
+        bitset = self.selection.get_selection()
+        return [bitset.get_nth(i) for i in range(bitset.get_size())]
 
     def selected_units(self):
-        bitset = self.selection.get_selection()
-        return [self._store.get_item(bitset.get_nth(i)).unit for i in range(bitset.get_size())]
+        return [self._store.get_item(pos).unit for pos in self._selected_positions()]
 
     def visible_units(self):
         return [item.unit for item in self._store]

@@ -69,7 +69,8 @@ class Keylock(unittest.TestCase):
                 starts = starts[1:]                             # der erste kann angeschnitten sein
                 self.assertGreater(len(starts), 6)
                 grid = starts[0] + np.arange(len(starts)) * 0.5 / rate
-                self.assertLess(np.abs(starts - grid).max(), 0.008, np.round((starts - grid) * 1000, 1))
+                # so genau, wie scaletempo die Stücke anschließt (audioengine.STRETCH)
+                self.assertLess(np.abs(starts - grid).max(), 0.001 if rate == 1.0 else 0.012, np.round((starts - grid) * 1000, 1))
 
 
 if __name__ == "__main__":

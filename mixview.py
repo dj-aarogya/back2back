@@ -23,7 +23,7 @@ import beatsync
 import coverstrip
 import keys
 import minidecks
-from deckcontrols import DeckControls
+from deckcontrols import DeckControls, focus_for_typing_only, pass_keys
 from dnd import text_drop_target
 import tips
 from waveform import WaveformView, zoom_on_scroll
@@ -362,8 +362,13 @@ class DeckStrip(Gtk.Box):
         original = Gtk.Button(label="Zurücksetzen")
         original.connect("clicked", lambda _b: self.reset_pitch())
         grid.attach(original, 0, 3, 3, 1)
+        for spin in (self._percent_spin, self._bpm_spin):
+            focus_for_typing_only(spin)
         popover = Gtk.Popover(child=grid)
         popover.connect("show", lambda _p: self._sync_bpm_spin())
+        # GTK setzt den Fokus beim Öffnen ins erste Textfeld; getippt wird erst nach einem Klick dorthin
+        popover.connect_after("map", lambda p: GLib.idle_add(p.get_root().set_focus, None) and None)
+        pass_keys(popover)
         return popover
 
     def _track_bpm(self, position=None):

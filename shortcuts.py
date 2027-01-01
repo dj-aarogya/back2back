@@ -100,7 +100,9 @@ MENU = {"import_files": None, "import_folders": None, "take_purchases": "purchas
         "sync_traktor": "traktor", "sync_itunes": "itunes",
         "sync_mixxx": "mixxx", "sync_tidal": "tidal", "sync_navidrome": "navidrome",
         "sync_network": "network", "find_missing": None, "read_tags": None, "sync_discogs": None,
-        "discogs_positions": None,        "export_usb": "usb", "export_m3u": None, "export_itunes": None}
+        "discogs_positions": None, "export_usb": "usb", "export_m3u": None, "export_itunes": None}
+
+PARTS = {**MENU, "labels": "labels"}         # Aktion -> Programmteil (None: immer da)
 
 # Diese Aktionen gehören zu ganzen Tastengruppen (die Taste bestimmt den Slot) und sind nicht änderbar
 FIXED = ("hot_cue", "hot_cue_delete")
@@ -208,8 +210,10 @@ def make_actions(deck, player, toggle_deck, show_help, open_preferences, open_la
     }
 
 
-def _part_used(settings, part):
+def _shown(settings, name):
+    """Gehört die Aktion zu keinem oder zu einem genutzten Programmteil?"""
     import firstrun                                     # erst hier: firstrun braucht kein shortcuts
+    part = PARTS.get(name)
     return part is None or firstrun.used(settings, part)
 
 
@@ -525,7 +529,7 @@ def show_help_window(parent, manager, on_customize):
     grid = Gtk.Grid(row_spacing=6, column_spacing=24, margin_top=16, margin_bottom=8,
                     margin_start=16, margin_end=16)
     rows = [(d, k, n) for d, k, n in manager.table()
-            if n not in MENU or (k and _part_used(manager.settings, MENU[n]))]
+            if _shown(manager.settings, n) and (n not in MENU or k)]
     for row, (description, keys, _name) in enumerate(rows):
         grid.attach(Gtk.Label(label=description, xalign=0), 0, row, 1, 1)
         key_label = Gtk.Label(label=pretty_keys(keys), xalign=0)
@@ -557,17 +561,17 @@ class ShortcutPanel(Gtk.Box):
     """Tastenkürzel ändern (Seite der Einstellungen): je Aktion Ändern (Taste drücken),
     Hinzufügen, Entfernen, Zurücksetzen. Änderungen gelten sofort."""
 
-    def __init__(self, manager, expert_switch=None):
-        """expert_switch: die Kürzel der Menüs nur im Expertenmodus zeigen (expert.ExpertSwitch)."""
+    def __init__(self, manager, expert_switch=None, part_used=None):
+        """expert_switch: die Kürzel der Menüs nur im Expertenmodus zeigen (expert.ExpertSwitch). part_used(Programmteil):
+        nach den Haken im Fenster, sonst gelten die gesicherten Einstellungen; nach einer Änderung refresh() rufen."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._manager = manager
+        self._part_used = part_used
         hint = Gtk.Label(label="Änderungen gelten sofort; „Abbrechen“ der Einstellungen macht sie "
                                "rückgängig.",
                          xalign=0, wrap=True)
         hint.add_css_class("dim-label")
         self.append(hint)
-        if expert_switch is not None:
-            self.append(expert_switch.note("shortcuts"))
         self._rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._menu_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         heading = Gtk.Label(xalign=0, margin_top=12)
@@ -576,8 +580,7 @@ class ShortcutPanel(Gtk.Box):
         menu_section.append(heading)
         menu_section.append(self._menu_rows)
         if expert_switch is not None:
-            expert_switch.only(menu_section, "shortcuts",
-                               lambda: any(manager.is_custom(n) for n in MENU))
+            expert_switch.only(menu_section, lambda: any(manager.is_custom(n) for n in MENU))
             self._expert = expert_switch
         else:
             self._expert = None
@@ -591,6 +594,14 @@ class ShortcutPanel(Gtk.Box):
         self.append(reset_all)
         self._rebuild()
 
+    def refresh(self):
+        self._rebuild()
+
+    def _shown(self, name):
+        if self._part_used is None:
+            return _shown(self._manager.settings, name)
+        return PARTS.get(name) is None or self._part_used(PARTS[name])
+
     def _rebuild(self):
         for box in (self._rows, self._menu_rows):
             child = box.get_first_child()
@@ -599,7 +610,7 @@ class ShortcutPanel(Gtk.Box):
                 box.remove(child)
                 child = following
         for description, keys, name in self._manager.table():
-            if name in MENU and not _part_used(self._manager.settings, MENU[name]):
+            if not self._shown(name):
                 continue
             row = Gtk.Box(spacing=8)
             row.append(Gtk.Label(label=description, xalign=0, hexpand=True, wrap=True))
@@ -625,7 +636,7 @@ class ShortcutPanel(Gtk.Box):
                     row.append(button)
             (self._menu_rows if name in MENU else self._rows).append(row)
         if self._expert is not None:
-            self._expert.update()                       # Hinweis „weicht vom Standard ab“
+            self._expert.update()                       # eigene Kürzel zeigen die Menüs
 
     def _set(self, name, keys):
         self._manager.set_keys(name, keys)

@@ -7,7 +7,9 @@ Aus jeder Datei entsteht ein Track mit Exemplaren. Zuordnung der Tags:
     Title, Artist, Album, Album Artist, Genre, Track, Compilation, Länge, Initial Key
         -> Titel, Artist, Album, Album-Interpret, Genre, Track-Nr., Compilation, Dauer, Tonart
     Comment       -> Kommentar; auf Wunsch die erste Zeile auch als Katalognummer (siehe tagrules)
-    Grouping      -> auf Wunsch Label des Exemplars (siehe tagrules)
+    Label         -> Label des Exemplars (ID3 TPUB, FLAC/Ogg LABEL, ORGANIZATION oder PUBLISHER, m4a LABEL; dieselben
+                     Tags liest Navidrome); fehlt es, auf Wunsch die Gruppierung (siehe tagrules)
+    Katalognummer -> CATALOGNUMBER; fehlt sie, siehe Comment
     Date          -> Erscheinungsdatum des Exemplars und Jahr des Tracks
     Rating        -> Sternebewertung (0 bis 5), siehe rating_from_tag:
                      MP3: POPM-Frame (0–255, Skala wie Windows Media Player/MusicBee),
@@ -29,6 +31,7 @@ import datetime
 import filecmp
 import os
 import shutil
+import unicodedata
 from collections import namedtuple
 
 import artistnames
@@ -45,7 +48,13 @@ FRONT_COVER = 3                      # Bildtyp "Cover (vorne)" in ID3 und FLAC
 # AIFF und WAV tragen reine ID3-Tags (ohne die "easy"-Schlüssel): Schlüssel -> ID3-Frame
 _ID3_FRAMES = {"title": "TIT2", "artist": "TPE1", "album": "TALB", "albumartist": "TPE2",
                "tracknumber": "TRCK", "grouping": "TIT1", "compilation": "TCMP", "initialkey": "TKEY",
-               "discnumber": "TPOS", "isrc": "TSRC"}
+               "discnumber": "TPOS", "isrc": "TSRC", "organization": "TPUB"}
+# Label: „organization“ ist bei ID3 TPUB; Picard schreibt „[no label]“ und „[none]“, wenn es keins gibt
+LABEL_KEYS = ("label", "organization", "publisher", "label_text")
+# Eigene Felder schreiben Programme wie Audacity in ID3 als TXXX mit dem Feldnamen: Schlüssel -> Namen dort
+FREE_KEYS = {"catalognumber": ("CATALOGNUMBER",), "label_text": ("LABEL",),
+             "albumartist_text": ("ALBUMARTIST", "ALBUM ARTIST")}
+_NONE = ("[no label]", "[none]", "none")
 
 ImportResult = namedtuple("ImportResult", "tracks new have_tags problems covers cancelled",
                           defaults=(False,))
@@ -98,6 +107,11 @@ def _popm_rating(id3, key):
     return [str(frame.rating) for frame in id3.getall("POPM")]
 
 
+def _free_text(id3, key):
+    """Werte eines TXXX-Felds (Groß- und Kleinschreibung des Namens egal)."""
+    return [str(text) for frame in id3.getall("TXXX") if frame.desc.upper() in FREE_KEYS[key] for text in frame.text]
+
+
 def _register_id3_keys():
     """EasyID3 kennt "grouping" (TIT1), "comment" (COMM), "initialkey" (TKEY) und die
     Bewertung (POPM) nicht von sich aus."""
@@ -111,10 +125,14 @@ def _register_id3_keys():
     EasyID3.RegisterKey(
         "comment", lambda id3, key: [t for frame in id3.getall("COMM") for t in frame.text])
     EasyID3.RegisterKey("popm_rating", _popm_rating)
-    try:                                               # m4a: ISRC als iTunes-Freiform-Atom
+    for key in FREE_KEYS:
+        if key not in EasyID3.Get:
+            EasyID3.RegisterKey(key, lambda id3, key: _free_text(id3, key))
+    try:                                               # m4a: iTunes-Freiform-Atome
         from mutagen.easymp4 import EasyMP4Tags
-        if "isrc" not in EasyMP4Tags.Get:
-            EasyMP4Tags.RegisterFreeformKey("isrc", "ISRC")
+        for key in ("isrc", "label", "catalognumber"):
+            if key not in EasyMP4Tags.Get:
+                EasyMP4Tags.RegisterFreeformKey(key, key.upper())
     except ImportError:
         pass
     _id3_keys_registered = True
@@ -128,6 +146,8 @@ def _id3_values(tags, key):
         return [t for frame in tags.getall("COMM") for t in frame.text]
     if key == "artists":
         return [str(t) for frame in tags.getall("TXXX:ARTISTS") for t in frame.text]
+    if key in FREE_KEYS:
+        return _free_text(tags, key)
     if key == "date":
         frames = tags.getall("TDRC") or tags.getall("TYER")
         return [str(t) for frame in frames for t in frame.text]
@@ -168,6 +188,49 @@ def read_length(path):
         return 0
 
 
+def _folded_parts(path):
+    """Ordner und Dateiname, von hinten, ohne Unterschied bei Groß/Klein und Umlaut-Schreibweise (macOS)."""
+    return unicodedata.normalize("NFC", os.path.normpath(path)).casefold().split(os.sep)[::-1]
+
+
+def match_moved(tracks, files):
+    """Ordnet Tracks, deren Datei fehlt, den gefundenen Dateien zu: gleicher Dateiname, bei mehreren entscheiden die
+    gleichen Ordner darüber (…/Artist/Album/01 - Intro.mp3). Gibt ([(Track, Datei)], unklare Tracks) zurück."""
+    by_name = {}
+    for file in files:
+        parts = _folded_parts(file)
+        by_name.setdefault(parts[0], []).append((file, parts))
+    wanted = {}
+    for track in tracks:
+        parts = _folded_parts(track.path)
+        wanted.setdefault(parts[0], {}).setdefault(tuple(parts), []).append(track)
+
+    def common(one, other):
+        return next((i for i, (a, b) in enumerate(zip(one, other)) if a != b), min(len(one), len(other)))
+
+    def best(parts, others):
+        """Stelle des einzigen, das am weitesten übereinstimmt, sonst None. Mit Auswahl zählt der Name allein nicht."""
+        scores = [common(parts, other) for other in others]
+        top = max(scores)
+        return scores.index(top) if scores.count(top) == 1 else None
+
+    found, unclear = [], []
+    for name, paths in wanted.items():
+        hits = by_name.get(name)
+        if not hits:
+            continue
+        olds, news = list(paths), [parts for _file, parts in hits]
+        for i, old in enumerate(olds):
+            hit = best(old, news)
+            sure = hit is not None and best(news[hit], olds) == i and (
+                len(olds) == len(news) == 1 or common(old, news[hit]) > 1)
+            if sure:
+                found += [(track, hits[hit][0]) for track in paths[old]]
+            else:
+                unclear += paths[old]
+    return found, unclear
+
+
 def read_tags(path, strict=False):
     """Gibt (Eigenschaften als dict, mutagen_vorhanden) zurück.
 
@@ -205,7 +268,7 @@ def read_tags(path, strict=False):
 
     for prop, key in (("title", "title"), ("artist", "artist"), ("album", "album"),
                       ("album_artist", "albumartist"), ("musical_key", "initialkey")):
-        text = first(key)
+        text = first(key) or (first("albumartist_text") if key == "albumartist" else "")
         if text:
             props[prop] = text
 
@@ -244,7 +307,10 @@ def read_tags(path, strict=False):
         props["duration"] = int(round(length))
 
     # --- Exemplare ---
-    label = tagrules.label(first("grouping"))
+    def of_release(*keys):
+        return next((v for key in keys for v in values(key) if v.casefold() not in _NONE), "")
+
+    label = of_release(*LABEL_KEYS) or tagrules.label(first("grouping"))
     if label:
         props["label"] = label
 
@@ -253,7 +319,7 @@ def read_tags(path, strict=False):
         props["tags"] = normalize_genres(";".join(tags))
     if comment:
         props["comment"] = comment
-    catalog = tagrules.catalog_number(comment)
+    catalog = of_release("catalognumber") or tagrules.catalog_number(comment)
     if catalog:
         props["catalog_number"] = catalog
 

@@ -10,10 +10,12 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 NAME, OLD_NAME = "absturz.txt", "absturz-alt.txt"
 HANG = 8.0                      # s ohne alive(): dann gilt die Oberfläche als hängen geblieben
-MARKS = ("Fatal Python error", "Timeout (")      # so beginnt faulthandler bei Absturz und Hänger
+MARKS = ("Fatal Python error", "Timeout (")      # so beginnen die Einträge bei Absturz und Hänger
+STUCK = 15.0                    # s: so lange kommt kein Python-Code mehr dran, auch nicht im Hintergrund
 NATIVE_AFTER = 20.0             # s: dann hält gdb (falls installiert, nur Linux) auch die Stelle in GTK fest
 _last = [0.0]                   # letzter Aufruf von alive()
 _file = None                    # muss offen bleiben
@@ -44,24 +46,52 @@ def start(folder, info=""):
 
 
 def alive():
-    """Regelmäßig aus der Hauptschleife aufrufen. Bleibt der nächste Aufruf HANG Sekunden aus, schreibt ein
-    Thread ohne Python auf, wo alle anderen gerade stehen, und das alle HANG Sekunden: So ist zu sehen, ob es
-    an einer Stelle wartet oder im Kreis läuft."""
+    """Regelmäßig aus der Hauptschleife aufrufen. Bleibt der nächste Aufruf HANG Sekunden aus, schreibt _watch
+    auf, wo alle Threads gerade stehen, und das alle HANG Sekunden: So ist zu sehen, ob es an einer Stelle wartet
+    oder im Kreis läuft."""
     if _file is not None:
-        faulthandler.dump_traceback_later(HANG, repeat=True, file=_file)
         first, _last[0] = not _last[0], time.monotonic()
-        if first and sys.platform == "linux":
+        _guard()
+        if first:
             threading.Thread(target=_watch, daemon=True).start()
+
+
+def _guard():
+    """Kommt auch _watch nicht mehr dran, hält C-Code Python an: Dann (und nur dann) schreibt faulthandler mit.
+    Es liest die Aufrufe der Threads, ohne sie anzuhalten; arbeitet Python dabei weiter, stürzt das Programm ab."""
+    faulthandler.dump_traceback_later(STUCK, repeat=False, file=_file)
 
 
 def _watch():
     """Wartet im Hintergrund auf einen Hänger; je Programmlauf eine Aufnahme mit gdb."""
-    while time.monotonic() - _last[0] < NATIVE_AFTER:
-        time.sleep(min(2.0, NATIVE_AFTER / 4))
+    written, native = 0.0, sys.platform != "linux"
+    while True:
+        time.sleep(min(1.0, HANG / 4, NATIVE_AFTER / 4))
+        _guard()
+        now, last = time.monotonic(), _last[0]
+        if now - last >= HANG and now - max(last, written) >= HANG:
+            written = now
+            _write_stacks(now - last)
+        if now - last >= NATIVE_AFTER and not native:
+            native = True
+            try:
+                native_trace()
+            except (OSError, subprocess.SubprocessError) as err:
+                print("Keine Aufnahme mit gdb:", err, file=sys.stderr, flush=True)
+
+
+def _write_stacks(seconds):
+    """Wo jeder Thread steht. Hier läuft Python, also steht jeder andere Python-Code still: Das ist sicher."""
+    names = {t.ident: t.name for t in threading.enumerate()}
+    parts = [f"Timeout ({seconds:.0f} s)!\n"]
+    for ident, frame in sys._current_frames().items():
+        if ident != threading.get_ident():
+            parts.append(f"\nThread {names.get(ident, ident)}:\n" + "".join(traceback.format_stack(frame)))
     try:
-        native_trace()
-    except (OSError, subprocess.SubprocessError) as err:
-        print("Keine Aufnahme mit gdb:", err, file=sys.stderr, flush=True)
+        _file.write("".join(parts) + "\n")
+        _file.flush()
+    except (OSError, ValueError):
+        pass
 
 
 def native_trace():

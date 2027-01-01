@@ -5,13 +5,15 @@ import math
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 
 import discogs
 import inventory
 from autolists import read_date
 from models import FORMAT_LABELS, GONE_STATUSES, STATUS_LABELS, split_amount
-from trackeditor import DATE_HINT, SHARED_COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog, show_date_on_leave
+from trackbrowser import natural_key
+from trackeditor import (DATE_HINT, SHARED_COPY_FIELDS, FieldForm, _scrolled, _wrap_dialog, number_hint,
+                         show_date_on_leave)
 
 
 def _money(value):
@@ -214,3 +216,50 @@ class DiscogsLinkDialog(Gtk.Window):
         self.close()
         discogs.link(self._unit.copies, *choice, clear_positions=clear)
         self._on_done()
+
+
+class PositionsDialog(Gtk.Window):
+    """Positionen (A1, B2 …) aller Tracks eines Album-Exemplars auf einmal; on_done() nach einer Änderung. Ein leeres
+    Feld heißt: Es gilt die Track-Nr., die grau darin steht. Track-Nr. und Dateiname ändern sich nicht."""
+
+    def __init__(self, parent, unit, on_done):
+        super().__init__(title="Positionen eintragen", transient_for=parent, modal=True)
+        self.set_default_size(560, -1)
+        self._on_done = on_done
+
+        def order(row):
+            track, copy = row
+            return natural_key(track.disc), natural_key(track.number), natural_key(copy.position), track.title.casefold()
+        grid = Gtk.Grid(row_spacing=6, column_spacing=12, margin_end=12)        # Platz für die Bildlaufleiste
+        self._rows = []                                  # (Exemplar, Feld)
+        for i, (track, copy) in enumerate(sorted(zip(unit.tracks, unit.copies), key=order)):
+            entry = Gtk.Entry(text=copy.position, width_chars=14, max_width_chars=14,
+                              placeholder_text=number_hint(track.number))
+            entry.connect("activate", self._next, i + 1)
+            song = f"{track.artist} – {track.title}" if track.artist else track.title
+            grid.attach(entry, 0, i, 1, 1)
+            grid.attach(Gtk.Label(label=song, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+                                  tooltip_text=song), 1, i, 1, 1)
+            self._rows.append((copy, entry))
+        facts = [f for f in (FORMAT_LABELS.get(unit.format, unit.format), unit.value("label"),
+                             unit.value("catalog_number")) if f]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.append(Gtk.Label(label=f"{unit.artist} – {unit.title}", xalign=0, wrap=True, css_classes=["heading"]))
+        box.append(Gtk.Label(label=" · ".join(facts), xalign=0, wrap=True, css_classes=["dim-label"]))
+        box.append(_scrolled(grid, parent, 260))
+        box.append(Gtk.Label(label="Eingabetaste: nächstes Feld. Leere Felder zeigen die Track-Nr.", xalign=0, wrap=True,
+                             css_classes=["dim-label"]))
+        _wrap_dialog(self, box, self._on_ok)
+        self._rows[0][1].grab_focus()
+
+    def _next(self, _entry, index):
+        (self._rows[index][1] if index < len(self._rows) else self.get_default_widget()).grab_focus()
+
+    def _on_ok(self):
+        changed = [(copy, entry.get_text().strip()) for copy, entry in self._rows
+                   if entry.get_text().strip() != copy.position]
+        self.close()
+        for copy, position in changed:
+            copy.position = position
+        if changed:
+            self._on_done()

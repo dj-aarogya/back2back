@@ -2,7 +2,7 @@ import math
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk, GLib
 
 import beatgrid
 import tips
@@ -33,6 +33,45 @@ def loop_label(deck, loop):
 # Einrasten gilt für beide Decks gemeinsam; main setzt hier die Funktion, die es umschaltet
 # (beide Decks, Einstellung „deck_snap“). Ohne sie gilt die Taste nur für ihr Deck.
 SNAP = {"set": None}
+
+
+def focus_for_typing_only(spin):
+    """GTK setzt den Fokus auch bei „+“ und „−“ ins Textfeld, und die Tastenkürzel schweigen dann. Er geht danach
+    dorthin zurück, wo er war; auch die Eingabetaste verlässt das Feld."""
+    def leave(target=None):
+        root = spin.get_root()
+        if root is not None and root.get_focus() is not None and root.get_focus().is_ancestor(spin):
+            root.set_focus(target)
+        return GLib.SOURCE_REMOVE
+
+    def pressed(_gesture, _n, x, y):
+        text, at = spin.get_delegate(), spin.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if at is None or at is spin or at is text or at.is_ancestor(text):
+            return
+        before = spin.get_root().get_focus()
+        if isinstance(before, Gtk.Editable):
+            before = None                                   # war beim Tippen, hier oder in einem anderen Feld
+        GLib.idle_add(leave, before, priority=GLib.PRIORITY_HIGH_IDLE)
+
+    click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    click.connect("pressed", pressed)
+    spin.add_controller(click)
+    spin.get_delegate().connect_after("activate", lambda _t: GLib.idle_add(leave) and None)
+
+
+def pass_keys(popover):
+    """Tastenkürzel des Hauptfensters auch bei offenem Popover; GTK behält die Tasten sonst darin. Beim Tippen
+    in ein Textfeld bleiben sie dort, Escape und Tabulator immer."""
+    def forward(controller, keyval, _code, _state):
+        window = popover.get_root()
+        if keyval in (Gdk.KEY_Escape, Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab) or isinstance(window.get_focus(), Gtk.Editable):
+            return False
+        return controller.forward(window)
+
+    controller = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    controller.connect("key-pressed", forward)
+    controller.connect("key-released", lambda c, *_args: c.forward(popover.get_root()) and None)    # auch beim Tippen
+    popover.add_controller(controller)
 
 
 class DeckControls(Gtk.Box):

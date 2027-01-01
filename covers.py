@@ -245,6 +245,23 @@ def save_cover_bytes(data, folder):
     return dest
 
 
+def copy_to_folders(source, folders):
+    """Legt ein Bild (Bilddaten oder Pfad) als cover.png in jeden der Ordner. Wirft OSError."""
+    if isinstance(source, str):
+        with open(source, "rb") as fh:
+            source = fh.read()
+    for folder in folders:
+        dest = save_cover_bytes(source, folder)
+        if not source.startswith(PNG_SIGNATURE):                # nur einmal umwandeln
+            with open(dest, "rb") as fh:
+                source = fh.read()
+
+
+def folders_of(tracks):
+    """Die vorhandenen Ordner der Audiodateien, jeder einmal."""
+    return [f for f in dict.fromkeys(os.path.dirname(t.path) for t in tracks if t.path) if os.path.isdir(f)]
+
+
 # ---------- Vorschaubilder für die Track-Tabelle ----------
 # Große Cover (mehrere tausend Pixel) wären als Textur sehr groß; die Tabelle bekommt deshalb
 # verkleinerte Kopien, die im Hintergrund geladen und begrenzt zwischengespeichert werden.
