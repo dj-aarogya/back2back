@@ -47,7 +47,8 @@ verfügbar.
   oder Farbe, auf Wunsch nach mehreren zugleich; Listen mit mehr als 99 Tracks (im Expertenmodus einstellbar) teilen sich auf: Genres nach den
   weiteren Genres ihrer Tracks, alles andere nach Jahren und Monaten (Rechtsklick → „Unterteilen nach“ oder Einstellungen → Anzeige).
 
-  Einzelne Quellen der Seitenleiste lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
+  Einzelne Quellen der Seitenleiste lassen sich in den Einstellungen oder per Rechtsklick ausblenden, einzelne
+  Genres, Jahre, Farben, Bewertungen und Tags ebenfalls per Rechtsklick (sie stehen dann unten in „Ausgeblendet“).
 - Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,
   Artist, Tonart (gleiche Tonart in jeder Schreibweise zusammengefasst, nach Quintenzirkel),
   BPM-Bereiche, Jahrzehnt, Jahr, Bewertung und Farbe.

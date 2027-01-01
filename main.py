@@ -76,7 +76,7 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import SEPARATOR, CheckTree
-from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, HIDDEN_LISTS_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
 from trackbrowser import COPY_TAKEOVER, TrackBrowser
 from trackeditor import TrackEditor, _available_height
@@ -338,6 +338,7 @@ def on_activate(app):
     if autolists.GROUPS_SETTING not in settings:                # Mediatheken von früher behalten ihre Favoriten-Listen
         settings[autolists.GROUPS_SETTING] = dict(autolists.OLD_GROUPS) if library else {}
     sl.set_groups_source(lambda key: autolists.groups_of(settings, key))
+    sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
     refresh_groups()
     hidden = settings.get(HIDDEN_SETTING)
     if isinstance(hidden, list):                                # von Hand ausgeblendete Sources
@@ -2066,6 +2067,7 @@ def on_activate(app):
         notify_decks()
         shortcut_manager._reload()
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
@@ -2258,6 +2260,7 @@ def on_activate(app):
         theme.set_text_scale(settings.get("text_scale", 100))
         tagrules.use(settings)
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
         if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
             keys.set_format(settings.get("key_format"))
             browser.refresh_keys()
@@ -2475,6 +2478,12 @@ def on_activate(app):
         schedule_save()
 
     sl.connect("hidden-changed", on_hidden_changed)
+
+    def on_hidden_lists_changed(_sl):
+        settings[HIDDEN_LISTS_SETTING] = sl.hidden_lists()
+        schedule_save()
+
+    sl.connect("hidden-lists-changed", on_hidden_lists_changed)
 
     def lost_lists(chosen, limit=None):
         """Hinweis, wenn durch andere Unterteilungen (chosen: {Source: Schlüssel}) oder eine andere Höchstlänge Listen wegfallen, die für einen

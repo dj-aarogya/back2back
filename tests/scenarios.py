@@ -572,6 +572,58 @@ def group_lists(app):
     window.close()
 
 
+def hide_lists(app):
+    """Einzelne Listen ausblenden: Sie stehen unten in „Ausgeblendet“, für Abgleich und Export ändert sich nichts."""
+    lists, tracks = app.objects("SourceList")[0], list(app.library.values())
+    for track, genre in zip(tracks, ("House", "Pop; House", "Techno")):
+        track.genre, track.tags = genre, "Warm-up"
+    lists.emit("groups-requested", "library", ["genre", "split"])
+    library = lists.sources["library"]
+
+    def shown(item=library):
+        return [i.title for i in (item.children if item.shown is None else item.shown)]
+
+    def click(item, action):
+        menu = lists._menu_for(item)
+        assert {"hide-list": "list", "show-list": "list-hidden"}[action] == menu or item.is_fold or "tag" in menu, menu
+        lists._ctx_item = item
+        lists.activate_action("src." + action, None)
+
+    def find(title, parent=library):
+        return next(i for i in parent.children if i.title == title)
+    assert shown() == ["House", "Pop", "Techno"]
+    lists.selection.set_selected(lists._find_row(find("Pop"))[0])
+    click(find("Pop"), "hide-list")
+    assert shown() == ["House", "Techno", "Ausgeblendet"] and shown(library.fold) == ["Pop"]
+    assert lists.selected_item() is library                     # die Zeile ist weg: eine Ebene höher
+    assert [i.title for i in library.children] == ["House", "Pop", "Techno"]    # so lesen es Abgleich und Export
+    yield lambda: _settings(app).get("hidden_lists") == {"library": ["genre\x1fpop"]}
+
+    lists._reveal(find("Pop"))                                  # auch nach einem Neuaufbau gewählt und aufgeklappt
+    lists.selection.set_selected(lists._find_row(find("Pop"))[0])
+    app.function("library_changed")()
+    assert lists.selected_item() is find("Pop") and shown() == ["House", "Techno", "Ausgeblendet"]
+    lists.selection.set_selected(lists._find_row(library.fold)[0])
+    app.function("library_changed")()
+    assert lists.selected_item() is library.fold and lists._menu_for(library.fold) == "fold"
+
+    lists.emit("groups-requested", "library", ["genre", "rating", "split"])     # mehrere: gilt im Ordner „Genre“ weiter
+    genre = find("Genre")
+    assert shown() == ["Genre", "Bewertung"] and shown(genre) == ["House", "Techno", "Ausgeblendet"], shown()
+    assert lists._menu_for(genre) == "derived"
+    click(find("House", genre), "hide-list")
+    assert shown(genre) == ["Techno", "Ausgeblendet"] and shown(genre.fold) == ["House", "Pop"]
+    click(find("Pop", genre), "show-list")
+    assert shown(genre) == ["Pop", "Techno", "Ausgeblendet"]
+    click(genre.fold, "show-list")
+    assert shown(genre) == ["House", "Pop", "Techno"]
+
+    tags = lists.sources["tags"]
+    click(find("Warm-up", tags), "hide-list")
+    assert shown(tags) == ["Ausgeblendet"] and not lists.is_tag_item(tags.fold)
+    yield lambda: _settings(app).get("hidden_lists") == {"tags": ["tag\x1fwarm-up"]}
+
+
 def labels_ask_first(app):
     """Etiketten ohne Markierung: erst fragen; im Inventar gilt die Tabelle dort."""
     from models import Copy
