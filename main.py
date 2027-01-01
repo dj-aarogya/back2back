@@ -96,7 +96,8 @@ UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nic
 FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
 # Wo Listen der Seitenleiste angehakt sein können: (Einstellung mit den Häkchen, Name)
 LIST_USERS = (("mixxx_marks", "Mixxx"), ("traktor_marks", "Traktor"), ("navidrome_marks", "Navidrome"),
-              ("tidal_marks", "Tidal"), ("export_marks", "USB-Export"), ("playlist_export_marks", "Playlist-Export"))
+              ("tidal_marks", "Tidal"), ("export_marks", "USB-Export"), ("playlist_export_marks", "Playlist-Export"),
+              (itunesexport.MARKS_SETTING, "iTunes-XML"))
 # Track-Felder, die weder Listen noch Gruppen der Seitenleiste bestimmen (siehe TrackBrowser.depends_on)
 LISTS_IGNORE = frozenset(("number", "title", "comment", "isrc", "year"))
 

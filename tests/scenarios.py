@@ -557,6 +557,9 @@ def group_lists(app):
     settings["mixxx_marks"]["Favoriten\x1fGenre\x1fHouse"] = True
     window._group_checks["favorites"]["rating"].set_active(False)
     assert "Mixxx" in window._groups_note.get_label() and window._groups_note.get_visible()
+    settings["itunes_export_marks"] = {"Favoriten\x1fGenre\x1fHouse": True}
+    window._on_group_toggled(None)
+    assert "Mixxx, iTunes-XML" in window._groups_note.get_label(), window._groups_note.get_label()
     window._on_take()
     assert titles("library")[-1] == "Ohne Bewertung" and titles("favorites") == ["House", "Ohne Genre"], titles("library")
     assert not window._groups_note.get_visible()
