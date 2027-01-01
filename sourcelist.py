@@ -292,7 +292,7 @@ class SourceList(Gtk.ListView):
                          lambda e, _p: e.set_can_target(e.get_editing()))
         box.append(editable)
 
-        # Nur bei Sources: rechtsbündiger Text "Ausblenden"/"Einblenden" statt Dreieck,
+        # Nur bei Sources: rechtsbündiger Text "Zuklappen"/"Aufklappen" statt Dreieck,
         # erscheint erst beim Darüberfahren mit der Maus
         toggle = Gtk.Button(has_frame=False, focus_on_click=False, visible=False,
                             halign=Gtk.Align.END, valign=Gtk.Align.CENTER)
@@ -412,9 +412,9 @@ class SourceList(Gtk.ListView):
     def _toggle_of(expander):
         return expander.get_child().get_last_child()
 
-    def _update_toggle(self, toggle, row):
-        names = ("Zuklappen", "Aufklappen") if self.editing else ("Ausblenden", "Einblenden")
-        toggle.set_label(names[0] if row.get_expanded() else names[1])
+    @staticmethod
+    def _update_toggle(toggle, row):
+        toggle.set_label("Zuklappen" if row.get_expanded() else "Aufklappen")
 
     def _on_source_expanded(self, row, _pspec, list_item):
         self._update_toggle(self._toggle_of(list_item.get_child()), row)
@@ -425,7 +425,7 @@ class SourceList(Gtk.ListView):
             row.set_expanded(not row.get_expanded())
 
     def _on_hover(self, controller, _pspec, list_item):
-        """Zeigt bei Sources den Text "Ausblenden"/"Einblenden", solange die Maus darüber steht."""
+        """Zeigt bei Sources den Text "Zuklappen"/"Aufklappen", solange die Maus darüber steht."""
         row = list_item.get_item()
         if row is not None and row.get_item().is_source:
             self._toggle_of(list_item.get_child()).set_visible(controller.get_property("contains-pointer"))
@@ -767,9 +767,6 @@ class SourceList(Gtk.ListView):
         self.editing = editing
         self._update_visible()
         self._update_shown()
-        for list_item, (_bindings, row, _handler, _editable) in self._bound.items():
-            if row.get_item().is_source:
-                self._update_toggle(self._toggle_of(list_item.get_child()), row)
         self.emit("editing-changed")
 
     def _on_choose(self):
