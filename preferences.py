@@ -472,8 +472,8 @@ class PreferencesWindow(Gtk.Window):
     def _groups_grid(self, settings):
         """Je Source ankreuzen, wonach ihre automatischen Listen unterteilt sind (autolists.groups_of)."""
         grid = Gtk.Grid(row_spacing=2, column_spacing=14)
-        tips = {autolists.DATE: "Vinyl, CD und Tape: Kaufdatum. File, Mediathek und Favoriten: Kaufdatum, ersatzweise das "
-                                "Datum, an dem der Track hinzugefügt wurde.",
+        tips = {autolists.DATE: "Kauf- oder Hinzufügedatum: bei Vinyl, CD und Tape das Kaufdatum; bei File, Mediathek und "
+                                "Favoriten ersatzweise das Datum, an dem der Track hinzugefügt wurde.",
                 autolists.RELEASED: "Wann die Musik erschienen ist, nach Jahrzehnten."}
         columns = [(key, title, tips.get(key, "")) for key, title, _empty in autolists.GROUPINGS]
         columns.append((autolists.SPLIT, "Lange aufteilen",
