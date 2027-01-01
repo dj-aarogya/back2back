@@ -18,7 +18,6 @@ from gi.repository import Gtk, Gdk, Gio, GLib
 
 import analysisundo
 import artistnames
-import bulkanalysis
 import coverinput
 import covers
 import crashlog
@@ -67,6 +66,7 @@ import labelrender
 import smoketest
 import smooth
 import theme
+from analysisbar import AnalysisBar
 from deck import Deck
 import deckcontrols
 from deckcontrols import DeckControls
@@ -426,6 +426,7 @@ def on_activate(app):
     def on_close(_win):
         for p in players:
             p.shutdown()
+        analysis_bar.finish()
         sl.shutdown()
         browser.shutdown()
         inventory_view.shutdown()
@@ -939,15 +940,18 @@ def on_activate(app):
 
     def check_xml(kind):
         """Beim Start: Ist die gemerkte rekordbox.xml, collection.nml bzw. iTunes-Mediathek neuer als beim letzten
-        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen."""
+        Abgleich? Je nach Einstellung mit Fenster (Vorschau) oder ohne Fenster abgleichen. Traktor in beide Richtungen
+        vergleicht immer: Geändert haben kann sich auch etwas in Back2Back."""
         mode = syncdialog.auto_mode(settings, kind)
+        if mode != "off" and kind == "traktor" and traktor_both_ways():
+            path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
+            if path:
+                auto_traktor(path, window=mode == "ask")
+            return GLib.SOURCE_REMOVE
         if mode == "off" or not syncdialog.xml_is_newer(settings, kind):
             return GLib.SOURCE_REMOVE
         path = syncdialog.saved_xml(settings, kind)
-        if kind == "traktor" and mode == "ask" and traktor_both_ways():
-            open_traktor_both(path)
-        else:
-            start_sync(kind, path=path, auto=mode == "auto")   # "ask": Fenster mit Vorschau
+        start_sync(kind, path=path, auto=mode == "auto")       # "ask": Fenster mit Vorschau
         return GLib.SOURCE_REMOVE
 
     def notice_sources():
@@ -1072,17 +1076,20 @@ def on_activate(app):
             progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
             cancellable=False)
 
-    def show_preview(window, title):
+    def show_preview(window, title, only_changes=False):
         """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler)."""
         def ready(error):
-            if error is None:
+            if error is None and only_changes and not window.has_changes():
+                window.destroy()
+            elif error is None:
                 window.present()
             else:
                 window.destroy()
                 show_info(title, str(error))
         window.prepare(ready)
 
-    def open_mixxx(path):
+    def open_mixxx(path, only_changes=False):
+        """only_changes: Das Fenster kommt nur, wenn es etwas abzugleichen gibt (beim Programmstart)."""
         def show(mdata):
             base = mixxxsync.load_base(mixxx_base_file, path)
             folder = sl.import_folder("mixxx")
@@ -1090,40 +1097,58 @@ def on_activate(app):
                 win, library, mixxx_tree, our_playlists, mdata, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base), mixxxdb.is_running,
                 storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save),
-                "Abgleich mit Mixxx fehlgeschlagen")
+                "Abgleich mit Mixxx fehlgeschlagen", only_changes)
         read_mixxx(path, show)
 
-    def auto_mixxx(announce=False):
+    def auto_mixxx(announce=False, window=False):
         """Mit den gemerkten Optionen abgleichen, ohne Fenster: beim Programmstart und gleich nach
-        dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war)."""
-        title = "Automatischer Abgleich mit Mixxx übersprungen"
+        dem Einschalten in den Einstellungen (announce: auch melden, wenn nichts zu tun war).
+        window: stattdessen das Fenster mit der Vorschau öffnen, wenn es etwas abzugleichen gibt."""
         path = mixxxdb.find_db(settings.get("mixxx_db", ""))
+        title = "Automatischer Abgleich mit Mixxx übersprungen"
         if not path:
             show_info(title, "Keine Mixxx-Datenbank gefunden (Einstellungen → Abgleich → Mixxx).")
-            return GLib.SOURCE_REMOVE
-        if mixxxdb.is_running():
+        elif mixxxdb.is_running():
             show_info(title, "Mixxx läuft. Bitte Mixxx beenden und von Hand abgleichen.")
-            return GLib.SOURCE_REMOVE
-
-        def go(mdata):
-            base = mixxxsync.load_base(mixxx_base_file, path)
-            opts = mixxxdialog.saved_options(settings)
-            folder = sl.import_folder("mixxx")
-            args = (dict(library), our_playlists(), mdata, base, opts,
-                    storage._export_nodes(folder) if folder is not None else None)
-
-            def planned(plan, error):
-                if error is not None:
-                    show_info("Automatischer Abgleich mit Mixxx fehlgeschlagen", str(error))
-                elif plan.has_changes():
-                    apply_mixxx(plan, opts, base, auto=True)
-                elif announce:
-                    show_info("Automatisch mit Mixxx abgeglichen",
-                              "Nichts zu übernehmen: beide Seiten stimmen überein.")
-            busy.run("Mit Mixxx abgleichen", lambda progress, _c: (
-                progress("Vergleiche mit der Mediathek …"), mixxxsync.plan(*args))[1], planned, cancellable=False)
-        read_mixxx(path, go, title)
+        elif window:
+            open_mixxx(path, only_changes=True)
+        else:
+            read_mixxx(path, lambda mdata: sync_silently(
+                mdata, mixxxsync.load_base(mixxx_base_file, path), mixxxdialog.MIXXX, two_way("mixxx"), announce), title)
         return GLib.SOURCE_REMOVE
+
+    def auto_traktor(path, window=False):
+        """Beim Programmstart in beide Richtungen abgleichen, wie auto_mixxx."""
+        if traktorsync.is_running():
+            show_info("Automatischer Abgleich mit Traktor übersprungen",
+                      "Traktor läuft. Bitte Traktor beenden und von Hand abgleichen.")
+        elif window:
+            open_traktor_both(path, only_changes=True)
+        else:
+            def go(data):
+                backend = traktorsync.make_backend(data)
+                sync_silently(data, mixxxsync.load_base(traktor_base_file, path), mixxxdialog.traktor_side(backend),
+                              two_way("traktor", backend))
+            read_traktor(path, go, "Automatischer Abgleich mit Traktor übersprungen")
+
+    def sync_silently(data, base, side, way, announce=False):
+        """Ohne Fenster mit den gemerkten Optionen abgleichen. side: mixxxdialog.Side, way: two_way(...)."""
+        name = way["name"]
+        opts = mixxxdialog.saved_options(settings, side)
+        folder = sl.import_folder(way["kind"])
+        args = (dict(library), our_playlists(way["tree"]()), data, base, opts,
+                storage._export_nodes(folder) if folder is not None else None, way["backend"])
+
+        def planned(plan, error):
+            if error is not None:
+                show_info(f"Automatischer Abgleich mit {name} fehlgeschlagen", str(error))
+            elif plan.has_changes():
+                apply_mixxx(plan, opts, base, auto=True, side=way)
+            elif announce:
+                show_info(f"Automatisch mit {name} abgeglichen",
+                          "Nichts zu übernehmen: beide Seiten stimmen überein.")
+        busy.run(f"Mit {name} abgleichen", lambda progress, _c: (
+            progress("Vergleiche mit der Mediathek …"), mixxxsync.plan(*args))[1], planned, cancellable=False)
 
     def two_way(kind, backend=None):
         """Was beim Abgleich in beide Richtungen je Gegenseite anders ist (Mixxx oder Traktor)."""
@@ -1302,11 +1327,20 @@ def on_activate(app):
 
         dialog.open(win, None, done)
 
-    def open_traktor_both(path):
+    def read_traktor(path, then, title="collection.nml nicht lesbar"):
+        """Liest die collection.nml im Hintergrund; then(Daten) danach im Hauptthread."""
         def done(data, error):
             if error is not None:
-                show_info("collection.nml nicht lesbar", f"{path}\n{error}")
-                return
+                show_info(title, f"{path}\n{error}")
+            else:
+                then(data)
+        busy.run("collection.nml lesen", lambda progress, _c: (
+            progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
+            cancellable=False)
+
+    def open_traktor_both(path, only_changes=False):
+        """only_changes: siehe open_mixxx."""
+        def show(data):
             base = mixxxsync.load_base(traktor_base_file, path)
             backend = traktorsync.make_backend(data)
             side = mixxxdialog.traktor_side(backend)
@@ -1316,10 +1350,8 @@ def on_activate(app):
                 lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
                 side=side, direction=traktor_direction(True), on_stored=schedule_save),
-                "Abgleich mit Traktor fehlgeschlagen")
-        busy.run("collection.nml lesen", lambda progress, _c: (
-            progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
-            cancellable=False)
+                "Abgleich mit Traktor fehlgeschlagen", only_changes)
+        read_traktor(path, show)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
     file_check = {"id": 0, "generation": 0, "lost": []}
@@ -1869,16 +1901,21 @@ def on_activate(app):
     def net_paths():
         """(Austauschordner, Audio-Ordner im Netzwerk, Basis-Pfad dieses Geräts)."""
         folder = settings.get("net_folder", "") or ""
-        audio = settings.get("net_audio", "") or (os.path.join(folder, "Musik") if folder else "")
-        return folder, audio, settings.get("library_folder", "") or ""
+        return folder, netsync.audio_folder(settings), settings.get("library_folder", "") or ""
 
     def net_jobs(plan, with_audio, folder, audio, base_path):
         records = plan.merged["tracks"]
         return (netsync.cover_plan(records, covers.store_folder(), folder)
                 + (netsync.audio_plan(records, base_path, audio) if with_audio else []))
 
-    def start_net():
+    def start_net(fresh=False):
+        """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen."""
         folder, audio, base_path = net_paths()
+        if folder and not os.path.isabs(folder):
+            show_info("Im Netzwerk abgleichen", f"Der Austauschordner „{folder}“ braucht den vollständigen Pfad, zum "
+                                                "Beispiel /mnt/nas/Back2Back.")
+            open_preferences(tab="network")
+            return
         if not folder or not os.path.isdir(folder):
             show_info("Im Netzwerk abgleichen",
                       "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
@@ -1886,13 +1923,26 @@ def on_activate(app):
             open_preferences(tab="network")
             return
         device = netsync.device_name(settings)
-        base = netsync.read_json(net_base_file) or {}
+        base = {} if fresh else netsync.read_json(net_base_file) or {}
+        try:
+            known = netsync.shared_state(folder) is not None
+        except OSError as err:
+            show_info("Im Netzwerk abgleichen", f"Der gemeinsame Stand ist beschädigt oder gerade nicht erreichbar.\n{err}\n"
+                      f"Ältere Stände liegen dort im Ordner „{netsync.BACKUP_FOLDER}“.")
+            return
+        if base.get("tracks") and not known:
+            ask_net_fresh(folder)                               # sonst gälte alles als im Netzwerk gelöscht
+            return
 
         def make_plan(prefer):
             tracks, nodes, shared = dict(library), storage._export_nodes(sl.sources[PLAYLISTS]), dict(settings)
 
             def work():
-                remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
+                remote = netsync.shared_state(folder)
+                if remote is None:
+                    if base.get("tracks"):
+                        raise OSError("Der gemeinsame Stand im Austauschordner ist nicht mehr da. Ist die Freigabe noch verbunden?")
+                    remote = netsync.empty_state()
                 local = netsync.local_state(tracks, nodes, shared, base_path, audio)
                 return netsync.plan(local, remote, base, prefer)
             return work
@@ -1903,8 +1953,31 @@ def on_activate(app):
         show_preview(netdialog.NetWindow(
             win, folder, device, settings, make_plan,
             lambda plan, with_audio: apply_net(plan, with_audio, folder, audio, base_path, device),
-            audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers())),
+            audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers()),
+            find_orphans=lambda plan: netsync.find_orphans(plan.merged["tracks"], audio, folder, importer.AUDIO_SUFFIXES),
+            move_orphans=lambda paths, progress: netsync.move_orphans(paths, folder, audio, device,
+                                                                      importer.AUDIO_SUFFIXES, progress)),
             "Im Netzwerk abgleichen")
+
+    def ask_net_fresh(folder):
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Kein gemeinsamer Stand im Austauschordner")
+        dialog.set_detail(f"Dieses Gerät hat schon abgeglichen, in „{folder}“ liegt davon aber nichts. Meist ist die "
+                          "Freigabe gerade nicht verbunden. Verbinde sie und öffne den Abgleich noch einmal.\n\n"
+                          "„Neu anfangen“ ist richtig, wenn der Ordner gewechselt hat oder geleert wurde: Dann kommt die "
+                          "ganze Mediathek neu dorthin. Hier wird nichts gelöscht.")
+        dialog.set_buttons(["Abbrechen", "Neu anfangen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                start_net(fresh=True)
+        dialog.choose(win, None, done)
 
     def remove_from_playlists(item, ids):
         for i in range(item.children.get_n_items()):
@@ -2139,7 +2212,8 @@ def on_activate(app):
     def navidrome_after_save():
         """Nach Änderungen (beim Speichern): in einer Minute abgleichen, wenn sich etwas für
         Navidrome geändert hat."""
-        if settings.get(na.AUTO_SETTING) != "changes" or not na.configured(settings):
+        if settings.get(na.AUTO_SETTING) != "changes" or not na.configured(settings) \
+                or not firstrun.used(settings, "navidrome"):
             return
         if navi["timer"]:
             GLib.source_remove(navi["timer"])
@@ -2236,7 +2310,7 @@ def on_activate(app):
             open_preferences(tab="backups", parent=parent, after=after, notice=text)
 
         def apply(values):
-            auto_before = bool(settings.get("mixxx_autosync"))
+            auto_before = syncdialog.auto_mode(settings, "mixxx")
             navi_auto_before = settings.get(na.AUTO_SETTING, "off")
             import_before = importfolder.sources(settings)
             before = dict(settings)
@@ -2248,7 +2322,7 @@ def on_activate(app):
             schedule_save()
             if any(rule != "ignore" for _f, rule in set(importfolder.sources(settings)) - set(import_before)):
                 GLib.idle_add(take_purchases)                   # neuer Import-Ordner oder neue Regel: gleich ansehen
-            if settings.get("mixxx_autosync") and not auto_before:      # gleich zum ersten Mal abgleichen
+            if syncdialog.auto_mode(settings, "mixxx") == "auto" and auto_before == "off":      # gleich zum ersten Mal abgleichen
                 GLib.idle_add(lambda: auto_mixxx(announce=True))
             if settings.get(na.AUTO_SETTING, "off") != "off" and navi_auto_before == "off" \
                     and na.configured(settings):
@@ -2544,68 +2618,27 @@ def on_activate(app):
     browser.connect("organize-requested", on_organize_requested)
 
     def on_analysis_requested(_w, tracks):
-        """Raster (mit Tempo) und Tonart für alle markierten Tracks ermitteln, bei denen sie fehlen."""
-        todo, missing, complete = bulkanalysis.plan(tracks)
-        if not todo:
-            detail = (f"{complete} Track(s) haben Raster und Tonart schon. " if complete else "")
-            if missing:
-                detail += f"{len(missing)} Track(s) ohne vorhandene Audiodatei."
-            show_info("Nichts zu analysieren", detail.strip())
-            return
+        """Raster (mit Tempo) und Tonart im Hintergrund für alle markierten Tracks ermitteln, bei denen sie fehlen."""
+        reason = analysis_bar.add(tracks)
+        if reason:
+            show_info("Nichts zu analysieren", reason)
 
-        def work(progress, cancelled):
-            results, failed = [], []
-            for index, (track, need) in enumerate(todo):
-                if cancelled():
-                    break
-                name = track.title or os.path.basename(track.path)
-                progress(f"{index + 1} von {len(todo)}: {name}", index / len(todo))
-                try:
-                    results.append((track, need, bulkanalysis.analyze(track.path)))
-                except Exception as err:           # an der Thread-Grenze: Fehler sammeln, weitermachen
-                    failed.append(f"{name}: {err}")
-            progress("Fertig", 1.0)
-            return results, failed, cancelled()
+    def may_apply_analysis():
+        """Jetzt Ergebnisse eintragen? Nicht während einer Arbeit, die die Mediathek sperrt, und nicht, solange ein
+        Fenster (Track-Editor, Abgleich …) mit den bisherigen Werten rechnet."""
+        return not busy.running() and not any(w is not win and w.get_visible() for w in Gtk.Window.list_toplevels())
 
-        def done(result, error):
-            if error is not None:
-                show_info("Analyse fehlgeschlagen", str(error))
-                return
-            results, failed, was_cancelled = result
-            grids = found_keys = unsure = 0
-            changed = []
-            for track, need, values in results:
-                grid_set, key_set, key_unsure = bulkanalysis.apply(track, values, need)
-                grids += grid_set
-                found_keys += key_set
-                unsure += key_unsure
-                if grid_set or key_set:
-                    changed.append(track)
-            for d in decks:
-                if d.track in changed:
-                    d.refresh()
-            if changed:
-                library_changed(check_files=False)
-            notes = [f"Raster und Tempo ergänzt: {grids}", f"Tonart ergänzt: {found_keys}"
-                     + (f" (davon {unsure} unsicher)" if unsure else "")]
-            if complete:
-                notes.append(f"Schon vollständig: {complete}")
-            if missing:
-                notes.append(f"Ohne vorhandene Audiodatei: {len(missing)}")
-            if was_cancelled:
-                notes.append(f"Abgebrochen nach {len(results) + len(failed)} von {len(todo)} Tracks; "
-                             "die fertigen sind übernommen.")
-            notes.extend(f"Fehlgeschlagen: {problem}" for problem in failed[:5])
-            if len(failed) > 5:
-                notes.append(f"… und {len(failed) - 5} weitere")
-            if grids:
-                notes.append("Die Raster sind konstant und beginnen mit Takt 1 beim ersten Beat; "
-                             "bitte beim Auflegen prüfen (im Deck: ½, 2× und „Takt 1 hier“).")
-            if changed:
-                notes.append("Zurücknehmen: Rechtsklick → „Analyse → Analyse rückgängig machen“ (bis zum Beenden).")
-            show_info(f"{len(results)} Track(s) analysiert", "\n".join(notes))
+    def on_analysis_applied(tracks):
+        for d in decks:
+            if d.track in tracks:
+                d.refresh()
 
-        busy.run("Raster und Tonart ermitteln", work, done)
+    def on_analysis_finished(changed):
+        if changed:                                             # erst jetzt: Unterwegs sprängen die Zeilen
+            library_changed(check_files=False, save=False)
+
+    analysis_bar = AnalysisBar(lambda track: library.get(track.id) is track, may_apply_analysis, on_analysis_applied,
+                               schedule_save, on_analysis_finished, show_info)
 
     def on_analysis_undo(_w, tracks):
         changed = [t for t in tracks if analysisundo.undo(t)]
@@ -3200,7 +3233,7 @@ def on_activate(app):
         "sync_network": start_net, "find_missing": find_missing, "read_tags": read_tags,
         "sync_discogs": start_discogs, "discogs_positions": open_positions, "export_usb": open_export,
         "export_m3u": open_playlist_export, "labels": open_labels}
-    menu_parts = {**shortcuts.MENU, "labels": "labels"}
+    menu_parts = shortcuts.PARTS
 
     def run_menu(name):
         """Menüeintrag oder sein Kürzel; ungenutzte Programmteile (firstrun) bleiben ohne Wirkung."""
@@ -3373,6 +3406,7 @@ def on_activate(app):
     browser.connect("table-changed", on_table_changed)
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    root.append(analysis_bar)
     root.append(paned)
     root.append(Gtk.Separator(css_classes=["b2b-line"]))
     root.append(bottom_bar)
@@ -3435,16 +3469,23 @@ def on_activate(app):
     GLib.timeout_add(50, select_first)                            # erst nach dem ersten Zeichnen
     if firstrun.should_run(settings, len(library)) and not smoketest.requested(sys.argv):
         GLib.timeout_add(400, lambda: open_setup() and False)    # erster Start: Einrichtung
-    if settings.get("mixxx_autosync"):
-        GLib.timeout_add(500, auto_mixxx)                       # nach dem ersten Zeichnen
-    if settings.get(na.AUTO_SETTING, "off") != "off" and na.configured(settings):
+    mixxx_mode = syncdialog.auto_mode(settings, "mixxx")
+    if mixxx_mode != "off":
+        GLib.timeout_add(500, lambda: auto_mixxx(window=mixxx_mode == "ask"))                       # nach dem ersten Zeichnen
+    if settings.get(na.AUTO_SETTING, "off") != "off" and firstrun.used(settings, "navidrome") and na.configured(settings):
         GLib.timeout_add(1000, auto_navidrome)
     GLib.timeout_add(200, notice_sources)                          # Quellen mit Widersprüchen?
-    GLib.timeout_add(700, lambda: check_xml("rekordbox"))       # neuere rekordbox.xml?
-    GLib.timeout_add(950, lambda: check_xml("traktor"))         # neuere collection.nml?
-    GLib.timeout_add(1200, lambda: check_xml("itunes"))         # neuere iTunes-Mediathek?
+    waiting = ["rekordbox", "traktor", "itunes"]                # neuere rekordbox.xml, collection.nml, iTunes-Mediathek?
+
+    def check_next():
+        """Eins nach dem anderen, sonst rechnete der zweite Abgleich mit dem Stand vor dem ersten."""
+        windows = (syncdialog.SyncWindow, mixxxdialog.MixxxWindow, firstrun.SetupWindow)
+        if not busy.running() and not any(isinstance(w, windows) and w.get_visible() for w in Gtk.Window.list_toplevels()):
+            check_xml(waiting.pop(0))
+        return bool(waiting)
+    GLib.timeout_add(700, check_next)
     schedule_file_check(800)                                    # „Abgleich → Dateien → Datei fehlt“
-    if settings.get(purchases.AUTO_SETTING):
+    if settings.get(purchases.AUTO_SETTING) and firstrun.used(settings, "purchases"):
         GLib.timeout_add(1500, lambda: take_purchases(ask=False))
 
 def on_startup(_app):

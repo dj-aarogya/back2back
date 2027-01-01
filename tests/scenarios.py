@@ -9,6 +9,7 @@ from gi.repository import GLib, Gtk
 
 import beatgrid
 import busy
+import netsync
 import discogsdialog
 import fieldsources
 import inventory
@@ -437,6 +438,29 @@ def sync_traktor_both_ways(app):
         assert 'RANKING="255"' in file.read()                       # und umgekehrt
 
 
+def auto_traktor_both(app):
+    """Beim Start ohne Fenster in beide Richtungen, auch wenn die collection.nml nicht neuer ist; danach ist nichts
+    mehr zu tun. Mixxx kommt vorher dran, beide Ergebnisse bleiben."""
+    def nml():
+        with open(app.path("collection.nml"), encoding="utf-8") as file:
+            return file.read()
+    yield lambda: app.library[1].rating == 4 and 'RANKING="255"' in nml()
+    assert not app.objects("MixxxWindow") and not app.objects("SyncWindow")
+    yield lambda: os.path.exists(app.path("data/back2back/traktor-abgleich.json"))
+    assert os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    assert os.listdir(app.path("data/back2back/backups/traktor"))
+    assert app.library[2].rating == 5 and _saved(app)[1]["rating"] == 4
+    before = nml()
+    yield lambda: not busy.running()
+    app.function("auto_traktor")(app.path("collection.nml"), window=True)
+    assert busy.running()
+    yield lambda: not busy.running()
+    assert nml() == before and not any(w.get_mapped() for w in app.objects("MixxxWindow"))
+    app.library[2].rating = 1                                        # nur hier geändert
+    app.function("check_xml")("traktor")
+    yield lambda: 'RANKING="51"' in nml()
+
+
 def mixxx_settings(app):
     """Einstellungen → Mixxx: Die Auswahl steht auch ohne automatischen Abgleich da und wird gesichert; was nur für
     synchronisierte Playlists gilt, erscheint mit ihnen."""
@@ -444,16 +468,17 @@ def mixxx_settings(app):
     window = yield lambda: app.window("PreferencesWindow")
     options = window._mixxx_opts
     yield lambda: options.get_mapped()
-    assert not window._mixxx_auto.get_active() and options._playlist_box.get_mapped()
+    assert window._mixxx_auto.get_selected() == 0 and options._playlist_box.get_mapped()
     assert options._prefer.is_ancestor(options._playlist_box) and options._scroller.is_ancestor(options._playlist_box)
     options._prefer.set_selected(1)
     options._playlists.set_active(False)
     assert not options._playlist_box.get_visible()
     options._create.set_active(False)
+    window._startup_rows["mixxx"].set_selected(1)               # dieselbe Auswahl auf „Beim Start“
     window._on_ok()
     yield lambda: (_settings(app).get("sync_mixxx") or {}).get("create") is False
     saved = _settings(app)
-    assert not saved["mixxx_autosync"] and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
+    assert saved["mixxx_autosync"] == "ask" and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
     assert saved["sync_mixxx"]["playlists_export"] is False
 
 
@@ -658,6 +683,58 @@ def sync_network(app):
     yield _until_apply(window)
     window._apply(None)
     yield lambda: os.path.isdir(app.path("netz")) and any(n.endswith(".json") for n in os.listdir(app.path("netz")))
+
+
+def sync_network_not_mounted(app):
+    """Nach einem Abgleich ist der Austauschordner leer (Freigabe nicht verbunden): fragen, nichts löschen."""
+    from unittest import mock
+    from gi.repository import Gtk
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    yield lambda: "demselben Laufwerk" in window._room_label.get_label()
+    window._apply(None)
+    yield lambda: os.path.exists(app.path("netz/Music/ton1.wav")) and not window._running       # „Music“: Unterordner dort
+    window.close()
+    os.rename(app.path("netz"), app.path("netz-echt"))
+    os.makedirs(app.path("netz"))
+    asked = []
+    with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: asked.append(dialog.get_message())):
+        app.function("start_net")()
+    assert asked == ["Kein gemeinsamer Stand im Austauschordner"] and not busy.running(), asked
+    assert len(app.library) == 3 and not os.listdir(app.path("netz"))
+    app.function("start_net")(fresh=True)                       # „Neu anfangen“
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield _until_apply(window)
+    assert "Tracks ins Netzwerk: 3 neu" in window._effects.get_label(), window._effects.get_label()
+    yield lambda: window._room_label.get_visible()
+    window._show_room("", [netsync.Shortage("/netz", 10, 5)])
+    with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: asked.append(dialog.get_message())):
+        window._apply_button.emit("clicked")
+    assert "Platz reicht nicht" in asked[-1] and not window._running and not os.listdir(app.path("netz"))
+
+
+def sync_network_orphans(app):
+    """Nach dem Abgleich bietet das Fenster Dateien im Netzwerk an, die kein Track benutzt, und räumt sie weg."""
+    old = app.path("netz/Musik/Alt/alt.wav")
+    os.makedirs(os.path.dirname(old))
+    with open(old, "w", encoding="utf-8") as file:
+        file.write("alt")
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    assert not window._orphan_box.get_visible()                 # erst nach dem Abgleich
+    window._apply(None)
+    yield lambda: window._orphan_box.get_visible()
+    assert window._orphans == [old] and os.path.exists(app.path("netz/Musik/ton1.wav")), window._orphans
+    window.close()
+    app.function("start_net")()                                 # nichts mehr zu tun: ebenfalls anbieten
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield lambda: window._orphan_box.get_visible()
+    window._orphan_button.emit("clicked")
+    yield lambda: "1 Datei(en) verschoben" in window._audio_label.get_label()
+    assert not os.path.exists(old) and not window._orphan_box.get_visible() and not window._running
+    assert os.path.exists(app.path("netz/Musik/ton1.wav"))
 
 
 def read_tags(app):
@@ -892,6 +969,27 @@ def downbeat_here(app):
             assert track.grid == grid, track.grid
 
 
+def cue_before_start(app):
+    """Der nächste Beat liegt vor dem Anfang der Datei: Der Cue kommt auf den Anfang und lässt sich vorhören."""
+    strip, track = app.objects("MixView")[0].strips[0], app.library[1]
+    deck = strip.deck
+    assert Cue.from_dict({"start": -0.08}).start == 0.0         # so gespeichert von einer älteren Version
+    strip.player.load_track(track)
+    yield lambda: strip.player.track is track and strip.player.mode != "loading"
+    deck.snap = True
+    for grid in ({"bpm": 120.0, "offset": -0.08, "downbeat": 0},
+                 {"bpm": 120.0, "offset": -0.08, "downbeat": 0, "beats": [-0.08 + i / 2 for i in range(20)]}):
+        track.grid, track.cues = grid, []
+        deck._cue_point = None                                  # nur mit der Cue-Taste gemerkt
+        deck.cue_press()
+        assert deck._cue_point == 0.0, deck._cue_point
+        assert deck.add_memory_cue().start == 0.0
+        deck.cue_press()
+        yield lambda: deck.previewing and strip.player.mode == "playing" and strip.player.position() > 0.1
+        deck.cue_release()
+        yield lambda: strip.player.mode != "playing" and strip.player.position() < 0.01
+
+
 def grid_page_keys(app):
     """Reiter „Raster und Cues“: Vorhören hält laufende Decks an, die Tasten des Decks, „Takt 1 hier“ nur am Raster."""
     track = app.library[1]
@@ -1074,6 +1172,68 @@ def undo_analysis(app):
     yield lambda: not _saved(app)[1].get("grid") and not _saved(app)[2].get("musical_key")
 
 
+def background_analysis(app):
+    """Die Analyse mehrerer Tracks sperrt nichts; Ergebnisse warten auf offene Fenster, neue Pfade und Gelöschtes zählen."""
+    import bulkanalysis
+    import threading
+    browser, bar = app.objects("TrackBrowser")[0], app.objects("AnalysisBar")[0]
+    tracks = [app.library[i] for i in (1, 2, 4, 5)]
+    one, two, four, five = tracks
+    for track in tracks:
+        track.grid, track.musical_key = None, ""
+    gate, started, analyze = threading.Semaphore(0), [], bulkanalysis.analyze
+
+    def slow(path):
+        started.append(path)
+        gate.acquire()
+        return analyze(path)
+    bulkanalysis.analyze = slow
+    browser.emit("analysis-requested", [one, two])
+    browser.emit("analysis-requested", [two, four, five])           # kommt dazu, two nur einmal
+    yield lambda: started and bar.get_mapped()
+    assert bar._total == 4 and not busy.running() and browser.get_can_target()
+    assert "1 von 4: Track 1" in bar._text.get_label(), bar._text.get_label()
+    browser.emit("edit-requested", [one])
+    editor = yield lambda: app.window("TrackEditor")
+    gate.release()
+    yield lambda: len(started) == 2 and len(bar._ready) == 1
+    until = time.monotonic() + 0.7
+    yield lambda: time.monotonic() > until
+    assert one.grid is None                                         # der Editor rechnet mit dem alten Stand
+    editor.close()
+    yield lambda: one.grid is not None and one.musical_key and two.grid is None
+
+    new = app.path("umbenannt.wav")                                 # two wird gerade gerechnet und zieht dabei um
+    os.rename(two.path, new)
+    two.path = new
+    gate.release()
+    yield lambda: len(started) == 3 and started[-1] == four.path
+    app.library.pop(four.id)
+    gate.release()
+    yield lambda: len(started) == 4 and started[-1] == five.path
+    five.grid = {"bpm": 99.0, "offset": 0.0}                        # inzwischen von Hand
+    gate.release()
+    yield lambda: started[-1] == new and len(started) == 5
+    gate.release()
+    yield lambda: not bar.running
+    assert two.grid is not None and four.grid is None and five.grid["bpm"] == 99.0 and five.musical_key
+    assert "3 Track(s) ergänzt" in bar._text.get_label(), bar._text.get_label()
+    assert not bar._failed, bar._failed
+    yield lambda: _saved(app)[1].get("grid") and _saved(app)[2].get("grid")
+
+    for track in (one, two):
+        track.grid = None
+    browser.emit("analysis-requested", [one, two])
+    yield lambda: len(started) == 6
+    bar._button.emit("clicked")                                     # Abbrechen: der laufende wird noch fertig
+    gate.release()
+    yield lambda: not bar.running
+    assert one.grid is not None and two.grid is None and "abgebrochen" in bar._text.get_label()
+    assert "Abgebrochen nach 1 von 2" in bar._report[1], bar._report
+    bar._button.emit("clicked")
+    assert not bar.get_visible()
+
+
 def found_file_differs(app):
     """„Fehlende Dateien suchen“: Ist die gefundene Datei anders lang, steht der Track unter „Raster prüfen“."""
     lists = app.objects("SourceList")[0]
@@ -1142,6 +1302,59 @@ def auto_mixxx(app):
     os.replace = replace
     assert waits and not any(waits), waits           # nie im Hauptthread
     assert max(after - before for before, after in zip(beats[1:], beats[2:])) < 1.0
+
+
+def auto_mixxx_window(app):
+    """Beim Start „mit Fenster“: Die Vorschau kommt; ist nichts abzugleichen, bleibt sie weg."""
+    import mixxxdb
+    window = yield lambda: app.window("MixxxWindow")
+    yield window.get_mapped
+    assert app.library[1].rating == 0 and window.has_changes()
+    window._apply_button.emit("clicked")
+    yield lambda: os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    yield lambda: not app.objects("ProgressPanel") or not any(p.get_mapped() for p in app.objects("ProgressPanel"))
+    read, count = mixxxdb.read, []
+    mixxxdb.read = lambda path: count.append(path) or read(path)
+    app.function("auto_mixxx")(window=True)
+    yield lambda: count and not any(p.get_mapped() for p in app.objects("ProgressPanel"))
+    until = time.monotonic() + 0.7
+    yield lambda: time.monotonic() > until
+    assert not [w for w in app.objects("MixxxWindow") if w is not window and w.get_mapped()]
+
+
+def unused_parts(app):
+    """Ungenutzte Programmteile: nicht auf „Beim Start“, „Dateien und Ordner“ und bei den Tastenkürzeln, und beim Start
+    geschieht nichts mit ihnen. Unter „Quellen“ bleiben sie wählbar."""
+    def texts(window, page):
+        found = []
+
+        def walk(widget):
+            if widget.get_visible():
+                if isinstance(widget, Gtk.Label):
+                    found.append(widget.get_text())
+                child = widget.get_first_child()
+                while child is not None:
+                    walk(child)
+                    child = child.get_next_sibling()
+        walk(window._stack.get_child_by_name(page))
+        return found
+    app.function("open_preferences")(tab="startup")
+    window = yield lambda: app.window("PreferencesWindow")
+    window._expert.switch.set_active(True)
+    assert not [t for t in texts(window, "startup") if any(n in t for n in ("Mixxx", "Rekordbox", "Navidrome"))]
+    assert "Traktor" in texts(window, "startup") and "Import-Ordner" in texts(window, "startup")
+    assert "rekordbox.xml" not in texts(window, "paths") and "collection.nml" in texts(window, "paths")
+    names = texts(window, "shortcuts")
+    assert "Mit Traktor abgleichen" in names and "Neuer Track" in names
+    assert not {"Mit Mixxx abgleichen", "Etiketten drucken"} & set(names), names
+    window._part_checks["mixxx"].set_active(True)               # gilt sofort auf allen Seiten
+    window._part_checks["traktor"].set_active(False)
+    assert "Mixxx" in texts(window, "startup") and "Traktor" not in texts(window, "startup")
+    names = texts(window, "shortcuts")
+    assert "Mit Mixxx abgleichen" in names and "Mit Traktor abgleichen" not in names
+    until = time.monotonic() + 1.5
+    yield lambda: time.monotonic() > until                       # so lange bräuchte der Abgleich höchstens
+    assert app.library[1].rating == 0 and not os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
 
 
 def mixxx_store_choice(app):

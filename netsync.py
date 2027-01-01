@@ -11,17 +11,22 @@ jedes Gerät setzt seinen eigenen Basis-Pfad davor. Sonst bleibt der Pfad absolu
 
 Audiodateien: Der Audio-Ordner im Netzwerk spiegelt den Basis-Pfad. Fehlende Dateien werden in
 die jeweils andere Richtung kopiert, bei Unterschieden gewinnt die neuere; gelöscht wird nichts.
+Umbenanntes und Gelöschtes bleibt so im Netzwerk liegen: find_orphans() findet es, move_orphans()
+verschiebt es auf Wunsch in den Ordner entfernt/ im Austauschordner.
 
 Cover aus der eigenen Ablage (covers.py) liegen im Austauschordner unter cover/ und werden immer mit abgeglichen.
 
 Während ein Gerät abgleicht, liegt die Sperre sperre.json im Austauschordner.
 """
 import datetime
+import errno
 import json
 import os
 import platform
 import shutil
 import time
+import unicodedata
+from collections import namedtuple
 from dataclasses import dataclass, field
 
 import beatgrid
@@ -33,6 +38,7 @@ from merge3 import MISSING, PULL, PUSH
 STATE_FILE = "back2back-netz.json"
 LOCK_FILE = "sperre.json"
 BACKUP_FOLDER = "sicherungen"
+REMOVED_FOLDER = "entfernt"
 LOCK_STALE = 15 * 60                     # Sekunden; ältere Sperren gelten als verwaist
 FORMAT = 1
 
@@ -45,8 +51,9 @@ FIELD_LABELS = {"loc": "Datei", "cover": "Cover", "copies": "Exemplare", "cues":
                 "title": "Titel", "artist": "Artist", "album": "Album", "genre": "Genre",
                 "year": "Erscheinungsjahr", "isrc": "ISRC", "comment": "Kommentar", "tags": "Tags",
                 "seen": "Stand mit den Hauptquellen"}
-# Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal)
-SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names", "copy_on_import",
+# Einstellungen, die alle Geräte teilen (der Rest – Fenster, Pfade, Lautstärke … – bleibt lokal; auch „copy_on_import“:
+# Es gehört zum Basis-Pfad, und ein Gerät ohne ihn schaltete es sonst bei den anderen ab)
+SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names",
                    "deck_analyze_key", "deck_autoplay", "deck_loop_beats", "deck_snap", "default_format",
                    "delete_files", "expert_mode", "export_copy", "export_sync", "field_ignore",
                    "field_sources", "hidden_sources",
@@ -74,6 +81,23 @@ def _inside(path, folder):
             == os.path.abspath(folder)
     except ValueError:                                  # andere Laufwerke unter Windows
         return False
+
+
+def audio_folder(settings):
+    """Der Audio-Ordner im Netzwerk. Ein Name ohne vollständigen Pfad ist ein Unterordner im Austauschordner; sonst läge
+    er dort, wo das Programm gestartet wurde, also auf der eigenen Platte."""
+    folder = settings.get("net_folder") or ""
+    return os.path.join(folder, settings.get("net_audio") or "Musik") if folder else settings.get("net_audio") or ""
+
+
+def shared_state(folder):
+    """Der gemeinsame Stand aus dem Austauschordner, None, wenn es noch keinen gibt. Wirft OSError, wenn er da ist, sich
+    aber nicht lesen lässt: Als leer gelesen hieße das, im Netzwerk sei alles gelöscht."""
+    path = os.path.join(folder, STATE_FILE)
+    state = read_json(path)
+    if state is None and os.path.lexists(path):
+        raise OSError(f"{path} lässt sich nicht lesen.")
+    return state
 
 
 def location(path, base, net_audio=""):
@@ -396,6 +420,79 @@ def audio_plan(records, base, net_audio):
     return jobs
 
 
+def _path_key(path):
+    """Zum Vergleichen: Netzlaufwerke ändern gern die Schreibweise von Umlauten oder Groß- und Kleinbuchstaben."""
+    return unicodedata.normalize("NFC", os.path.abspath(path)).casefold()
+
+
+def find_orphans(records, net_audio, folder, suffixes):
+    """[(Pfad, Größe)] der Audiodateien im Audio-Ordner im Netzwerk, die kein Track benutzt (records: der
+    gemeinsame Stand). Verstecktes und Papierkörbe des NAS (@…, #…) zählen nicht. Wirft OSError, wenn der Ordner nicht lesbar ist."""
+    used = set()
+    for record in records.values():
+        path = local_path(record.get("loc"), "", net_audio)
+        if path:
+            used.add(_path_key(path))
+    if not used:                                        # leerer Stand: sicher nicht alles überflüssig
+        return []
+    own = {_path_key(os.path.join(folder, name)) for name in (REMOVED_FOLDER, BACKUP_FOLDER, covers.STORE_FOLDER)}
+
+    def fail(error):
+        raise error
+    found = []
+    for root, dirs, files in os.walk(net_audio, onerror=fail):
+        dirs[:] = sorted(d for d in dirs if d[0] not in ".@#" and _path_key(os.path.join(root, d)) not in own)
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if (name[0] != "." and os.path.splitext(name)[1].lstrip(".").lower() in suffixes
+                    and _path_key(path) not in used):
+                found.append((path, os.path.getsize(path)))
+    return found
+
+
+def move_orphans(paths, folder, net_audio, device, suffixes, progress=None):
+    """Verschiebt die Dateien nach entfernt/<Zeit>/ im Austauschordner. Geprüft wird vorher noch einmal am jetzigen
+    Stand: Was inzwischen ein Track benutzt, bleibt. Ordner ohne Musik gehen samt cover.png mit.
+    Gibt (Anzahl, Zielordner, Fehler) zurück; LockError, wenn gerade ein anderes Gerät abgleicht."""
+    acquire_lock(folder, device)
+    try:
+        state = read_json(os.path.join(folder, STATE_FILE)) or {}
+        still = {path for path, _size in find_orphans(state.get("tracks") or {}, net_audio, folder, suffixes)}
+        paths = [path for path in paths if path in still]
+        removed = os.path.join(folder, REMOVED_FOLDER)
+        target = os.path.join(removed, datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        problems, count = [], 0
+        if paths:
+            os.makedirs(target, exist_ok=True)
+            with open(os.path.join(removed, ".ndignore"), "a", encoding="utf-8"):
+                pass                                    # Navidrome überspringt den Ordner
+
+        def move(path):
+            goal = os.path.join(target, os.path.relpath(path, net_audio))
+            os.makedirs(os.path.dirname(goal), exist_ok=True)
+            shutil.move(path, goal, copy_function=copy_file)
+        for i, path in enumerate(paths):
+            try:
+                move(path)
+                count += 1
+            except OSError as err:
+                problems.append(f"{path}: {err}")
+            if progress:
+                progress(i + 1, len(paths))
+        for parent in sorted({os.path.dirname(p) for p in paths}, key=len, reverse=True):
+            try:
+                if os.listdir(parent) == ["cover.png"]:
+                    move(os.path.join(parent, "cover.png"))
+                while _inside(parent, net_audio) and _path_key(parent) != _path_key(net_audio) and not os.listdir(parent):
+                    os.rmdir(parent)
+                    parent = os.path.dirname(parent)
+            except OSError:
+                pass                                    # der leere Ordner stört nicht
+        return count, target, problems
+    finally:
+        release_lock(folder, device)
+
+
 def cover_plan(records, store, folder):
     """Kopieraufträge für die Bilder der eigenen Ablage `store`, die auf einer Seite fehlen (folder:
     Austauschordner). Eine Datei ändert sich nie, es zählt nur, ob es sie gibt."""
@@ -442,25 +539,78 @@ def _audio_job(here, there):
     return None
 
 
+_FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+Copied = namedtuple("Copied", "count problems full skipped")     # full: Ordner, in die nichts mehr passte
+Shortage = namedtuple("Shortage", "folder need free")
+
+
+def _existing(path):
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return path
+
+
+def check_room(jobs):
+    """Passen die Audiodateien ans Ziel? -> (gleiches Laufwerk: Ordner im Netzwerk oder "", [Shortage]). Das gleiche
+    Laufwerk für Quelle und Ziel heißt meist, dass die Freigabe gerade nicht eingebunden ist."""
+    drives, same = {}, ""
+    for upload in (True, False):
+        files = [j for j in jobs if not j.cover and j.upload == upload]
+        if not files:
+            continue
+        try:
+            source, target = (_existing(os.path.commonpath([os.path.dirname(p) for p in paths]))
+                              for paths in ([j.source for j in files], [j.target for j in files]))
+            drive = os.stat(target).st_dev
+            if os.stat(source).st_dev == drive:
+                same = target if upload else source
+            entry = drives.setdefault(drive, [target, 0])
+            entry[1] += sum(j.size for j in files)
+        except (OSError, ValueError):
+            continue
+    short = []
+    for folder, need in drives.values():
+        try:
+            usage = shutil.disk_usage(folder)
+        except OSError:
+            continue
+        if usage.total and need > usage.free:               # manche Freigaben melden gar keine Größe
+            short.append(Shortage(folder, need, usage.free))
+    return same, short
+
+
 def copy_audio(jobs, progress=None, cancelled=None):
-    """Führt die Kopieraufträge aus (erst in eine .teil-Datei, dann umbenennen). progress(i, n)."""
-    problems = []
+    """Führt die Kopieraufträge aus (erst in eine .teil-Datei, dann umbenennen). progress(i, n). Ist ein Laufwerk voll,
+    entfallen die übrigen Dateien in dieser Richtung. Gibt Copied zurück."""
+    problems, full, count, skipped = [], {}, 0, 0           # full: Richtung (upload) -> Ordner
     for i, job in enumerate(jobs):
         if cancelled and cancelled():
             break
+        if job.upload in full:
+            skipped += 1
+            continue
+        tmp = job.target + ".teil"
         try:
             os.makedirs(os.path.dirname(job.target), exist_ok=True)
-            tmp = job.target + ".teil"
             kept_time = copy_file(job.source, tmp)
             replace_file(tmp, job.target)
             if not kept_time:               # Ziel nimmt keine Zeit an: Quelle angleichen, sonst
                 st = os.stat(job.target)    # gälte die Kopie beim nächsten Mal als neuer
                 os.utime(job.source, ns=(st.st_atime_ns, st.st_mtime_ns))
+            count += 1
         except OSError as err:
-            problems.append(f"{job.source}: {err}")
+            try:
+                os.remove(tmp)                                  # Angefangenes belegte sonst weiter Platz
+            except OSError:
+                pass
+            if err.errno in _FULL:
+                full[job.upload] = os.path.dirname(job.target)
+                skipped += 1
+            else:
+                problems.append(f"{job.source}: {err}")
         if progress:
             progress(i + 1, len(jobs))
-    return problems
+    return Copied(count, problems, list(full.values()), skipped)
 
 
 def backup_remote(folder, keep=10):

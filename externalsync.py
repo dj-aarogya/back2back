@@ -1262,7 +1262,8 @@ def plan_rekordbox(records, result, library_cue, policy, *, shift=None, added=Tr
         _plan_fields(track, [rec], fields, policy, changes, notes)
         if added:
             _plan_added(track, [rec], changes)
-        _plan_dj(track, rec, policy, library_cue, shift(track) if shift else 0.0, changes, notes)
+        _plan_dj(track, rec, policy, library_cue, shift(track) if shift and (rec.grid or rec.cues) else 0.0,
+                 changes, notes)
     return changes, notes
 
 

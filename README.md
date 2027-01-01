@@ -114,12 +114,15 @@ verfügbar.
 - Klick auf die Zeit im Deck wechselt zwischen gespielter Zeit und Restzeit.
 - Wie schnell Play, Cue und Tempo hörbar greifen, lässt sich in den Experteneinstellungen
   unter Einstellungen → Audio → Latenz wählen (Niedrig/Normal/Hoch, je Gerät) auswählen.
-- Während langer Arbeiten (Import, Abgleich, Analyse) sind Mediathek und Menüs gesperrt, die Decks bleiben bedienbar.
+- Während langer Arbeiten (Import, Abgleich) sind Mediathek und Menüs gesperrt, die Decks bleiben bedienbar. Die Analyse
+  mehrerer Tracks läuft im Hintergrund weiter: Nichts ist gesperrt, Ergebnisse erscheinen nach und nach.
 - Stürzt Back2Back ab oder hängt die Oberfläche länger als 10 Sekunden, steht nach dem nächsten Start neben der
   Mediathek (`library.json`) eine `absturz-alt.txt`; bitte bei einer Fehlermeldung mitschicken.
   Unter Linux steht mit installiertem `gdb` nach 20 s Hänger auch die Stelle in GTK darin.
 - Auf alter Intel-Grafik (bis etwa 2014, z. B. HD 4000) zeichnet Back2Back unter Linux ohne den Grafiktreiber, weil
   der dort abstürzte. Mit `GSK_RENDERER=ngl python3 main.py` lässt sich das umgehen.
+- Wie gut die Tempo-Analyse bei der eigenen Musik trifft, zeigt `python3 tools/tempocheck.py`: Es rechnet 200 Tracks neu
+  und vergleicht sie mit den Rastern aus Rekordbox (`rekordbox.xml`). Es liest nur und nennt nur Zahlen.
 - Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
   dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 
@@ -156,13 +159,16 @@ verfügbar.
 - Zuordnung bei Rekordbox, Traktor und iTunes: nach Pfad, gemerkter Kennung, Album, Titel, Artist und Dauer. Je Track gilt
   ein Eintrag; liegt etwa neben der `.aiff` noch eine `.mp3`, ändert der übrige Eintrag nichts. Bei unklaren Fällen
   (anderes Album, andere Dauer, mehrere passende Tracks) wählst du in der Vorschau den Track.
+- Label und Katalognummer kommen beim Lesen der Dateien aus ihren eigenen Tags (ID3 `TPUB` und `TXXX:CATALOGNUMBER`,
+  FLAC und Ogg `LABEL` und `CATALOGNUMBER`), wie auch Navidrome sie liest. Freifelder `LABEL` und `ALBUMARTIST`, wie
+  Audacity sie in MP3, AIFF und WAV schreibt, gelten, wenn das eigentliche Tag fehlt.
 - Wer das Label in der Gruppierung oder die Katalognummer in der ersten Kommentarzeile pflegt, kann beides unter
   Einstellungen → Mediathek einschalten (Experteneinstellung). Das gilt für Import, Datei-Tags und alle Abgleiche.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
   Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
-  Traktor muss dabei geschlossen sein.
+  Traktor muss dabei geschlossen sein. „Beim Start ohne Fenster“ gilt dann ebenfalls für beide Richtungen.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen. Wie Traktor muss Mixxx dabei geschlossen sein.
 - **Tidal**:
@@ -182,7 +188,9 @@ verfügbar.
   Zuordnung nicht, lässt sie sich im Inventar ändern („Discogs-Ausgabe zuordnen …“) und bleibt dann beim Abgleich.
   Von Hand geht es dort auch („Positionen eintragen …“); ohne Eintrag gilt die Track-Nr.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
-  Rechnern im Netzwerk abgleichen.
+  Rechnern im Netzwerk abgleichen. Geräte ohne Basis-Pfad spielen die Dateien direkt aus dem Netzwerk. Was im
+  Audio-Ordner dort nach dem Umbenennen oder Löschen übrig ist, lässt sich danach in den Ordner „entfernt“ verschieben.
+  Reicht der Platz nicht oder liegt der Audio-Ordner auf der eigenen Platte (Freigabe nicht verbunden?), warnt das Fenster vorher.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
   alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
 - **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden; bei
