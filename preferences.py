@@ -138,7 +138,7 @@ class PreferencesWindow(Gtk.Window):
         self._manager = manager
         self._backup_folder = backup_folder
         self._backup_now = backup_now    # Funktion: jetzt sichern, gibt den Pfad der Sicherung zurück
-        self._lost_lists = lost_lists    # Funktion({Source: Unterteilungen}): Hinweis auf wegfallende angehakte Listen
+        self._lost_lists = lost_lists    # Funktion({Source: Unterteilungen}, Höchstlänge): Hinweis auf wegfallende angehakte Listen
         self._saved = False
         self._shortcuts_before = manager.snapshot() if manager else None
         self.connect("close-request", self._on_close_request)
@@ -462,7 +462,7 @@ class PreferencesWindow(Gtk.Window):
             self._source_checks[key] = check
             source_box.append(check)
         sidebar = [_heading("Seitenleiste"), source_box] if self._sources else []
-        sidebar += [_note("Listen unterteilen nach:"), self._groups_grid(settings), self._groups_note]
+        sidebar += [_note("Listen unterteilen nach:"), self._groups_grid(settings), self._split_row(settings), self._groups_note]
 
         display = _page(_heading("Darstellung"), look_grid, *sidebar, *self._parts_rows(settings))
         library = _page(_heading("Mediathek-Ordner"), library_box,
@@ -472,10 +472,13 @@ class PreferencesWindow(Gtk.Window):
     def _groups_grid(self, settings):
         """Je Source ankreuzen, wonach ihre automatischen Listen unterteilt sind (autolists.groups_of)."""
         grid = Gtk.Grid(row_spacing=2, column_spacing=14)
-        columns = [(key, title, "") for key, title, _empty in autolists.GROUPINGS]
+        tips = {autolists.DATE: "Kauf- oder Hinzufügedatum: bei Vinyl, CD und Tape das Kaufdatum; bei File, Mediathek und "
+                                "Favoriten ersatzweise das Datum, an dem der Track hinzugefügt wurde.",
+                autolists.RELEASED: "Wann die Musik erschienen ist, nach Jahrzehnten."}
+        columns = [(key, title, tips.get(key, "")) for key, title, _empty in autolists.GROUPINGS]
         columns.append((autolists.SPLIT, "Lange aufteilen",
-                        f"Listen mit mehr als {autolists.THRESHOLD} Tracks werden Ordner mit Jahren, lange Jahre mit "
-                        "Monaten. Der Ordner zeigt weiterhin alle Tracks."))
+                        "Lange Listen werden Ordner: Genres mit den weiteren Genres ihrer Tracks, alles andere mit Jahren "
+                        "und Monaten. Der Ordner zeigt weiterhin alle Tracks."))
         for col, (_key, title, tip) in enumerate(columns, 1):
             grid.attach(Gtk.Label(label=title, tooltip_text=tip or None, css_classes=["dim-label"]), col, 0, 1, 1)
         self._group_checks = {}
@@ -492,6 +495,19 @@ class PreferencesWindow(Gtk.Window):
         self._groups_note.set_visible(False)
         return grid
 
+    def _split_row(self, settings):
+        """Expertenmodus: ab welcher Länge „Lange aufteilen“ greift."""
+        self._split_length = Gtk.SpinButton.new_with_range(*autolists.LIMIT_RANGE, 1)
+        self._split_length.set_value(autolists.limit_of(settings))
+        self._split_length.connect("value-changed", self._on_group_toggled)
+        row = Gtk.Box(spacing=8, tooltip_text="Listen mit mehr Tracks werden aufgeteilt, wo „Lange aufteilen“ angehakt ist.")
+        row.append(Gtk.Label(label="Aufteilen ab mehr als"))
+        row.append(self._split_length)
+        row.append(Gtk.Label(label="Tracks"))
+        self._expert.only(row, lambda: self._split_length.get_value_as_int() != autolists.THRESHOLD)
+        self._expert.watch(self._split_length, "value-changed")
+        return row
+
     def _groups(self):
         """{Source: Unterteilungen}, wie angekreuzt."""
         return {source: [key for key in autolists.GROUP_KEYS if checks[key].get_active()]
@@ -505,7 +521,7 @@ class PreferencesWindow(Gtk.Window):
                             if tuple(groups) != autolists.groups_of(self._settings, source)}}
 
     def _on_group_toggled(self, _check):
-        text = self._lost_lists(self._groups()) if self._lost_lists is not None else ""
+        text = self._lost_lists(self._groups(), self._split_length.get_value_as_int()) if self._lost_lists is not None else ""
         self._groups_note.set_label(text)
         self._groups_note.set_visible(bool(text))
 
@@ -1570,6 +1586,7 @@ class PreferencesWindow(Gtk.Window):
             **({HIDDEN_SETTING: [k for k, c in self._source_checks.items() if not c.get_active()]}
                if self._source_checks else {}),
             autolists.GROUPS_SETTING: self._group_values(),
+            autolists.LIMIT_SETTING: self._split_length.get_value_as_int(),
             "backup_keep": int(self._backup_keep.get_value()),
             player.DEVICE_SETTING: self._audio_choice(),
             player.LATENCY_SETTING: player.LATENCY_CHOICES[self._latency.get_selected()][0],

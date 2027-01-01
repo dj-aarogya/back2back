@@ -76,7 +76,7 @@ import models
 from models import Copy, Track, normalize_genres
 from preferences import PreferencesWindow
 from checktree import SEPARATOR, CheckTree
-from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, is_import_item,
+from sourcelist import (SourceList, LIBRARY, PLAYLISTS, SYNC, INVENTORY, SOURCE_LABELS, HIDDEN_SETTING, HIDDEN_LISTS_SETTING, is_import_item,
                         is_inside, TRACK_DND_PREFIX)
 from trackbrowser import COPY_TAKEOVER, TrackBrowser
 from trackeditor import TrackEditor, _available_height
@@ -329,14 +329,16 @@ def on_activate(app):
         locations = inventory.locations(library.values(), settings.get(inventory.LOCATIONS_SETTING) or [])
         if locations != settings.get(inventory.LOCATIONS_SETTING):
             settings[inventory.LOCATIONS_SETTING] = locations
-        grouped = {key: autolists.source_nodes(key, found, autolists.groups_of(settings, key))
+        limit = autolists.limit_of(settings)
+        grouped = {key: autolists.source_nodes(key, found, autolists.groups_of(settings, key), limit)
                    for key, found in entries.items()}
         sl.rebuild_groups(grouped, gone, undigitized=undigitized, wanted=wanted, favorites=bool(entries["favorites"]),
-                          tag_specs=autolists.tag_nodes(tagged), locations=locations)
+                          tag_specs=autolists.tag_nodes(tagged), locations=locations, limit=limit)
 
     if autolists.GROUPS_SETTING not in settings:                # Mediatheken von früher behalten ihre Favoriten-Listen
         settings[autolists.GROUPS_SETTING] = dict(autolists.OLD_GROUPS) if library else {}
     sl.set_groups_source(lambda key: autolists.groups_of(settings, key))
+    sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
     refresh_groups()
     hidden = settings.get(HIDDEN_SETTING)
     if isinstance(hidden, list):                                # von Hand ausgeblendete Sources
@@ -2065,6 +2067,7 @@ def on_activate(app):
         notify_decks()
         shortcut_manager._reload()
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
 
     def open_export(_button=None):
         exportdialog.ExportWindow(
@@ -2257,6 +2260,7 @@ def on_activate(app):
         theme.set_text_scale(settings.get("text_scale", 100))
         tagrules.use(settings)
         sl.set_hidden_sources(settings.get(HIDDEN_SETTING) or [])
+        sl.set_hidden_lists(settings.get(HIDDEN_LISTS_SETTING))
         if keys.current_format() != settings.get("key_format", keys.DEFAULT_FORMAT):
             keys.set_format(settings.get("key_format"))
             browser.refresh_keys()
@@ -2266,7 +2270,7 @@ def on_activate(app):
                 apply_deck_settings(d, settings)
             notify_decks()
         browser.set_organize_enabled(bool(settings.get("library_folder")))
-        if any(before.get(k) != settings.get(k) for k in (autolists.GROUPS_SETTING, "color_names")):
+        if any(before.get(k) != settings.get(k) for k in (autolists.GROUPS_SETTING, autolists.LIMIT_SETTING, "color_names")):
             library_changed(check_files=False, save=False)
 
     def import_settings(groups, chosen):
@@ -2475,19 +2479,27 @@ def on_activate(app):
 
     sl.connect("hidden-changed", on_hidden_changed)
 
-    def lost_lists(chosen):
-        """Hinweis, wenn durch andere Unterteilungen (chosen: {Source: Schlüssel}) Listen wegfallen, die für einen
+    def on_hidden_lists_changed(_sl):
+        settings[HIDDEN_LISTS_SETTING] = sl.hidden_lists()
+        schedule_save()
+
+    sl.connect("hidden-lists-changed", on_hidden_lists_changed)
+
+    def lost_lists(chosen, limit=None):
+        """Hinweis, wenn durch andere Unterteilungen (chosen: {Source: Schlüssel}) oder eine andere Höchstlänge Listen wegfallen, die für einen
         Abgleich oder Export angehakt sind, sonst ""."""
         users = []
+        limit_now = autolists.limit_of(settings)
+        limit = limit or limit_now
         for source, groups in chosen.items():
             groups = autolists.groups_of({autolists.GROUPS_SETTING: {source: groups}}, source)
             now = autolists.groups_of(settings, source)
-            if groups == now:
+            if groups == now and (limit == limit_now or autolists.SPLIT not in now):
                 continue
             entries = group_state["entries"].get(source, ())
             left = {SEPARATOR.join((SOURCE_LABELS[source], *path)) for path in
-                    set(autolists.node_paths(autolists.source_nodes(source, entries, now)))
-                    - set(autolists.node_paths(autolists.source_nodes(source, entries, groups)))}
+                    set(autolists.node_paths(autolists.source_nodes(source, entries, now, limit_now)))
+                    - set(autolists.node_paths(autolists.source_nodes(source, entries, groups, limit)))}
             for key, name in LIST_USERS:
                 marks = settings.get(key)
                 if name not in users and isinstance(marks, dict) and any(marks.get(path) is True for path in left):
@@ -3376,7 +3388,14 @@ def on_activate(app):
     header_widgets.append(menu_bar)
     win.set_titlebar(header)
 
-    sidebar = Gtk.ScrolledWindow(child=sl)
+    sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    sidebar.append(Gtk.ScrolledWindow(child=sl, vexpand=True))
+    sidebar_done = Gtk.Button(label="Fertig", visible=False, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6,
+                              tooltip_text="Auswahl beenden: Einträge ohne Häkchen sind ausgeblendet (Esc)",
+                              css_classes=["suggested-action"])
+    sidebar_done.connect("clicked", lambda _b: sl.set_editing(False))
+    sl.connect("editing-changed", lambda _sl: sidebar_done.set_visible(sl.editing))
+    sidebar.append(sidebar_done)
     # Das Deck sitzt unter der Tabelle (so breit wie sie), die Seitenleiste behält ihre volle Höhe
     browser.set_vexpand(True)
     right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

@@ -44,9 +44,11 @@ verfügbar.
     zusammenführen oder entfernen).
 
   Mediathek, Formate und Favoriten lassen sich auch anders unterteilen: nach Datum, Genre, Erscheinungsjahr, Bewertung
-  oder Farbe, auf Wunsch nach mehreren zugleich; Listen mit mehr als 99 Tracks teilen sich nach Jahren und Monaten auf (Rechtsklick → „Unterteilen nach“ oder Einstellungen → Anzeige).
+  oder Farbe, auf Wunsch nach mehreren zugleich; Listen mit mehr als 99 Tracks (im Expertenmodus einstellbar) teilen sich auf: Genres nach den
+  weiteren Genres ihrer Tracks, alles andere nach Jahren und Monaten (Rechtsklick → „Unterteilen nach“ oder Einstellungen → Anzeige).
 
-  Einzelne Quellen der Seitenleiste lassen sich in den Einstellungen oder per Rechtsklick ausblenden.
+  Einzelne Quellen der Seitenleiste lassen sich in den Einstellungen oder per Rechtsklick ausblenden, ebenso
+  einzelne Genres, Jahre, Farben, Bewertungen und Tags. Rechtsklick → „Einträge auswählen …“ zeigt alle mit Häkchen.
 - Filterspalten über der Tabelle, frei wählbar per Rechtsklick: Genre, Label, Album,
   Artist, Tonart (gleiche Tonart in jeder Schreibweise zusammengefasst, nach Quintenzirkel),
   BPM-Bereiche, Jahrzehnt, Jahr, Bewertung und Farbe.
@@ -155,7 +157,8 @@ verfügbar.
 - **Quellen**: je Attribut (Bewertung, Tonart, Label …) eine Hauptquelle wählen, ganze Gruppen auf einmal
   oder einzeln, bei Exemplaren getrennt nach Tonträgern und Dateien. Die Hauptquelle überschreibt, die anderen füllen nur Lücken. Von Hand
   Geändertes bleibt, bis die Hauptquelle ihren Wert selbst ändert; die Vorschau zeigt solche Abweichungen.
-- **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
+- **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen. Playlists unter „Abgleich“ werden eigene, wenn du sie (oder
+  ganze Ordner) auf „Playlists“ ziehst oder per Rechtsklick „Playlists mit Ordnern übernehmen“ wählst.
 - Zuordnung bei Rekordbox, Traktor und iTunes: nach Pfad, gemerkter Kennung, Album, Titel, Artist und Dauer. Je Track gilt
   ein Eintrag; liegt etwa neben der `.aiff` noch eine `.mp3`, ändert der übrige Eintrag nichts. Bei unklaren Fällen
   (anderes Album, andere Dauer, mehrere passende Tracks) wählst du in der Vorschau den Track.
