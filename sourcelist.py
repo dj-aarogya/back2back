@@ -322,7 +322,7 @@ class SourceList(Gtk.ListView):
         dbl.connect("pressed", self._on_double_click, list_item)
         expander.add_controller(dbl)
 
-        # Drag (Playlists/Ordner umsortieren)
+        # Drag (Playlists/Ordner umsortieren, aus dem Abgleich übernehmen)
         drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
         drag.set_button(Gdk.BUTTON_PRIMARY)         # die rechte Taste öffnet nur das Kontextmenü
         drag.connect("prepare", self._on_drag_prepare, list_item)
@@ -331,7 +331,7 @@ class SourceList(Gtk.ListView):
         expander.add_controller(drag)
 
         # Drop 1: Playlists/Ordner (Item)
-        drop = Gtk.DropTarget.new(Item, Gdk.DragAction.MOVE)
+        drop = Gtk.DropTarget.new(Item, Gdk.DragAction.MOVE | Gdk.DragAction.COPY)
         drop.connect("motion", self._on_motion_item, list_item)
         drop.connect("leave", self._on_drop_leave, list_item)
         drop.connect("drop", self._on_drop, list_item)
@@ -595,6 +595,7 @@ class SourceList(Gtk.ListView):
             ("new-playlist", lambda a, p: self._on_new("playlist")),
             ("new-folder", lambda a, p: self._on_new("folder")),
             ("snapshot", lambda a, p: self._on_snapshot()),
+            ("copy-tree", lambda a, p: self._on_copy_tree()),
             ("hide", lambda a, p: self._on_hide()),
             ("hide-list", lambda a, p: self._on_hide_list()),
             ("check-all", lambda a, p: self._on_check_all(True)),
@@ -630,6 +631,10 @@ class SourceList(Gtk.ListView):
         edit = section(("Umbenennen", "src.rename"), ("Löschen", "src.delete"))
         derived = section(("Als Playlist sichern", "src.snapshot"))
         import_root = section(("Als Playlist sichern", "src.snapshot"), ("Löschen", "src.delete"))
+        tree = section(("Playlists mit Ordnern übernehmen", "src.copy-tree"), ("Als eine Playlist sichern", "src.snapshot"))
+        tree_root = Gio.Menu()
+        tree_root.append_section(None, tree)
+        tree_root.append_section(None, section(("Löschen", "src.delete")))
         folder = Gio.Menu()
         folder.append_section(None, new)
         folder.append_section(None, edit)
@@ -668,6 +673,7 @@ class SourceList(Gtk.ListView):
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", playlists), ("edit", edit), ("folder", folder),
                                             ("derived", derived), ("import", import_root),
+                                            ("tree", tree), ("tree-root", tree_root),
                                             ("source", hide), ("library", library), ("grouped", grouped), ("list", plain), ("tag", tag),
                                             ("checks", checks), ("done", done),
                                             ("inventory", inventory), ("location", location))}
@@ -686,6 +692,8 @@ class SourceList(Gtk.ListView):
                 return "library" if item.key in ALWAYS_SHOWN else "grouped"
             return None if item.key in ALWAYS_SHOWN else "source"
         if is_import_item(item):         # Abgleich-Playlists: nur sichern (den Ordner auch löschen)
+            if item.kind == "folder" and self._content(item) is not None:
+                return "tree-root" if is_import_root(item) else "tree"
             return "import" if is_import_root(item) else "derived"
         if item.kind == "folder":
             return "folder"
@@ -938,6 +946,58 @@ class SourceList(Gtk.ListView):
             parts.insert(0, node.title)
         return " – ".join(parts)
 
+    # ---------- Playlists aus dem Abgleich übernehmen ----------
+    def _content(self, item):
+        """(Titel, Track-ids oder [Inhalt der Unterordner und Playlists]) zum Kopieren; None, wenn nichts darin ist.
+        Die Listen des Abgleichs selbst („Fehlt in …“) zählen nur einzeln, nicht als Teil ihres Ordners."""
+        if item.kind != "folder":
+            title = item.title if item.kind == "playlist" else self._snapshot_title(item)
+            return (title, list(item.track_ids)) if item.track_ids else None
+        parts = [self._content(i) for i in _items(item.children) if i.kind in ("folder", "playlist")]
+        parts = [part for part in parts if part is not None]
+        return (item.title, parts) if parts else None
+
+    def _copy_import(self, item, parent):
+        """Legt item (Playlist, Liste oder Ordner samt Inhalt) als eigene Kopie ans Ende von parent; None, wenn leer.
+        Gibt es den Namen dort schon, bekommt die Kopie eine Nummer: Überschrieben wird nichts."""
+        content = self._content(item)
+        if content is None:
+            return None
+
+        def add(title, parts, parent):
+            if parts and isinstance(parts[0], tuple):
+                new = self.add_folder(title, parent=parent)
+                for name, inner in parts:
+                    add(name, inner, new)
+                return new
+            return self.add_playlist(title, track_ids=parts, parent=parent)
+        return add(self._free_title(content[0], parent), content[1], parent)
+
+    @staticmethod
+    def _free_title(base, parent):
+        taken = {i.title for i in _items(parent.children)}
+        title, n = base, 2
+        while title in taken:
+            title = f"{base} ({n})"
+            n += 1
+        return title
+
+    def _on_copy_tree(self):
+        """Kontextmenü „Playlists mit Ordnern übernehmen“ eines Ordners unter „Abgleich“."""
+        item = self._ctx_item
+        copy = self._copy_import(item, self.sources[PLAYLISTS]) if item is not None and is_import_item(item) else None
+        if copy is not None:
+            self._show_new(copy)
+
+    def _show_new(self, item):
+        self._reveal(item)
+        pos, _ = self._find_row(item)
+        if pos is not None:
+            self.selection.set_selected(pos)
+            self.scroll_to(pos, Gtk.ListScrollFlags.NONE, None)
+        self._start_rename(item)                    # Name gleich anpassbar
+        self.emit("structure-changed")
+
     def _on_snapshot(self):
         """Übernimmt den aktuellen Inhalt eines automatisch verwalteten Eintrags (samt allem
         darunter) in eine neue, frei bearbeitbare Playlist."""
@@ -947,21 +1007,8 @@ class SourceList(Gtk.ListView):
         ids = collect_ids(item)
         if not ids:
             return
-        playlists = self.sources[PLAYLISTS].children
-        taken = {playlists.get_item(i).title for i in range(playlists.get_n_items())}
-        base = self._snapshot_title(item)
-        title, n = base, 2
-        while title in taken:
-            title = f"{base} ({n})"
-            n += 1
-
-        playlist = self.add_playlist(title, track_ids=ids)
-        self._reveal(playlist)
-        pos, _ = self._find_row(playlist)
-        if pos is not None:
-            self.selection.set_selected(pos)
-        self._start_rename(playlist)                # Name gleich anpassbar
-        self.emit("structure-changed")
+        title = self._free_title(self._snapshot_title(item), self.sources[PLAYLISTS])
+        self._show_new(self.add_playlist(title, track_ids=ids))
 
     def _on_new(self, kind):
         parent = self._ctx_item
@@ -1014,8 +1061,10 @@ class SourceList(Gtk.ListView):
         if row is None:
             return None
         item = row.get_item()
-        if not item.renamable or is_import_item(item):     # Abgleich-Einträge bleiben, wo sie sind
+        copies = is_import_item(item)                      # Abgleich-Einträge bleiben, wo sie sind: gezogen wird eine Kopie
+        if self._content(item) is None if copies else not item.renamable:
             return None
+        source.set_actions(Gdk.DragAction.COPY if copies else Gdk.DragAction.MOVE)
         self._drag_item = item
         return Gdk.ContentProvider.new_for_value(GObject.Value(Item, item))
 
@@ -1064,7 +1113,7 @@ class SourceList(Gtk.ListView):
             self._indicator.clear()
             return 0
         self._indicator.show(row_of(widget), f"drop-{zone}")
-        return Gdk.DragAction.MOVE
+        return Gdk.DragAction.COPY if is_import_item(node) else Gdk.DragAction.MOVE
 
     def _on_motion_tracks(self, target, x, y, list_item):
         """Tracks lassen sich nur auf Playlists ablegen (nicht auf die aus einem Abgleich),
@@ -1086,15 +1135,25 @@ class SourceList(Gtk.ListView):
         self._indicator.clear()
 
     def _on_drop(self, target, dragged, x, y, list_item):
-        """Playlist/Ordner davor, dahinter oder in einen Ordner/die Source 'Playlists' ziehen."""
+        """Playlist/Ordner davor, dahinter oder in einen Ordner/die Source 'Playlists' ziehen. Aus dem Abgleich kommt eine
+        Kopie, bei Ordnern mit allem darin."""
         self._indicator.clear()
         row = list_item.get_item()
-        if row is None or not isinstance(dragged, Item) or not dragged.renamable:
+        if row is None or not isinstance(dragged, Item) or not (dragged.renamable or is_import_item(dragged)):
             return False
         tgt = row.get_item()
         zone = self._zone_for(tgt, y, target.get_widget().get_height())
         if not self._can_move(dragged, tgt, zone):
             return False
+        if is_import_item(dragged):
+            copy = self._copy_import(dragged, tgt if zone == "into" else tgt.parent_item)
+            if copy is None:
+                return False
+            if zone != "into":
+                self._move_node(copy, tgt, zone)
+            self._reveal(copy)
+            self.emit("structure-changed")
+            return True
         if self._move_node(dragged, tgt, zone):
             self.emit("structure-changed")
             return True

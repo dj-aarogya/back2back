@@ -157,7 +157,8 @@ verfügbar.
 - **Quellen**: je Attribut (Bewertung, Tonart, Label …) eine Hauptquelle wählen, ganze Gruppen auf einmal
   oder einzeln, bei Exemplaren getrennt nach Tonträgern und Dateien. Die Hauptquelle überschreibt, die anderen füllen nur Lücken. Von Hand
   Geändertes bleibt, bis die Hauptquelle ihren Wert selbst ändert; die Vorschau zeigt solche Abweichungen.
-- **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen.
+- **Rekordbox, iTunes**: Playlists und Track-Daten übernehmen. Playlists unter „Abgleich“ werden eigene, wenn du sie (oder
+  ganze Ordner) auf „Playlists“ ziehst oder per Rechtsklick „Playlists mit Ordnern übernehmen“ wählst.
 - Zuordnung bei Rekordbox, Traktor und iTunes: nach Pfad, gemerkter Kennung, Album, Titel, Artist und Dauer. Je Track gilt
   ein Eintrag; liegt etwa neben der `.aiff` noch eine `.mp3`, ändert der übrige Eintrag nichts. Bei unklaren Fällen
   (anderes Album, andere Dauer, mehrere passende Tracks) wählst du in der Vorschau den Track.

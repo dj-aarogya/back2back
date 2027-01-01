@@ -259,6 +259,9 @@ class Scenarios(unittest.TestCase):
     def test_group_lists(self):
         self.play("group_lists")
 
+    def test_take_over_playlists(self):
+        self.play("take_over_playlists")
+
     def test_hide_lists(self):
         self.play("hide_lists")
 

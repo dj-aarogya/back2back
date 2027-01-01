@@ -656,6 +656,65 @@ def hide_lists(app):
     yield lambda: not _settings(app).get("hidden_lists")
 
 
+def take_over_playlists(app):
+    """Playlists aus dem Abgleich samt Ordnern übernehmen: per Rechtsklick und durch Ziehen."""
+    from types import SimpleNamespace as Fake
+    from gi.repository import Gdk
+    lists = app.objects("SourceList")[0]
+    playlists, root = lists.sources["playlists"], lists.import_folder("rekordbox", create=True)
+
+    def playlist(title, *ids):
+        return {"type": "playlist", "title": title, "track_ids": list(ids)}
+    lists.sync_tree(root, [{"type": "folder", "title": "Clubs", "children": [playlist("Freitag", 1, 2), playlist("Leer")]},
+                           {"type": "folder", "title": "Nichts drin", "children": []}, playlist("Warm-up", 3)])
+    lists.set_sync_lists("rekordbox", {"missing": [1]})
+
+    def tree(item):
+        return [(i.title, i.track_ids if i.kind == "playlist" else tree(i)) for i in item.children]
+
+    def find(title, parent):
+        return next(i for i in parent.children if i.title == title)
+    clubs, missing = find("Clubs", root), root.children.get_item(0)
+    assert [lists._menu_for(i) for i in (root, clubs, find("Nichts drin", root), missing)] == \
+        ["tree-root", "tree", "derived", "derived"]
+    lists._ctx_item = root
+    for _ in range(2):                                          # zweimal: nichts wird überschrieben
+        lists.activate_action("src.copy-tree", None)
+    content = [("Clubs", [("Freitag", [1, 2])]), ("Warm-up", [3])]
+    assert tree(playlists) == [("Rekordbox", content), ("Rekordbox (2)", content)], tree(playlists)
+    assert lists.selected_item().title == "Rekordbox (2)" and lists.selected_item().renamable
+    own = find("Rekordbox", playlists)
+    find("Warm-up", own).track_ids.append(1)                    # eine eigene Kopie: der Abgleich bleibt, wie er ist
+    assert find("Warm-up", root).track_ids == [3]
+
+    def drag(item, target, y):
+        """Ziehen und Ablegen wie mit der Maus (ohne sie): y von 0 bis 100 in der Zeile des Ziels."""
+        def row(i):
+            return Fake(get_item=lambda: Fake(get_item=lambda: i))
+        actions = []
+        if lists._on_drag_prepare(Fake(set_actions=actions.append), 0, 0, row(item)) is None:
+            return None
+        zone = Fake(get_widget=lambda: Fake(get_height=lambda: 100))
+        done = lists._on_drop(zone, item, 0, y, row(target))
+        lists._on_drag_end(None, None, False)
+        return done and actions[0]
+    first, second = own, find("Rekordbox (2)", playlists)
+    assert drag(clubs, second, 10) == Gdk.DragAction.COPY        # davor, samt Inhalt
+    assert drag(find("Warm-up", root), find("Clubs", playlists), 50) == Gdk.DragAction.COPY     # hinein
+    assert drag(missing, playlists, 50) == Gdk.DragAction.COPY
+    assert [i.title for i in playlists.children] == ["Rekordbox", "Clubs", "Rekordbox (2)", "Abgleich – Rekordbox – Fehlt in Rekordbox"]
+    assert tree(find("Clubs", playlists)) == [("Freitag", [1, 2]), ("Warm-up", [3])]
+    assert drag(find("Nichts drin", root), playlists, 50) is None and not drag(clubs, root, 50)
+    assert drag(first, second, 90) == Gdk.DragAction.MOVE        # eigene werden weiter verschoben
+    assert [i.title for i in playlists.children][:3] == ["Clubs", "Rekordbox (2)", "Rekordbox"]
+    assert [i.title for i in root.children] == ["Fehlt in Rekordbox", "Clubs", "Nichts drin", "Warm-up"]
+
+    def saved():
+        with open(app.path("data/back2back/library.json"), encoding="utf-8") as file:
+            return json.load(file)["playlists"]
+    yield lambda: len(saved()) == 4
+
+
 def labels_ask_first(app):
     """Etiketten ohne Markierung: erst fragen; im Inventar gilt die Tabelle dort."""
     from models import Copy
