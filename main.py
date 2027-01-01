@@ -3388,7 +3388,14 @@ def on_activate(app):
     header_widgets.append(menu_bar)
     win.set_titlebar(header)
 
-    sidebar = Gtk.ScrolledWindow(child=sl)
+    sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    sidebar.append(Gtk.ScrolledWindow(child=sl, vexpand=True))
+    sidebar_done = Gtk.Button(label="Fertig", visible=False, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6,
+                              tooltip_text="Auswahl beenden: Einträge ohne Häkchen sind ausgeblendet (Esc)",
+                              css_classes=["suggested-action"])
+    sidebar_done.connect("clicked", lambda _b: sl.set_editing(False))
+    sl.connect("editing-changed", lambda _sl: sidebar_done.set_visible(sl.editing))
+    sidebar.append(sidebar_done)
     # Das Deck sitzt unter der Tabelle (so breit wie sie), die Seitenleiste behält ihre volle Höhe
     browser.set_vexpand(True)
     right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

@@ -573,39 +573,56 @@ def group_lists(app):
 
 
 def hide_lists(app):
-    """Einzelne Listen ausblenden: Sie stehen unten in „Ausgeblendet“, für Abgleich und Export ändert sich nichts."""
+    """Listen und Sources ausblenden, per Rechtsklick und im Modus „Einträge auswählen“; Exporte sehen weiter alles."""
+    from gi.repository import Gdk, Gtk
+    from dnd import popup_at
     lists, tracks = app.objects("SourceList")[0], list(app.library.values())
     for track, genre in zip(tracks, ("House", "Pop; House", "Techno")):
         track.genre, track.tags = genre, "Warm-up"
     lists.emit("groups-requested", "library", ["genre", "split"])
-    library = lists.sources["library"]
+    library, tags = lists.sources["library"], lists.sources["tags"]
 
     def shown(item=library):
         return [i.title for i in (item.children if item.shown is None else item.shown)]
 
-    def click(item, action):
-        menu = lists._menu_for(item)
-        assert {"hide-list": "list", "show-list": "list-hidden"}[action] == menu or item.is_fold or "tag" in menu, menu
+    def act(item, action):
         lists._ctx_item = item
         lists.activate_action("src." + action, None)
 
     def find(title, parent=library):
         return next(i for i in parent.children if i.title == title)
-    assert shown() == ["House", "Pop", "Techno"]
+
+    def bound(item):
+        return next((li.get_child() for li in lists._bound if li.get_item().get_item() is item), None)
+
+    def check(item):
+        return bound(item).get_child().get_first_child()
+    assert shown() == ["House", "Pop", "Techno"] and lists._menu_for(find("Pop")) == "list"
     lists.selection.set_selected(lists._find_row(find("Pop"))[0])
-    click(find("Pop"), "hide-list")
-    assert shown() == ["House", "Techno", "Ausgeblendet"] and shown(library.fold) == ["Pop"]
-    assert lists.selected_item() is library                     # die Zeile ist weg: eine Ebene höher
-    assert [i.title for i in library.children] == ["House", "Pop", "Techno"]    # so lesen es Abgleich und Export
+    act(find("Pop"), "hide-list")
+    assert shown() == ["House", "Techno"] and lists.selected_item() is library      # die Zeile ist weg: eine Ebene höher
+    assert [i.title for i in library.children] == ["House", "Pop", "Techno"]        # so lesen es Abgleich und Export
+    assert bound(library).get_tooltip_text() == "1 Eintrag ausgeblendet"
     yield lambda: _settings(app).get("hidden_lists") == {"library": ["genre\x1fpop"]}
 
-    lists._reveal(find("Pop"))                                  # auch nach einem Neuaufbau gewählt und aufgeklappt
-    lists.selection.set_selected(lists._find_row(find("Pop"))[0])
-    app.function("library_changed")()
-    assert lists.selected_item() is find("Pop") and shown() == ["House", "Techno", "Ausgeblendet"]
-    lists.selection.set_selected(lists._find_row(library.fold)[0])
-    app.function("library_changed")()
-    assert lists.selected_item() is library.fold and lists._menu_for(library.fold) == "fold"
+    act(library, "choose")                                      # Modus: alles da, mit Häkchen
+    done = next(b for b in app.objects("Button") if b.get_label() == "Fertig" and b.has_css_class("suggested-action"))
+    assert lists.editing and done.get_visible() and shown() == ["House", "Pop", "Techno"]
+    yield lambda: bound(find("Pop")) is not None and bound(tags) is not None
+    assert not check(library).get_visible() and check(find("Pop")).get_visible()
+    assert not check(find("Pop")).get_active() and check(find("House")).get_active()
+    check(find("Pop")).set_active(True)
+    check(find("House")).set_active(False)
+    check(tags).set_active(False)
+    assert shown() == ["House", "Pop", "Techno"] and tags in lists.visible_sources()    # verschwindet erst am Ende
+    app.function("library_changed")()                           # Neuaufbau mittendrin
+    assert lists.editing and shown() == ["House", "Pop", "Techno"]
+    yield lambda: bound(find("House")) is not None and not check(find("House")).get_active()
+    done.emit("clicked")
+    assert shown() == ["Pop", "Techno"] and tags not in lists.visible_sources() and not done.get_visible()
+    yield lambda: not check(find("Pop")).get_visible()
+    yield lambda: _settings(app).get("hidden_sources") == ["tags"]
+    assert _settings(app)["hidden_lists"] == {"library": ["genre\x1fhouse"]}
 
     def parts(widget):
         child = widget.get_first_child()
@@ -613,32 +630,30 @@ def hide_lists(app):
             yield child
             yield from parts(child)
             child = child.get_next_sibling()
-    from dnd import popup_at
-    from gi.repository import Gdk, Gtk
     menu, rect = lists._popovers["library"], Gdk.Rectangle()
     rect.x, rect.y, rect.width, rect.height = 60, 20, 1, 1
     popup_at(menu, rect)
     yield menu.get_mapped
     low = yield menu.get_height
     next(w for w in parts(menu) if w.get_css_name() == "modelbutton").activate()     # „Unterteilen nach“
-    yield lambda: menu.get_height() > 2 * low and menu.get_height() >= menu.measure(Gtk.Orientation.VERTICAL, -1)[1]
+    yield lambda: menu.get_height() > 1.5 * low and menu.get_height() >= menu.measure(Gtk.Orientation.VERTICAL, -1)[1]
     menu.popdown()
 
     lists.emit("groups-requested", "library", ["genre", "rating", "split"])     # mehrere: gilt im Ordner „Genre“ weiter
     genre = find("Genre")
-    assert shown() == ["Genre", "Bewertung"] and shown(genre) == ["House", "Techno", "Ausgeblendet"], shown()
+    assert shown() == ["Genre", "Bewertung"] and shown(genre) == ["Pop", "Techno"], shown()
     assert lists._menu_for(genre) == "derived"
-    click(find("House", genre), "hide-list")
-    assert shown(genre) == ["Techno", "Ausgeblendet"] and shown(genre.fold) == ["House", "Pop"]
-    click(find("Pop", genre), "show-list")
-    assert shown(genre) == ["Pop", "Techno", "Ausgeblendet"]
-    click(genre.fold, "show-list")
+    act(library, "choose")
+    assert lists._menu_for(genre) == lists._menu_for(library) == "checks" and lists._menu_for(lists.sources["vinyl"]) == "checks"
+    assert lists._menu_for(lists.sources["playlists"]) == "done"
+    act(genre, "check-none")
+    assert lists._on_key(None, Gdk.KEY_Escape, 0, Gdk.ModifierType(0)) and not lists.editing
+    assert shown(genre) == [] and shown(find("Bewertung")) != []
+    act(library, "choose")
+    act(library, "check-all")
+    act(library, "done")
     assert shown(genre) == ["House", "Pop", "Techno"]
-
-    tags = lists.sources["tags"]
-    click(find("Warm-up", tags), "hide-list")
-    assert shown(tags) == ["Ausgeblendet"] and not lists.is_tag_item(tags.fold)
-    yield lambda: _settings(app).get("hidden_lists") == {"tags": ["tag\x1fwarm-up"]}
+    yield lambda: not _settings(app).get("hidden_lists")
 
 
 def labels_ask_first(app):

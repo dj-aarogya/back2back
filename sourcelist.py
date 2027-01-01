@@ -50,7 +50,6 @@ HIDDEN_SETTING = "hidden_sources"      # Einstellung: von Hand ausgeblendete Sou
 # Einstellung: von Hand ausgeblendete Listen der ersten Ebene, {Source: [Kennungen]} (siehe SourceList._hide_key)
 HIDDEN_LISTS_SETTING = "hidden_lists"
 LIST_SOURCES = (*GROUPED_SOURCES, TAGS)  # hier lassen sich einzelne Listen ausblenden
-FOLD_TITLE = "Ausgeblendet"            # ihr Ordner am Ende
 
 # Gruppen unter "Abgegeben": (Status des Exemplars, Titel)
 GONE_GROUPS = (("sold", "Verkauft"), ("gifted", "Verschenkt"), ("lost", "Verloren"), ("other", "Andere"))
@@ -76,16 +75,13 @@ class Item(GObject.Object):
         self.children = (Gio.ListStore(item_type=Item)
                          if kind in ("source", "folder", "group") else None)
         self._last_title = title
-        # Nur die Anzeige: children ohne die ausgeblendeten Listen, die am Ende im Ordner fold stehen. Exporte und
-        # Abgleiche lesen weiter children, dort bleibt jede Liste an ihrem Platz
-        self.shown = self.fold = None
+        # Nur die Anzeige: children ohne die ausgeblendeten Listen (None: zeigt children). Exporte und Abgleiche lesen
+        # weiter children, dort bleibt jede Liste
+        self.shown = None
         self.hide_key = ""                  # Kennung einer Liste, die sich ausblenden lässt
-        self.is_fold = False
 
     def set_foldable(self):
         self.shown = Gio.ListStore(item_type=Item)
-        self.fold = Item(FOLD_TITLE, "folder-symbolic", key=self.key, kind="group")
-        self.fold.parent_item, self.fold.is_fold = self, True
 
     @property
     def is_source(self):
@@ -168,7 +164,8 @@ class SourceList(Gtk.ListView):
         # Struktur der Playlists hat sich geändert (neu, verschoben)
         "structure-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "hidden-changed":    (GObject.SignalFlags.RUN_FIRST, None, ()),   # Source ausgeblendet
-        "hidden-lists-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),   # einzelne Liste aus- oder eingeblendet
+        "hidden-lists-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),   # einzelne Listen aus- oder eingeblendet
+        "editing-changed":   (GObject.SignalFlags.RUN_FIRST, None, ()),   # „Einträge auswählen“ an oder aus
         # „Unterteilen nach“ im Kontextmenü: (Source, Unterteilungen)
         "groups-requested":  (GObject.SignalFlags.RUN_FIRST, None, (str, object)),
         # Rechtsklick auf eine Liste unter „Tags“: ("rename" oder "remove", Tag)
@@ -192,6 +189,8 @@ class SourceList(Gtk.ListView):
         self.sources = {}
         self._order = [key for key, _t, _i in sources]
         self._hidden = set()                 # von Hand ausgeblendet (set_hidden_sources)
+        self._setting_check = False
+        self.editing = False                 # Modus „Einträge auswählen“ (set_editing)
         self._hidden_lists = {}              # von Hand ausgeblendete Listen (set_hidden_lists)
         self._has_favorites = False          # auch ohne Unterteilung (und damit ohne Einträge) zeigen
         self._groups_of = lambda _key: ()    # Source -> ihre Unterteilungen (für das Kontextmenü)
@@ -245,6 +244,9 @@ class SourceList(Gtk.ListView):
         self._setup_context_menu()
 
     def _on_key(self, _controller, keyval, _code, state):
+        if keyval == Gdk.KEY_Escape and self.editing:
+            self.set_editing(False)
+            return True
         if keyval not in (Gdk.KEY_Right, Gdk.KEY_Left, Gdk.KEY_KP_Right, Gdk.KEY_KP_Left):
             return False
         if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK
@@ -274,6 +276,9 @@ class SourceList(Gtk.ListView):
     # ---------- Zeilen-Widgets ----------
     def _on_setup(self, factory, list_item):
         box = Gtk.Box(spacing=8)
+        check = Gtk.CheckButton(visible=False, focus_on_click=False)     # nur im Modus „Einträge auswählen“
+        check.connect("toggled", self._on_check, list_item)
+        box.append(check)
         box.append(Gtk.Image())
 
         label = Gtk.Label(xalign=0, hexpand=True)       # Sources und abgeleitete Einträge
@@ -341,7 +346,7 @@ class SourceList(Gtk.ListView):
     @staticmethod
     def _parts(expander):
         box = expander.get_child()
-        image = box.get_first_child()
+        image = box.get_first_child().get_next_sibling()
         label = image.get_next_sibling()
         editable = label.get_next_sibling()
         return image, label, editable
@@ -389,6 +394,7 @@ class SourceList(Gtk.ListView):
             image.set_visible(False)
 
         self._bound[list_item] = (bindings, row, handler_id, editable)
+        self._update_check(list_item)
 
     def _on_unbind(self, factory, list_item):
         bindings, row, handler_id, editable = self._bound.pop(
@@ -406,9 +412,9 @@ class SourceList(Gtk.ListView):
     def _toggle_of(expander):
         return expander.get_child().get_last_child()
 
-    @staticmethod
-    def _update_toggle(toggle, row):
-        toggle.set_label("Ausblenden" if row.get_expanded() else "Einblenden")
+    def _update_toggle(self, toggle, row):
+        names = ("Zuklappen", "Aufklappen") if self.editing else ("Ausblenden", "Einblenden")
+        toggle.set_label(names[0] if row.get_expanded() else names[1])
 
     def _on_source_expanded(self, row, _pspec, list_item):
         self._update_toggle(self._toggle_of(list_item.get_child()), row)
@@ -470,13 +476,14 @@ class SourceList(Gtk.ListView):
         """Sources von Hand aus- bzw. wieder einblenden (die Mediathek bleibt immer)."""
         self._hidden = {k for k in keys if k in self.sources and k not in ALWAYS_SHOWN}
         self._update_visible()
+        self._update_checks()
 
     def _update_visible(self):
         """Sources in der festen Reihenfolge zeigen: nicht ausgeblendet und (bei automatischen
         Sources) nicht leer. Liegt die Auswahl in einer verschwindenden Source, geht sie an die
         Mediathek."""
         wanted = [self.sources[k] for k in self._order
-                  if k not in self._hidden and self._has_content(k)]
+                  if (self.editing or k not in self._hidden) and self._has_content(k)]
         selected = self.selected_item()
         lost = False
         for i in reversed(range(self.root.get_n_items())):
@@ -545,10 +552,8 @@ class SourceList(Gtk.ListView):
         chain = []
         p = item.parent_item
         while p is not None:
-            if p.fold is not None and item in _items(p.fold.children):
-                chain.append(p.fold)
             chain.append(p)
-            item, p = p, p.parent_item
+            p = p.parent_item
         for anc in reversed(chain):
             _, row = self._find_row(anc)
             if row is not None and not row.get_expanded():
@@ -583,8 +588,11 @@ class SourceList(Gtk.ListView):
             ("new-folder", lambda a, p: self._on_new("folder")),
             ("snapshot", lambda a, p: self._on_snapshot()),
             ("hide", lambda a, p: self._on_hide()),
-            ("hide-list", lambda a, p: self._on_hide_list(True)),
-            ("show-list", lambda a, p: self._on_hide_list(False)),
+            ("hide-list", lambda a, p: self._on_hide_list()),
+            ("check-all", lambda a, p: self._on_check_all(True)),
+            ("check-none", lambda a, p: self._on_check_all(False)),
+            ("choose", lambda a, p: self._on_choose()),
+            ("done", lambda a, p: self.set_editing(False)),
             ("tag-rename", lambda a, p: self._on_tag("rename")),
             ("tag-remove", lambda a, p: self._on_tag("remove")),
             ("loc-new", lambda a, p: self.emit("location-requested", "new", "")),
@@ -617,27 +625,29 @@ class SourceList(Gtk.ListView):
         folder = Gio.Menu()
         folder.append_section(None, new)
         folder.append_section(None, edit)
-        hide = section(("Ausblenden", "src.hide"))
+        choose = ("Einträge auswählen …", "src.choose")
+        hide = section(("Ausblenden", "src.hide"), choose)
         by = Gio.Menu()
         by.append_section(None, section(*((title, "src.by-" + key) for key, title, _empty in GROUPINGS)))
         by.append_section(None, section(("Lange Listen aufteilen", "src.by-" + SPLIT)))
         library = Gio.Menu()
         library.append_submenu("Unterteilen nach", by)
         grouped = Gio.Menu()
-        grouped.append_section(None, library)
+        grouped.append_submenu("Unterteilen nach", by)
         grouped.append_section(None, hide)
+        library.append_section(None, section(choose))
+        done = section(("Fertig", "src.done"))                   # im Modus „Einträge auswählen“
+        checks = Gio.Menu()
+        checks.append_section(None, section(("Alle anhaken", "src.check-all"), ("Alle abwählen", "src.check-none")))
+        checks.append_section(None, done)
         edit_tag = section(("Tag umbenennen …", "src.tag-rename"), ("Tag entfernen …", "src.tag-remove"))
-        lists = {}                                   # Listen der ersten Ebene, jeweils sichtbar und ausgeblendet
-        for name, extra in (("list", None), ("tag", edit_tag)):
-            for suffix, entry in (("", ("Ausblenden", "src.hide-list")), ("-hidden", ("Einblenden", "src.show-list"))):
-                menu = lists[name + suffix] = Gio.Menu()
-                menu.append_section(None, derived)
-                if extra is not None:
-                    menu.append_section(None, extra)
-                menu.append_section(None, section(entry))
-        fold = Gio.Menu()
-        fold.append_section(None, derived)
-        fold.append_section(None, section(("Alle einblenden", "src.show-list")))
+        plain = Gio.Menu()                           # Liste der ersten Ebene
+        plain.append_section(None, derived)
+        plain.append_section(None, section(("Ausblenden", "src.hide-list")))
+        tag = Gio.Menu()
+        tag.append_section(None, derived)
+        tag.append_section(None, edit_tag)
+        tag.append_section(None, section(("Ausblenden", "src.hide-list")))
         playlists = Gio.Menu()
         playlists.append_section(None, new)
         playlists.append_section(None, hide)
@@ -650,12 +660,15 @@ class SourceList(Gtk.ListView):
         self._popovers = {key: make_popover(self, menu)
                           for key, menu in (("new", playlists), ("edit", edit), ("folder", folder),
                                             ("derived", derived), ("import", import_root),
-                                            ("source", hide), ("library", library), ("grouped", grouped), *lists.items(), ("fold", fold),
+                                            ("source", hide), ("library", library), ("grouped", grouped), ("list", plain), ("tag", tag),
+                                            ("checks", checks), ("done", done),
                                             ("inventory", inventory), ("location", location))}
 
 
     def _menu_for(self, item):
         """Schlüssel des Kontextmenüs für dieses Item oder None."""
+        if self.editing:
+            return "checks" if self._lists_under(item) else "done"
         if item.kind == "source":
             if item.key == PLAYLISTS:
                 return "new"
@@ -670,10 +683,8 @@ class SourceList(Gtk.ListView):
             return "folder"
         if item.kind == "playlist":
             return "edit"
-        if item.is_fold:
-            return "fold"
         if item.hide_key:
-            return ("tag" if self.is_tag_item(item) else "list") + ("-hidden" if self._is_hidden(item) else "")
+            return "tag" if self.is_tag_item(item) else "list"
         if self.location_of(item) is not None:
             return "location" if item.location else "inventory"
         return "derived"                 # automatisch verwaltete Gruppen und Listen
@@ -717,7 +728,7 @@ class SourceList(Gtk.ListView):
 
     def is_tag_item(self, item):
         """True für die Liste eines Tags (direkt unter der Source „Tags“)."""
-        return item.parent_item is not None and item.parent_item is self.sources.get(TAGS) and not item.is_fold
+        return item.parent_item is not None and item.parent_item is self.sources.get(TAGS)
 
     def location_of(self, item):
         """Name des Standorts einer Liste unter „Inventar“ ("" = Ohne Standort), sonst None."""
@@ -747,6 +758,79 @@ class SourceList(Gtk.ListView):
         self.set_hidden_sources(self.hidden_sources() + [item.key])
         self.emit("hidden-changed")
 
+    # ---------- Modus „Einträge auswählen“ ----------
+    def set_editing(self, editing):
+        """Zeigt alle Sources und Listen mit Häkchen: ohne Haken sind sie ausgeblendet. Jeder Klick gilt sofort, die
+        Einträge verschwinden aber erst beim Beenden."""
+        if editing == self.editing:
+            return
+        self.editing = editing
+        self._update_visible()
+        self._update_shown()
+        for list_item, (_bindings, row, _handler, _editable) in self._bound.items():
+            if row.get_item().is_source:
+                self._update_toggle(self._toggle_of(list_item.get_child()), row)
+        self.emit("editing-changed")
+
+    def _on_choose(self):
+        item = self._ctx_item
+        self.set_editing(True)
+        if item is not None:
+            pos, row = self._find_row(item)
+            if row is not None and item.is_source:
+                row.set_expanded(True)
+                self.scroll_to(pos, Gtk.ListScrollFlags.FOCUS, None)
+        self.grab_focus()                               # damit Esc hier ankommt
+
+    def _can_hide(self, item):
+        return item.key not in ALWAYS_SHOWN if item.is_source else bool(item.hide_key)
+
+    def _lists_under(self, item):
+        """Die ausblendbaren Listen einer Source oder eines Ordners darin."""
+        if item.shown is None:
+            return []
+        return [i for child in _items(item.children)
+                for i in ([child] if child.hide_key else self._lists_under(child))]
+
+    def _update_check(self, list_item):
+        """Häkchen, blasse Schrift und Tooltip einer sichtbaren Zeile auf den aktuellen Stand bringen."""
+        row = list_item.get_item()
+        if row is None:
+            return
+        item, expander = row.get_item(), list_item.get_child()
+        check = expander.get_child().get_first_child()
+        hidden = self._can_hide(item) and (item.key in self._hidden if item.is_source else self._is_hidden(item))
+        check.set_visible(self.editing and self._can_hide(item))
+        self._setting_check = True
+        check.set_active(not hidden)
+        self._setting_check = False
+        check.update_property([Gtk.AccessibleProperty.LABEL], [f"{item.title} anzeigen"])
+        for part in self._parts(expander):
+            part.set_opacity(0.5 if hidden and self.editing else 1.0)
+        count = sum(self._is_hidden(i) for i in self._lists_under(item))
+        expander.set_tooltip_text(f"{count} {'Eintrag' if count == 1 else 'Einträge'} ausgeblendet" if count else None)
+
+    def _update_checks(self):
+        for list_item in self._bound:
+            self._update_check(list_item)
+
+    def _on_check(self, check, list_item):
+        row = list_item.get_item()
+        if self._setting_check or row is None or not self.editing:
+            return
+        item = row.get_item()
+        if item.is_source:
+            hidden = set(self._hidden) - {item.key} | (set() if check.get_active() else {item.key})
+            self.set_hidden_sources(hidden)
+            self.emit("hidden-changed")
+        else:
+            self._hide_lists([item], not check.get_active())
+
+    def _on_check_all(self, active):
+        """„Alle anhaken“ bzw. „Alle abwählen“: alle Listen dieser Source (oder dieses Ordners)."""
+        if self._ctx_item is not None:
+            self._hide_lists(self._lists_under(self._ctx_item), not active)
+
     # ---------- Einzelne Listen ausblenden ----------
     @staticmethod
     def _hide_key(kind, title):
@@ -767,9 +851,10 @@ class SourceList(Gtk.ListView):
                if key in LIST_SOURCES and isinstance(names, (list, tuple, set))}
         if new != self._hidden_lists:
             self._hidden_lists = new
-            self._update_folds()
+            self._update_shown()
+            self._update_checks()
 
-    def _update_folds(self):
+    def _update_shown(self):
         """Die Anzeige aller Ordner mit ausblendbaren Listen auf den Stand von children bringen."""
         selected = self.selected_item()
         for key in LIST_SOURCES:
@@ -777,10 +862,9 @@ class SourceList(Gtk.ListView):
             if source is None:
                 continue
             for parent in (source, *(i for i in _items(source.children) if i.shown is not None)):
-                kids = _items(parent.children)
-                hidden = [i for i in kids if i.hide_key and self._is_hidden(i)]
-                _fill(parent.fold.children, hidden)
-                _fill(parent.shown, [i for i in kids if i not in hidden] + ([parent.fold] if hidden else []))
+                _fill(parent.shown, [i for i in _items(parent.children)
+                                     if self.editing or not (i.hide_key and self._is_hidden(i))])
+        self._update_checks()
         if selected is not None and self.selected_item() is not selected:
             above = selected                        # die Zeile ist weg: der Ordner darüber (bzw. die Source) zählt
             while above.parent_item is not None and self._find_row(above)[0] is None:
@@ -806,15 +890,18 @@ class SourceList(Gtk.ListView):
             if not getattr(item, "is_extra", False):
                 item.hide_key = self._hide_key(kinds[0][0], item.title)
 
-    def _on_hide_list(self, hide):
-        """Kontextmenü „Ausblenden“/„Einblenden“ einer Liste bzw. „Alle einblenden“ des Ordners „Ausgeblendet“."""
-        item = self._ctx_item
-        if item is None or not (item.is_fold or item.hide_key):
+    def _hide_lists(self, items, hide):
+        if not items:
             return
-        keys = {i.hide_key for i in _items(item.children)} if item.is_fold else {item.hide_key}
-        before = self._hidden_lists.get(item.key, set())
-        self.set_hidden_lists({**self._hidden_lists, item.key: before | keys if hide else before - keys})
+        key, names = items[0].key, {item.hide_key for item in items}
+        before = self._hidden_lists.get(key, set())
+        self.set_hidden_lists({**self._hidden_lists, key: before | names if hide else before - names})
         self.emit("hidden-lists-changed")
+
+    def _on_hide_list(self):
+        """Kontextmenü „Ausblenden“ einer Liste (wieder einblenden: „Einträge auswählen …“)."""
+        if self._ctx_item is not None and self._ctx_item.hide_key:
+            self._hide_lists([self._ctx_item], True)
 
     def set_groups_source(self, groups_of):
         """groups_of(Source) -> ihre Unterteilungen; das Kontextmenü zeigt sie als Häkchen."""
@@ -897,6 +984,8 @@ class SourceList(Gtk.ListView):
             return
         row = list_item.get_item()
         if row is None:
+            return
+        if self.editing:                             # zwei Klicks auf das Häkchen sind kein Doppelklick
             return
         if row.get_item().is_source:                 # Doppelklick auf eine Source: ein-/ausklappen
             row.set_expanded(not row.get_expanded())
@@ -1265,7 +1354,7 @@ class SourceList(Gtk.ListView):
                 tags.children.remove_all()
                 self._add_specs(tags, tag_specs, "view-list-symbolic")
                 self._mark_lists(tags)
-            self._update_folds()
+            self._update_shown()
 
             self._batch = False
             self._update_visible()               # leere Favoriten/Tags verschwinden, neue erscheinen
@@ -1299,12 +1388,12 @@ class SourceList(Gtk.ListView):
                     if child.title == title:
                         nxt = child
                         break
-            if nxt is None and title == FOLD_TITLE and node.fold is not None and node.fold.children.get_n_items():
-                nxt = node.fold
             if nxt is None:
                 break
             node = nxt
         self._reveal(node)
+        while node.parent_item is not None and self._find_row(node)[0] is None:     # inzwischen ausgeblendet
+            node = node.parent_item
         pos, _ = self._find_row(node)
         if pos is not None:
             self.selection.set_selected(pos)
