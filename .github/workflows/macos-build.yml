@@ -20,7 +20,12 @@ jobs:
       matrix:
         include:
           # Probelauf: nur Apple Silicon (das Intel-Paket entsteht lokal mit build-local.sh)
-          - runner: macos-15
+          # macos-15 bekam zweimal keinen Rechner zugeteilt
+          - runner: macos-14
+            arch: apple-silicon
+            conda_arch: arm64
+            min_macos: "11.0"
+          - runner: macos-26
             arch: apple-silicon
             conda_arch: arm64
             min_macos: "11.0"
@@ -115,14 +120,14 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: Back2Back-macos-${{ matrix.arch }}-${{ env.VERSION }}
+          name: Back2Back-${{ matrix.runner }}-${{ matrix.arch }}-${{ env.VERSION }}
           path: ${{ env.DMG }}
           retention-days: 30
 
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: selbsttest-macos-${{ matrix.arch }}-${{ env.VERSION }}
+          name: selbsttest-${{ matrix.runner }}-${{ matrix.arch }}-${{ env.VERSION }}
           path: |
             smoke/
             smoke-stderr.txt
