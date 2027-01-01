@@ -1886,16 +1886,21 @@ def on_activate(app):
     def net_paths():
         """(Austauschordner, Audio-Ordner im Netzwerk, Basis-Pfad dieses Geräts)."""
         folder = settings.get("net_folder", "") or ""
-        audio = settings.get("net_audio", "") or (os.path.join(folder, "Musik") if folder else "")
-        return folder, audio, settings.get("library_folder", "") or ""
+        return folder, netsync.audio_folder(settings), settings.get("library_folder", "") or ""
 
     def net_jobs(plan, with_audio, folder, audio, base_path):
         records = plan.merged["tracks"]
         return (netsync.cover_plan(records, covers.store_folder(), folder)
                 + (netsync.audio_plan(records, base_path, audio) if with_audio else []))
 
-    def start_net():
+    def start_net(fresh=False):
+        """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen."""
         folder, audio, base_path = net_paths()
+        if folder and not os.path.isabs(folder):
+            show_info("Im Netzwerk abgleichen", f"Der Austauschordner „{folder}“ braucht den vollständigen Pfad, zum "
+                                                "Beispiel /mnt/nas/Back2Back.")
+            open_preferences(tab="network")
+            return
         if not folder or not os.path.isdir(folder):
             show_info("Im Netzwerk abgleichen",
                       "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
@@ -1903,13 +1908,26 @@ def on_activate(app):
             open_preferences(tab="network")
             return
         device = netsync.device_name(settings)
-        base = netsync.read_json(net_base_file) or {}
+        base = {} if fresh else netsync.read_json(net_base_file) or {}
+        try:
+            known = netsync.shared_state(folder) is not None
+        except OSError as err:
+            show_info("Im Netzwerk abgleichen", f"Der gemeinsame Stand ist beschädigt oder gerade nicht erreichbar.\n{err}\n"
+                      f"Ältere Stände liegen dort im Ordner „{netsync.BACKUP_FOLDER}“.")
+            return
+        if base.get("tracks") and not known:
+            ask_net_fresh(folder)                               # sonst gälte alles als im Netzwerk gelöscht
+            return
 
         def make_plan(prefer):
             tracks, nodes, shared = dict(library), storage._export_nodes(sl.sources[PLAYLISTS]), dict(settings)
 
             def work():
-                remote = netsync.read_json(os.path.join(folder, netsync.STATE_FILE)) or netsync.empty_state()
+                remote = netsync.shared_state(folder)
+                if remote is None:
+                    if base.get("tracks"):
+                        raise OSError("Der gemeinsame Stand im Austauschordner ist nicht mehr da. Ist die Freigabe noch verbunden?")
+                    remote = netsync.empty_state()
                 local = netsync.local_state(tracks, nodes, shared, base_path, audio)
                 return netsync.plan(local, remote, base, prefer)
             return work
@@ -1925,6 +1943,26 @@ def on_activate(app):
             move_orphans=lambda paths, progress: netsync.move_orphans(paths, folder, audio, device,
                                                                       importer.AUDIO_SUFFIXES, progress)),
             "Im Netzwerk abgleichen")
+
+    def ask_net_fresh(folder):
+        dialog = Gtk.AlertDialog()
+        dialog.set_message("Kein gemeinsamer Stand im Austauschordner")
+        dialog.set_detail(f"Dieses Gerät hat schon abgeglichen, in „{folder}“ liegt davon aber nichts. Meist ist die "
+                          "Freigabe gerade nicht verbunden. Verbinde sie und öffne den Abgleich noch einmal.\n\n"
+                          "„Neu anfangen“ ist richtig, wenn der Ordner gewechselt hat oder geleert wurde: Dann kommt die "
+                          "ganze Mediathek neu dorthin. Hier wird nichts gelöscht.")
+        dialog.set_buttons(["Abbrechen", "Neu anfangen"])
+        dialog.set_cancel_button(0)
+        dialog.set_default_button(0)
+
+        def done(dlg, result):
+            try:
+                choice = dlg.choose_finish(result)
+            except GLib.Error:
+                return
+            if choice == 1:
+                start_net(fresh=True)
+        dialog.choose(win, None, done)
 
     def remove_from_playlists(item, ids):
         for i in range(item.children.get_n_items()):
