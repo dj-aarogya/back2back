@@ -4,8 +4,10 @@ import sqlite3
 import tempfile
 import unittest
 
+import m3uexport
 import mixxxdb
 import mixxxsync
+import traktorsync
 from models import Cue, Track
 
 OPTIONS = {"fields": {"tempo", "key", "rating", "color", "cues"}, "prefer": "ours", "create": True, "import": "none",
@@ -96,6 +98,33 @@ class MixxxSteps(unittest.TestCase):
         with self.assertRaises(KeyError):                   # Angaben zu einer Datei fehlen
             mixxxsync.write(job, base, {self.library[2].path: mixxxdb.audio_info("")})
         self.assertEqual(len(mixxxdb.read(self.db).tracks), 1)
+
+    @unittest.skipIf(os.sep == "\\", "„\\“ trennt unter Windows Ordner")
+    def test_backslash_in_name(self):
+        """„\\“ im Ordnernamen bleibt; ein Eintrag mit „/“ aus früheren Versionen wird berichtigt."""
+        folder = os.path.join(os.path.dirname(self.db), "AC\\DC")
+        os.mkdir(folder)
+        for i, track in self.library.items():
+            track.path = os.path.join(folder, f"{i}.mp3")
+            open(track.path, "w").close()
+        os.remove(self.db)
+        make_db(self.db, [(self.library[1].path.replace("\\", "/"), 0)])
+        base = mixxxsync.load_base("", self.db)
+        plan = self.plan(base)
+        self.assertEqual(len(plan.to_mixxx), 3)
+        job = mixxxsync.prepare(plan, OPTIONS, None)
+        mixxxsync.write(job, base, mixxxsync.read_files(plan))
+        there = mixxxdb.read(self.db).tracks
+        self.assertEqual({t.location for t in there.values()}, {t.path for t in self.library.values()})
+        self.assertEqual(there[1].location, self.library[1].path)       # derselbe Eintrag wie vorher
+        self.assertFalse(self.plan(base).to_mixxx)
+
+    @unittest.skipIf(os.sep == "\\", "„\\“ trennt unter Windows Ordner")
+    def test_backslash_other_exports(self):
+        self.assertEqual(m3uexport.make_path_mapper("/m")("/m/AC\\DC/1.mp3"), "AC\\DC/1.mp3")
+        self.assertEqual(m3uexport.make_path_mapper("/m", "replace", "/m", "/n")("/m/AC\\DC/1.mp3"), "/n/AC\\DC/1.mp3")
+        self.assertEqual(traktorsync.location_of("/Users/x/AC\\DC/1.mp3")[1:], ("/:Users/:x/:AC\\DC/:", "1.mp3"))
+        self.assertEqual(traktorsync.location_of("C:\\Musik\\1.mp3"), ("C:", "/:Musik/:", "1.mp3"))
 
 
 if __name__ == "__main__":

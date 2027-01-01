@@ -71,10 +71,10 @@ def make_path_mapper(folder, mode="relative", path_from="", path_to=""):
         def mapped(path):
             path = os.path.normpath(path)
             if not src:
-                return path.replace("\\", "/")
-            if path != src and not path.startswith(src.rstrip("/\\") + os.sep):
+                return path.replace(os.sep, "/")
+            if path != src and not path.startswith(src.rstrip(os.sep) + os.sep):
                 return None
-            rest = path[len(src):].lstrip("/\\").replace("\\", "/")
+            rest = path[len(src):].lstrip(os.sep).replace(os.sep, "/")
             return f"{dst}/{rest}" if dst else rest
         return mapped
 
@@ -82,7 +82,7 @@ def make_path_mapper(folder, mode="relative", path_from="", path_to=""):
 
     def relative(path):
         try:
-            return os.path.relpath(os.path.abspath(path), base).replace("\\", "/")
+            return os.path.relpath(os.path.abspath(path), base).replace(os.sep, "/")
         except ValueError:                  # Windows: anderes Laufwerk
             return None
     return relative

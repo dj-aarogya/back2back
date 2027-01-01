@@ -64,7 +64,8 @@ verfügbar.
   erscheinen passende Einträge anderer Tracks, auch bei Tippfehlern (↓ und Eingabe übernehmen). Ein Datum geht als
   5.11.22, 11/2022, Nov 2022 oder „gestern“.
 - Cover: Im Basis-Pfad liegen sie als `cover.png` neben den Dateien (auch Navidrome zeigt sie), alle anderen in
-  einer eigenen Ablage; andere Musikordner bleiben unverändert. Im Inventar kann jede Platte, CD oder Kassette
+  einer eigenen Ablage; andere Musikordner bleiben unverändert. Auf Wunsch kommt ein
+  Cover der Ablage als `cover.png` in den Albumordner (Häkchen in den Eigenschaften oder Rechtsklick im Inventar). Im Inventar kann jede Platte, CD oder Kassette
   ein eigenes Bild bekommen: aus dem Browser oder Dateimanager auf die Zeile ziehen, kopieren und mit Strg+V einfügen
   oder per Rechtsklick wählen. Im Track-Editor geht das genauso.
 
@@ -80,7 +81,8 @@ verfügbar.
 - Rechtsklick → Eigenschaften → „Raster und Cues“: mit Metronom vorhören, Memory Cues, Hot Cues und Loops
   setzen, benennen und löschen, Raster, Cues und Loops gemeinsam verschieben. Leertaste, C, M, 1–8 und die Sprungtasten
   gelten dort wie im Deck; Vorhören hält laufende Decks an. Bekommt ein Track eine andere Audiodatei, fragt Back2Back, ob du das gleich prüfen willst; sonst steht
-  er unter „Abgleich → Dateien → Raster prüfen“.
+  er unter „Abgleich → Dateien → Raster prüfen“. Passt es bei mehreren ohnehin: markieren, Rechtsklick → „Raster als
+  geprüft markieren“.
 - Liegt die Analyse daneben: im Deck „Rückgängig“ (Strg+Z) für Raster, Tempo und Tonart, später und für mehrere Tracks
   Rechtsklick → „Analyse → Analyse rückgängig machen“ (bis zum Beenden des Programms). Cues und Loops bleiben.
 - Doppelklick auf einen Track lädt ihn in Deck A, läuft es, in Deck B. Ob er gleich spielt, steht unter
@@ -115,6 +117,8 @@ verfügbar.
   Unter Linux steht mit installiertem `gdb` nach 20 s Hänger auch die Stelle in GTK darin.
 - Auf alter Intel-Grafik (bis etwa 2014, z. B. HD 4000) zeichnet Back2Back unter Linux ohne den Grafiktreiber, weil
   der dort abstürzte. Mit `GSK_RENDERER=ngl python3 main.py` lässt sich das umgehen.
+- Wie gut die Tempo-Analyse bei der eigenen Musik trifft, zeigt `python3 tools/tempocheck.py`: Es rechnet 200 Tracks neu
+  und vergleicht sie mit den Rastern aus Rekordbox (`rekordbox.xml`). Es liest nur und nennt nur Zahlen.
 - Setzt der Ton auf langsamen Rechnern aus: Back2Back aus dem Terminal mit `BACK2BACK_STALLS=1` starten,
   dann meldet es jeden Halt über 40 ms mit Uhrzeit und Stelle im Programm.
 
@@ -151,13 +155,16 @@ verfügbar.
 - Zuordnung bei Rekordbox, Traktor und iTunes: nach Pfad, gemerkter Kennung, Album, Titel, Artist und Dauer. Je Track gilt
   ein Eintrag; liegt etwa neben der `.aiff` noch eine `.mp3`, ändert der übrige Eintrag nichts. Bei unklaren Fällen
   (anderes Album, andere Dauer, mehrere passende Tracks) wählst du in der Vorschau den Track.
+- Label und Katalognummer kommen beim Lesen der Dateien aus ihren eigenen Tags (ID3 `TPUB` und `TXXX:CATALOGNUMBER`,
+  FLAC und Ogg `LABEL` und `CATALOGNUMBER`), wie auch Navidrome sie liest. Freifelder `LABEL` und `ALBUMARTIST`, wie
+  Audacity sie in MP3, AIFF und WAV schreibt, gelten, wenn das eigentliche Tag fehlt.
 - Wer das Label in der Gruppierung oder die Katalognummer in der ersten Kommentarzeile pflegt, kann beides unter
   Einstellungen → Mediathek einschalten (Experteneinstellung). Das gilt für Import, Datei-Tags und alle Abgleiche.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
   Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
-  Traktor muss dabei geschlossen sein.
+  Traktor muss dabei geschlossen sein. „Beim Start ohne Fenster“ gilt dann ebenfalls für beide Richtungen.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen. Wie Traktor muss Mixxx dabei geschlossen sein.
 - **Tidal**:
@@ -172,14 +179,17 @@ verfügbar.
   Standort (Ordner der Sammlung) und Notiz gehen an die passenden Tonträger im Inventar, mit Vorschau. Platten,
   die nur in Discogs oder nur hier stehen, werden aufgelistet; der Status ändert sich nicht.
   Danach lassen sich zu diesen Platten die Positionen der Titel (A1, B2 …) von Discogs holen (braucht dessen
-  kostenlosen persönlichen Schlüssel): Sie stehen am Exemplar, in der Spalte „Position“ und auf Track-Etiketten;
+  kostenlosen persönlichen Schlüssel): Sie stehen am Exemplar, in der Spalte „Nr.“ und auf Track-Etiketten;
   die Track-Nr. der Datei bleibt. Rechtsklick im Inventar öffnet die Platte auf Discogs; passt die
   Zuordnung nicht, lässt sie sich im Inventar ändern („Discogs-Ausgabe zuordnen …“) und bleibt dann beim Abgleich.
+  Von Hand geht es dort auch („Positionen eintragen …“); ohne Eintrag gilt die Track-Nr.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
-  Rechnern im Netzwerk abgleichen.
+  Rechnern im Netzwerk abgleichen. Geräte ohne Basis-Pfad spielen die Dateien direkt aus dem Netzwerk. Was im
+  Audio-Ordner dort nach dem Umbenennen oder Löschen übrig ist, lässt sich danach in den Ordner „entfernt“ verschieben.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
   alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
-- **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden.
+- **Fehlende Dateien suchen**: automatisch verschobene Audiodateien im Basispfad wiederfinden; bei
+  gleichen Dateinamen entscheiden die Ordner darüber.
 
 **Export**
 - **USB-Stick (Pioneer)**: Pioneer-Datenbank und Analysedateien samt
@@ -327,8 +337,8 @@ GStreamer, Python, NumPy, Mutagen) unter ihren eigenen Lizenzen. Deren Texte
 liegen im ZIP im Ordner `Lizenzen`.
 
 ## Marken
-Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Discogs, Mixxx und iTunes sind
-Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
+AlphaTheta, Pioneer DJ, Rekordbox, Traktor, TIDAL, Beatport, Bandcamp, Discogs, Mixxx und iTunes
+sind Marken ihrer jeweiligen Inhaber. Back2Back ist ein unabhängiges Projekt und steht in
 keiner Verbindung zu diesen Unternehmen oder Projekten. Die Namen beschreiben hier
 nur die Kompatibilität.
 

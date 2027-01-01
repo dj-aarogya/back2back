@@ -58,8 +58,14 @@ DEFAULT_LATENCY = "normal"
 # Die von idle_add liegt unter der des Neuzeichnens: Zeichnet GTK beim Abspielen ohne Pause
 # (vermutlich so unter Windows), kämen sie nie dran – das Deck bliebe stumm, am Ende hielte es nicht an
 NOTIFY = GLib.PRIORITY_DEFAULT
-PREROLL = 100                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
-                                 # blendet die ersten ~50 ms aus der Stille ein; die liegen so im
+# scaletempo setzt den Ton aus Stücken zusammen (Schritt, Überlappung, Suche nach dem besten Anschluss). Mit seinen
+# Vorgaben (30 ms, 20 %, 14 ms) ist die Überlappung kürzer als eine Schwingung tiefer Töne, und der Anschluss passt oft
+# nicht: Gehaltene Töne und Akkorde leierten, sogar bei Originaltempo. Gemessen an Akkorden, Anteil der Störung: 0 dB, mit
+# diesen Werten -80 dB (Originaltempo) bzw. -25 dB (2 % schneller). Dafür schwanken Schläge bei stark geändertem Tempo etwas mehr: bei ±8 % um
+# bis zu 9 statt 4 ms, bei Originaltempo gar nicht
+STRETCH = {"stride": 60, "overlap": 0.5, "search": 18}
+PREROLL = 160                    # ms: so weit vor der Zielstelle beginnt ein Sprung (scaletempo
+                                 # blendet die ersten ~110 ms aus der Stille ein; die liegen so im
                                  # Vorlauf, der am Ausgang verworfen wird – ein Cue auf der Kick
                                  # bleibt hörbar)
 SEEK_RETRIES, SEEK_RETRY_MS = 20, 50    # abgelehnter Sprung: so oft und in diesem Abstand noch einmal
@@ -528,6 +534,8 @@ class Channel:
         self._held_start = 0                     # Anfang des Eingangssegments (scaletempo schneidet davor ab)
         self._full = self._stride = float("inf")
         if tempo.get_factory() is not None and tempo.get_factory().get_name() == "scaletempo":
+            for name, value in STRETCH.items():
+                tempo.set_property(name, value)
             # voller Vorrat (Suchfenster + Schritt + Überlappung) und Schritt, in Samples
             self._stride = tempo.get_property("stride") * RATE / 1000.0
             self._full = (tempo.get_property("search") * RATE / 1000.0 + self._stride

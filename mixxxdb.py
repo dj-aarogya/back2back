@@ -94,13 +94,14 @@ def is_running():
 
 def norm_path(path):
     """Pfad zum Vergleichen: Schrägstriche vorwärts, unter Windows ohne Groß/klein."""
-    text = os.path.normpath(os.path.abspath(path)).replace("\\", "/") if path else ""
+    text = mixxx_location(path) if path else ""
     return text.casefold() if sys.platform.startswith("win") else text
 
 
 def mixxx_location(path):
-    """So speichert Mixxx Pfade: absolut, mit Schrägstrichen vorwärts."""
-    return os.path.normpath(os.path.abspath(path)).replace("\\", "/")
+    """So speichert Mixxx Pfade: absolut, mit Schrägstrichen vorwärts. Nur unter Windows trennt „\\“ Ordner;
+    sonst ist es ein Zeichen wie jedes andere und bleibt (z. B. im Namen eines Artists)."""
+    return os.path.normpath(os.path.abspath(path)).replace(os.sep, "/")
 
 
 def backup(path, folder, keep=5):
@@ -464,7 +465,15 @@ class Writer:
         tracknumber, comment; info: dict mit duration, bitrate, rate, channels (rate 0 = unbekannt:
         Mixxx liest die Datei dann selbst). Gibt die neue id zurück."""
         location = mixxx_location(path)
-        row = self.db.execute("SELECT id FROM track_locations WHERE location=?", (location,)).fetchone()
+        find = "SELECT id FROM track_locations WHERE location=?"
+        row = self.db.execute(find, (location,)).fetchone()
+        if not row and "\\" in location:
+            # Früher stand hier „/“ statt „\\“: den Eintrag berichtigen, seine Playlists behält er
+            wrong = location.replace("\\", "/")
+            row = None if os.path.exists(wrong) else self.db.execute(find, (wrong,)).fetchone()
+            if row:
+                self.db.execute("UPDATE track_locations SET location=?, filename=?, directory=? WHERE id=?",
+                                (location, os.path.basename(location), os.path.dirname(location), row[0]))
         if row:
             loc_id = row[0]
             self.db.execute("UPDATE track_locations SET fs_deleted=0 WHERE id=?", (loc_id,))

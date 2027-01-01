@@ -182,6 +182,10 @@ class Cue:
     color: str = ""                      # "#rrggbb"; leer = Standardfarbe
     auto: bool = False                   # nur Loops: startet von selbst, wenn die Wiedergabe den Anfang erreicht
 
+    def __post_init__(self):
+        if self.start < 0:                                   # davor lässt sich nichts abspielen (älteres Einrasten)
+            self.start = 0.0
+
     @classmethod
     def from_dict(cls, data):
         known = cls.__dict__.get("_known_fields")             # einmal je Klasse ermitteln

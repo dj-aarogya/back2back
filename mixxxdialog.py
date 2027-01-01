@@ -115,7 +115,7 @@ def store_options(settings, opts, tree=None, side=MIXXX, legacy=None):
 
 class MixxxOptions(Gtk.Box):
     """Die Optionen des Mixxx-Abgleichs samt Playlist-Auswahl; im Abgleich-Fenster und in den
-    Einstellungen (für den automatischen Abgleich). make_tree(more, marks) -> checktree.CheckTree
+    Einstellungen (dieselben Werte; sie gelten von Hand und beim Programmstart). make_tree(more, marks) -> checktree.CheckTree
     (more: auch die Einträge außerhalb von „Playlists“) oder None. expert_switch: expert.ExpertSwitch
     der Einstellungen; ohne ihn stehen unbekannte Tracks, Playlists und Crates importieren und
     „Weitere Listen zeigen“ nur im Expertenmodus da (oder wenn sie von der Vorgabe abweichen)."""
@@ -141,13 +141,6 @@ class MixxxOptions(Gtk.Box):
             self._fields[name] = check
         self.append(grid)
 
-        row = Gtk.Box(spacing=8)
-        row.append(_label("Bei Playlists, die beide Seiten geändert haben, gewinnt"))
-        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in side.prefer()])
-        self._prefer.set_selected(1 if saved["prefer"] == "theirs" else 0)
-        self._prefer.connect("notify::selected", lambda *_a: self._changed())
-        row.append(self._prefer)
-        self.append(row)
         self.append(_label("Bei Feldern, die beide Seiten geändert haben, gewinnt die Hauptquelle "
                            "(Einstellungen → Quellen).", css_classes=["dim-label"]))
 
@@ -172,39 +165,50 @@ class MixxxOptions(Gtk.Box):
         self.append(row)
         self._expert_only(row, lambda: self._import_mode() != ("base" if self._base_folder else "none"),
                           (self._import_on, "toggled"), (self._import, "notify::selected"))
-        self._import_playlists = self._option(side.import_label, saved["playlists_import"])
-        self._import_playlists.set_tooltip_text(f"Schreibgeschützt unter „Abgleich → {side.import_folder}“")
+        self._import_playlists = self._option(f"{side.import_label} (nur lesen, unter „Abgleich → {side.import_folder}“)",
+                                              saved["playlists_import"])
+        self._import_playlists.set_tooltip_text(f"Kommen aus {n} nach Back2Back; Änderungen gehen nicht zurück")
         self._expert_only(self._import_playlists, lambda: not self._import_playlists.get_active(),
                           (self._import_playlists, "toggled"))
         self._playlists = self._option(f"Playlists mit {n} synchronisieren", saved["playlists_export"])
         self._more = Gtk.CheckButton(label="Weitere Listen zeigen", active=saved["more_lists"],
-                                     margin_start=24,
                                      tooltip_text="Auch Einträge außerhalb von „Playlists“ (Mediathek, Formate, "
                                                   f"Favoriten …) zur Auswahl; sie gehen nur nach {n}")
         self._more.connect("toggled", self._on_more_toggled)
         self._expert_only(self._more, lambda: self._more.get_active(), (self._more, "toggled"))
+        # Alles, was nur für synchronisierte Playlists gilt; ohne sie ausgeblendet
+        self._playlist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=24)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label="Haben beide Seiten eine Playlist geändert, gewinnt"))
+        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in side.prefer()])
+        self._prefer.set_selected(1 if saved["prefer"] == "theirs" else 0)
+        self._prefer.connect("notify::selected", lambda *_a: self._changed())
+        row.append(self._prefer)
+        self._playlist_box.append(row)
+        self._playlist_box.append(self._more)
         if tree is not None:
             tree.on_change = self._changed
             self._scroller = Gtk.ScrolledWindow(child=tree.widget(), min_content_height=150,
                                                 max_content_height=260, propagate_natural_height=True,
-                                                has_frame=True, margin_start=24)
-            self._tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            self._tree_box.append(self._more)
-            self._tree_box.append(self._scroller)
-            self.append(self._tree_box)
-            self._playlists.connect("toggled", lambda c: self._tree_box.set_sensitive(c.get_active()))
-            self._tree_box.set_sensitive(self._playlists.get_active())
-        else:
-            self.append(self._more)
+                                                has_frame=True)
+            self._playlist_box.append(self._scroller)
+        self.append(self._playlist_box)
+        self._playlist_box.set_visible(self._playlists.get_active())
+        self._playlists.connect("toggled", self._on_playlists_toggled)
 
     def _expert_only(self, widget, differs, *watch):
         """widget nur im Expertenmodus zeigen, oder wenn differs() (weicht von der Vorgabe ab)."""
         if self._expert_switch is not None:
-            self._expert_switch.only(widget, self.side.page, differs)
+            self._expert_switch.only(widget, differs)
             for source, signal in watch:
                 self._expert_switch.watch(source, signal)
         else:
             widget.set_visible(bool(self._settings.get(expert.KEY)) or differs())
+
+    def _on_playlists_toggled(self, check):
+        self._playlist_box.set_visible(check.get_active())
+        if isinstance(self.get_root(), MixxxWindow):
+            self.get_root()._shrink()
 
     def _on_more_toggled(self, check):
         """Auswahl mit oder ohne die Einträge außerhalb von „Playlists“ neu aufbauen."""
@@ -272,13 +276,14 @@ class MixxxOptions(Gtk.Box):
 
 
 class MixxxWindow(Gtk.Window):
-    """on_apply(plan, options) wird beim Anwenden gerufen; is_running() prüft, ob Mixxx läuft.
+    """on_apply(plan, options) wird beim Anwenden gerufen; is_running() prüft, ob Mixxx läuft. Gibt es nichts
+    anzuwenden, lassen sich geänderte Optionen trotzdem merken; on_stored() sichert dann die Einstellungen.
 
     make_tree(more, marks): checktree.CheckTree mit der Playlist-Auswahl; playlists_of(tree) liefert daraus die
     Playlists im Format von mixxxsync.plan."""
 
     def __init__(self, parent, library, make_tree, playlists_of, mdata, base, settings, on_apply, is_running,
-                 existing_import=None, side=MIXXX, direction=None):
+                 existing_import=None, side=MIXXX, direction=None, on_stored=None):
         n = side.name
         super().__init__(title=f"Mit {n} abgleichen",
                          transient_for=parent, modal=True)
@@ -287,7 +292,8 @@ class MixxxWindow(Gtk.Window):
         self.library, self.mdata, self.base = library, mdata, base
         self.our_playlists = lambda: playlists_of(self._opts.tree)
         self._settings, self._on_apply, self._is_running = settings, on_apply, is_running
-        self._plan = None
+        self._on_stored = on_stored or (lambda: None)
+        self._plan, self._only_store = None, False
         self._existing_import = existing_import
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
@@ -313,6 +319,7 @@ class MixxxWindow(Gtk.Window):
         self._refresh = self._preview.refresh           # nach geänderten Optionen neu rechnen
         self._opts = MixxxOptions(settings, make_tree, lambda: self._refresh(), side=side)
         box.append(self._opts)
+        self._opened_with = self._choice()
 
         self._effects = _label(selectable=True)
         box.append(self._effects)
@@ -340,6 +347,10 @@ class MixxxWindow(Gtk.Window):
         """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
         self._preview.open(self, "Vorschau berechnen", then)
 
+    def has_changes(self):
+        """Gibt es etwas abzugleichen? (nach prepare)"""
+        return self._plan is not None and self._plan.has_changes()
+
     def _shrink(self):
         """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
         self.set_default_size(self.get_width(), -1)
@@ -350,6 +361,12 @@ class MixxxWindow(Gtk.Window):
 
     def options(self):
         return self._opts.options()
+
+    def _choice(self):
+        """Optionen und Häkchen so, wie sie gemerkt würden (zum Vergleichen)."""
+        chosen = {}
+        self._opts.store(chosen)
+        return chosen
 
     def _prepare(self):
         """Optionen und Playlists lesen; Rückgabe: die Rechnung für den Hintergrund."""
@@ -409,11 +426,16 @@ class MixxxWindow(Gtk.Window):
         running = self._is_running()
         self._running.set_visible(running)
         can_apply = plan.has_changes()
+        # Nichts anzuwenden, aber andere Optionen gewählt: dieselbe Taste merkt sie dann nur
+        self._only_store = (running or not can_apply) and self._choice() != self._opened_with
         if not can_apply:
-            lines.append("Nichts zu übernehmen: beide Seiten stimmen überein – deshalb ist "
-                         "„Anwenden“ gesperrt.")
+            lines.append("Nichts zu übernehmen: beide Seiten stimmen überein" + (
+                "." if self._only_store else " – deshalb ist „Anwenden“ gesperrt."))
+        if self._only_store:
+            lines.append("„Auswahl speichern“ merkt sich die geänderten Optionen für den nächsten Abgleich.")
         self._effects.set_label("\n".join(lines))
-        self._apply_button.set_sensitive(can_apply and not running)
+        self._apply_button.set_label("Auswahl speichern" if self._only_store else "Anwenden")
+        self._apply_button.set_sensitive(self._only_store or can_apply and not running)
         self._show_details(plan)
 
     def _show_details(self, plan):
@@ -440,6 +462,11 @@ class MixxxWindow(Gtk.Window):
         self._details.get_buffer().set_text("\n".join(lines) or "Keine Änderungen.")
 
     def _apply(self, _button):
+        if self._only_store:
+            self._opts.store(self._settings)
+            self._on_stored()
+            self.close()
+            return
         if self._is_running():
             self._refresh()
             return

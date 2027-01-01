@@ -5,11 +5,12 @@ import os
 import threading
 import time
 
-from gi.repository import GLib
+from gi.repository import GLib, Gtk
 
 import beatgrid
 import busy
 import discogsdialog
+import fieldsources
 import inventory
 import syncdialog
 import trackbrowser
@@ -19,6 +20,11 @@ from models import Cue
 def _saved(app):
     with open(app.path("data/back2back/library.json"), encoding="utf-8") as file:
         return {t["id"]: t for t in json.load(file)["tracks"]}
+
+
+def _settings(app):
+    with open(app.path("data/back2back/library.json"), encoding="utf-8") as file:
+        return json.load(file)["settings"]
 
 
 def _until_apply(window):
@@ -238,10 +244,184 @@ def discogs_link(app):
     assert saved["discogs_fixed"] is True and "position" not in saved, saved
 
 
+def inventory_keeps_rows(app):
+    """Cover und Bearbeiten fassen die Tabelle nicht an: Zeilen, Auswahl und Fokus bleiben; nur Geändertes wandert."""
+    from gi.repository import Gdk, GLib
+    from models import Copy
+    for i, track in app.library.items():
+        track.album, track.album_artist, track.copies = f"Platte {i}", "Band", [Copy(format="vinyl")]
+        track.update_summary()
+    source_list, view = app.objects("SourceList")[0], app.objects("InventoryView")[0]
+    source_list.select_source("inventory")
+    yield lambda: view.get_mapped() and view._store.get_n_items() == len(app.library)
+    rows, spliced = list(view._store), []
+    view._store.connect("items-changed", lambda *change: spliced.append(change[1:]))
+    view.selection.select_item(1, True)
+    unit = view.selected_units()[0]
+    pixels = GLib.Bytes.new(bytes(range(192)))
+    image = Gdk.MemoryTexture.new(8, 8, Gdk.MemoryFormat.R8G8B8, pixels, 24).save_to_png_bytes().get_data()
+    app.function("set_inventory_cover")([unit], image)
+    assert unit.copies[0].cover and not spliced
+    unit.copies[0].label = "Neues Label"
+    app.function("units_touched")([unit])
+    assert not spliced and list(view._store) == rows
+    shown = [item.get_child().get_text() for (item, key) in view._bound if key == "label" and item.get_position() == 1]
+    assert shown == ["Neues Label"], shown
+    unit.tracks[0].album = "Zuletzt"                            # sortiert sich ans Ende
+    app.function("units_touched")([unit])
+    assert [u.title for u in view.visible_units()][-1] == "Zuletzt" and spliced and spliced[0][0] == 1, spliced
+    assert [u.copies[0] is unit.copies[0] for u in view.selected_units()] == [True]
+
+
+def cover_for_several(app):
+    """Mehrere Tracks markiert: Der Platz für das Cover ist da; das Bild gilt für genau diese Tracks."""
+    from gi.repository import Gdk, GLib
+    pixels = GLib.Bytes.new(bytes(range(192)))
+    image = Gdk.MemoryTexture.new(8, 8, Gdk.MemoryFormat.R8G8B8, pixels, 24).save_to_png_bytes().get_data()
+    first, second, other = (app.library[i] for i in (1, 2, 3))
+
+    def opened():
+        app.function("edit_tracks")([first, second])
+        return (yield lambda: app.window("TrackEditor"))
+    window = yield from opened()
+    assert window._no_cover.get_mapped() and "Kein Cover" in window._no_cover.get_label()
+    window._cover_chosen(image)
+    assert window._cover.get_mapped() and not window._no_cover.get_visible() and not window._cover_only.get_visible()
+    assert window._cover_hint.get_label() == "gilt für die 2 markierten Tracks"
+    window._on_ok()
+    yield lambda: _saved(app)[1].get("cover") and _saved(app)[2].get("cover")
+    assert first.cover == second.cover and first.cover_path() and not other.cover
+    yield lambda: app.window("TrackEditor") is None
+    second.cover = ""
+    window = yield from opened()                                # nur einer hat eines
+    assert "Verschiedene Cover" in window._no_cover.get_label() and window._cover_remove.get_visible()
+    window._remove_cover()
+    window._on_ok()
+    yield lambda: not _saved(app)[1].get("cover")
+
+
+def edit_copies(app):
+    """Reiter „Exemplare“: Das markierte Exemplar steht gleich daneben; Eingaben überstehen den Wechsel."""
+    from models import Copy
+    track = app.library[1]
+    track.copies = [Copy(format="vinyl", label="Eins"), Copy(format="file")]
+    track.update_summary()
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    field = lambda name: window._copy_form.widget(name)
+    window._form.focus("title")
+    window._notebook.set_current_page(1)
+    assert window._selected_index() == 0
+    rows = lambda: window._list.get_row_at_index
+    assert field("label").get_text() == "Eins"
+    field("position").set_text("A1")
+    window._list.select_row(rows()(1))
+    assert field("label").get_text() == "" and window._copies[0].position == "A1"
+    field("date_purchased").set_text("31.2.22")                 # ungültig: bleibt bei diesem Exemplar
+    window._list.select_row(rows()(0))
+    assert window._selected_index() == 1 and field("date_purchased").has_css_class("error")
+    window._on_ok()
+    assert app.window("TrackEditor") is window and window._notebook.get_current_page() == 1
+    field("date_purchased").set_text("")
+    window._duplicate_copy()
+    window._add_copy()
+    assert len(window._copies) == 4 and window._selected_index() == 3
+    window._remove_copy()
+    window._move_copy(-1)
+    field("label").set_text("Zwei")
+    assert window._collect()["copies"][1].label == "Zwei"
+    field("label").set_text("")                                 # wieder zurückgenommen
+    window._on_ok()
+    yield lambda: len(_saved(app)[1]["copies"]) == 3
+    assert [c.format for c in track.copies] == ["vinyl", "file", "file"]
+    assert track.copies[0].position == "A1" and not track.copies[1].label
+
+
+def number_edit_is_light(app):
+    """Eine neue Track-Nr. baut weder Seitenleiste noch Tabelle neu auf; hängt die Reihenfolge daran, doch."""
+    browser, track = app.objects("TrackBrowser")[0], app.library[1]
+    yield lambda: browser.track_store.get_n_items() == 3
+    spliced = []
+    browser.track_store.connect("items-changed", lambda *change: spliced.append(change[1:]))
+
+    def edit(number):
+        app.function("edit_tracks")([track])
+        window = yield lambda: app.window("TrackEditor")
+        window._form.widget("number").set_text(number)
+        window._on_ok()
+        yield lambda: _saved(app)[1]["number"] == number and app.window("TrackEditor") is None
+    yield from edit("7")
+    assert not spliced and track.copy_position == "7"
+    column = next(c for c, attr in browser._column_attrs.items() if attr == "copy_position")
+    browser.view.sort_by_column(column, 0)
+    spliced.clear()
+    yield from edit("8")
+    assert spliced
+
+
+def cover_to_folder(app):
+    """Ein Cover der Ablage auf Wunsch als cover.png in den Ordner der Audiodatei, aus Eigenschaften und Inventar."""
+    import covers
+    from gi.repository import Gdk, GLib
+    from models import Copy
+    pixels = GLib.Bytes.new(bytes(range(192)))
+    image = Gdk.MemoryTexture.new(8, 8, Gdk.MemoryFormat.R8G8B8, pixels, 24).save_to_png_bytes().get_data()
+    track = app.library[1]
+    folder = app.path("album")
+    os.makedirs(folder)
+    track.path = os.path.join(folder, "a.wav")
+    track.cover = covers.store(image)
+    target = os.path.join(folder, "cover.png")
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    assert window._cover_folder.get_visible() and not window._cover_folder.get_active()
+    window._cover_folder.set_active(True)
+    window._on_ok()
+    assert os.path.exists(target) and track.cover
+    yield lambda: app.window("TrackEditor") is None
+    os.remove(target)
+    track.copies = [Copy(format="vinyl", cover=track.cover)]
+    track.cover = ""
+    unit = next(u for u in inventory.build_units(app.library.values()) if track in u.tracks)
+    app.function("copy_cover_to_folders")(unit)
+    assert os.path.exists(target)
+
+
+def enter_positions(app):
+    """Positionen einer Platte: leeres Feld zeigt die Track-Nr., Eingabetaste geht weiter, gesichert wird am Exemplar."""
+    from models import Copy
+    first, second = app.library[1], app.library[2]
+    for number, track in enumerate((first, second), 3):
+        track.album, track.album_artist, track.number = "Platte", "Band", str(number)
+        track.copies = [Copy(format="file"), Copy(format="vinyl")]
+        track.update_summary()
+    unit = next(u for u in inventory.build_units([second, first]) if u.format == "vinyl")
+    app.function("on_inventory_positions")([unit])
+    window = yield lambda: app.window("PositionsDialog")
+    (one, a), (two, b) = window._rows
+    assert one is first.copies[1] and two is second.copies[1] and a.get_placeholder_text() == "wie Track-Nr.: 3"
+    assert a.get_delegate().has_focus() or window.get_focus() is a.get_delegate()
+    a.set_text(" A1 ")
+    a.emit("activate")
+    assert window.get_focus() is b.get_delegate()
+    b.emit("activate")
+    save = window.get_default_widget()
+    assert window.get_focus() is save
+    save.emit("clicked")
+    yield lambda: _saved(app)[1]["copies"][1].get("position") == "A1"
+    assert "position" not in _saved(app)[2]["copies"][1] and _saved(app)[1]["number"] == "3"
+    assert (first.label_position(), second.label_position()) == ("A1", "4")
+
+
 def sync_traktor_both_ways(app):
     app.function("open_traktor_both")(app.path("collection.nml"))
     window = yield lambda: app.window("MixxxWindow")
     assert "Zugeordnet: 2 Tracks" in window._summary.get_text(), window._summary.get_text()
+    yield _until_apply(window)
+    tall = window.get_height()
+    window._opts._playlists.set_active(False)                       # Liste und Vorrang weg, das Fenster schrumpft
+    yield lambda: window.get_height() < tall - 100 and not window._opts._prefer.get_mapped()
+    window._opts._playlists.set_active(True)
     yield _until_apply(window)
     fields = window._opts._fields["rating"]
     fields.set_active(False)
@@ -257,6 +437,189 @@ def sync_traktor_both_ways(app):
         assert 'RANKING="255"' in file.read()                       # und umgekehrt
 
 
+def auto_traktor_both(app):
+    """Beim Start ohne Fenster in beide Richtungen, auch wenn die collection.nml nicht neuer ist; danach ist nichts
+    mehr zu tun. Mixxx kommt vorher dran, beide Ergebnisse bleiben."""
+    def nml():
+        with open(app.path("collection.nml"), encoding="utf-8") as file:
+            return file.read()
+    yield lambda: app.library[1].rating == 4 and 'RANKING="255"' in nml()
+    assert not app.objects("MixxxWindow") and not app.objects("SyncWindow")
+    yield lambda: os.path.exists(app.path("data/back2back/traktor-abgleich.json"))
+    assert os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    assert os.listdir(app.path("data/back2back/backups/traktor"))
+    assert app.library[2].rating == 5 and _saved(app)[1]["rating"] == 4
+    before = nml()
+    yield lambda: not busy.running()
+    app.function("auto_traktor")(app.path("collection.nml"), window=True)
+    assert busy.running()
+    yield lambda: not busy.running()
+    assert nml() == before and not any(w.get_mapped() for w in app.objects("MixxxWindow"))
+    app.library[2].rating = 1                                        # nur hier geändert
+    app.function("check_xml")("traktor")
+    yield lambda: 'RANKING="51"' in nml()
+
+
+def mixxx_settings(app):
+    """Einstellungen → Mixxx: Die Auswahl steht auch ohne automatischen Abgleich da und wird gesichert; was nur für
+    synchronisierte Playlists gilt, erscheint mit ihnen."""
+    app.function("open_preferences")(tab="mixxx")
+    window = yield lambda: app.window("PreferencesWindow")
+    options = window._mixxx_opts
+    yield lambda: options.get_mapped()
+    assert window._mixxx_auto.get_selected() == 0 and options._playlist_box.get_mapped()
+    assert options._prefer.is_ancestor(options._playlist_box) and options._scroller.is_ancestor(options._playlist_box)
+    options._prefer.set_selected(1)
+    options._playlists.set_active(False)
+    assert not options._playlist_box.get_visible()
+    options._create.set_active(False)
+    window._startup_rows["mixxx"].set_selected(1)               # dieselbe Auswahl auf „Beim Start“
+    window._on_ok()
+    yield lambda: (_settings(app).get("sync_mixxx") or {}).get("create") is False
+    saved = _settings(app)
+    assert saved["mixxx_autosync"] == "ask" and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
+    assert saved["sync_mixxx"]["playlists_export"] is False
+
+
+def expert_settings(app):
+    """Experteneinstellungen: Was vom Standard abweicht, ist auch ohne Schalter da und bleibt beim Zurückstellen
+    stehen, bis man umschaltet."""
+    app.function("open_preferences")(tab="rekordbox")
+    window = yield lambda: app.window("PreferencesWindow")
+    spin, expert = window._mp3_ms, window._expert
+    row, standard = spin.get_parent(), spin.get_value()
+    yield lambda: window._rb_xml.get_mapped()
+    assert not expert.active and not row.get_visible() and row in expert.hidden()
+    expert.switch.set_active(True)
+    assert row.get_visible() and row not in expert.hidden()
+    spin.set_value(standard + 5)
+    assert row.get_tooltip_text() is None
+    expert.switch.set_active(False)
+    assert row.get_visible() and expert.MARK in row.get_tooltip_text()
+    spin.set_value(standard)                                    # verschwindet nicht unter der Maus
+    assert row.get_visible() and row.get_tooltip_text() is None
+    expert.switch.set_active(True)
+    expert.switch.set_active(False)
+    assert not row.get_visible()
+    spin.set_value(standard + 5)
+    window._on_ok()
+    yield lambda: _settings(app).get("mp3_offset_ms") == standard + 5 and app.window("PreferencesWindow") is None
+    app.function("open_preferences")(tab="rekordbox")
+    window = yield lambda: app.window("PreferencesWindow")
+    yield lambda: window._mp3_ms.get_mapped()
+    window._query = "zeitkorrektur"                             # die Suche nennt sie dann nicht „Experte“
+    assert window._match(window._rows["rekordbox"]) == "page"
+
+
+def labels_ask_first(app):
+    """Etiketten ohne Markierung: erst fragen; im Inventar gilt die Tabelle dort."""
+    from models import Copy
+    asked, answer = [], [0]
+
+    def choose(dialog, _parent, _cancel, done):
+        asked.append(dialog.get_detail())
+        done(type("Answer", (), {"choose_finish": lambda _self, _result: answer[0]})(), None)
+    Gtk.AlertDialog.choose = choose
+    browser, view = app.objects("TrackBrowser")[0], app.objects("InventoryView")[0]
+    labels, count = app.function("open_labels"), len(app.library)
+    yield lambda: browser.selection.get_n_items() == count
+    browser.selection.unselect_all()
+    labels()
+    assert len(asked) == 1 and f"({count} Tracks)" in asked[0] and app.window("LabelPrintWindow") is None, asked
+    answer[0] = 1
+    labels()
+    window = yield lambda: app.window("LabelPrintWindow")
+    assert len(window.tracks) == count
+    window.close()
+    yield lambda: app.window("LabelPrintWindow") is None
+    browser.selection.select_item(1, True)
+    labels()                                                    # markiert: ohne Frage
+    window = yield lambda: app.window("LabelPrintWindow")
+    assert len(asked) == 2 and len(window.tracks) == 1
+    window.close()
+    yield lambda: app.window("LabelPrintWindow") is None
+
+    for i, track in app.library.items():
+        track.album, track.album_artist, track.copies = f"Platte {i}", "Band", [Copy(format="vinyl")]
+        track.update_summary()
+    app.objects("SourceList")[0].select_source("inventory")
+    yield lambda: view.get_mapped() and view._store.get_n_items() == count
+    view.selection.unselect_all()
+    answer[0] = 0
+    labels()
+    assert len(asked) == 3 and f"({count} Exemplare)" in asked[2] and app.window("LabelPrintWindow") is None, asked
+
+
+def settings_apply(app):
+    """„Übernehmen“ sichert, das Fenster bleibt offen; danach Zurückgestelltes wird ebenfalls gesichert, und
+    „Abbrechen“ verwirft nur, was seitdem dazukam."""
+    app.function("open_preferences")(tab="sources")
+    window = yield lambda: app.window("PreferencesWindow")
+    todo, take = [window], None
+    while take is None:
+        widget = todo.pop()
+        take = widget if isinstance(widget, Gtk.Button) and widget.get_label() == "Übernehmen" else None
+        child = widget.get_first_child()
+        while child is not None:
+            todo.append(child)
+            child = child.get_next_sibling()
+    sources, manager = window._sources_box, window._manager
+    standard, direction = window._text_scale.get_selected(), window._tk_direction.get_selected()
+    table = dict(sources._table)
+    field = next(f for f, s in table.items() if s != "itunes")
+    window._text_scale.set_selected(3)
+    sources._table[field] = "itunes"
+    window._tk_direction.set_selected(1 - direction)
+    window._nd_password.set_text("geheim")
+    manager.set_keys("stop", ["F9"])
+    take.emit("clicked")
+    yield lambda: _settings(app).get("text_scale") == 110
+    saved = _settings(app)
+    assert window.get_visible() and not window._changed_values() and not window._shortcuts_changed()
+    assert saved["traktor_both"] is (direction == 0) and saved["navidrome_auth"] and "geheim" not in str(saved)
+    assert window._settings["import_rules"] is not window._import_rules
+    changed = {k: saved.get(k) for k in fieldsources.dump(sources._table, sources._ignore)}
+    window._text_scale.set_selected(standard)
+    sources._table.update(table)
+    window._tk_direction.set_selected(direction)
+    take.emit("clicked")
+    yield lambda: _settings(app).get("text_scale") == 100
+    saved = _settings(app)
+    assert saved["traktor_both"] is (direction == 1)
+    assert {k: saved.get(k) for k in changed} != changed
+    window._text_scale.set_selected(3)                          # nicht übernommen
+    manager.set_keys("stop", ["F8"])
+    window.close()
+    yield lambda: app.window("PreferencesWindow") is None
+    assert window._settings["text_scale"] == 100 and manager.keys_of("stop") == ["F9"]
+
+
+def traktor_settings(app):
+    """Einstellungen → Traktor: Richtung und dazu passende Optionen; ohne Änderung bleibt beides ungespeichert."""
+    def opened():
+        app.function("open_preferences")(tab="traktor")
+        return (yield lambda: app.window("PreferencesWindow"))
+    window = yield from opened()
+    options = window._tk_opts
+    yield lambda: window._tk["added"].get_mapped()
+    assert not options.get_mapped()
+    window._on_ok()
+    yield lambda: app.window("PreferencesWindow") is None and "sync_traktor" in _settings(app)
+    assert "sync_traktor_both" not in _settings(app) and "traktor_both" not in _settings(app)
+    window = yield from opened()
+    options = window._tk_opts
+    window._tk_direction.set_selected(1)
+    yield lambda: options.get_mapped() and not window._tk["added"].get_mapped()
+    assert options._playlist_box.get_mapped() and not options._import_playlists.get_mapped()
+    window._expert.switch.set_active(True)
+    yield lambda: options._import_playlists.get_mapped()
+    options._playlists.set_active(False)                        # nur aus Traktor importieren
+    window._on_ok()
+    yield lambda: _settings(app).get("traktor_both") is True
+    saved = _settings(app)["sync_traktor_both"]
+    assert saved["playlists_import"] and not saved["playlists_export"], saved
+
+
 def sync_network(app):
     os.makedirs(app.path("netz"))
     app.function("start_net")()
@@ -268,6 +631,29 @@ def sync_network(app):
     yield _until_apply(window)
     window._apply(None)
     yield lambda: os.path.isdir(app.path("netz")) and any(n.endswith(".json") for n in os.listdir(app.path("netz")))
+
+
+def sync_network_orphans(app):
+    """Nach dem Abgleich bietet das Fenster Dateien im Netzwerk an, die kein Track benutzt, und räumt sie weg."""
+    old = app.path("netz/Musik/Alt/alt.wav")
+    os.makedirs(os.path.dirname(old))
+    with open(old, "w", encoding="utf-8") as file:
+        file.write("alt")
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    assert not window._orphan_box.get_visible()                 # erst nach dem Abgleich
+    window._apply(None)
+    yield lambda: window._orphan_box.get_visible()
+    assert window._orphans == [old] and os.path.exists(app.path("netz/Musik/ton1.wav")), window._orphans
+    window.close()
+    app.function("start_net")()                                 # nichts mehr zu tun: ebenfalls anbieten
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield lambda: window._orphan_box.get_visible()
+    window._orphan_button.emit("clicked")
+    yield lambda: "1 Datei(en) verschoben" in window._audio_label.get_label()
+    assert not os.path.exists(old) and not window._orphan_box.get_visible() and not window._running
+    assert os.path.exists(app.path("netz/Musik/ton1.wav"))
 
 
 def read_tags(app):
@@ -502,6 +888,27 @@ def downbeat_here(app):
             assert track.grid == grid, track.grid
 
 
+def cue_before_start(app):
+    """Der nächste Beat liegt vor dem Anfang der Datei: Der Cue kommt auf den Anfang und lässt sich vorhören."""
+    strip, track = app.objects("MixView")[0].strips[0], app.library[1]
+    deck = strip.deck
+    assert Cue.from_dict({"start": -0.08}).start == 0.0         # so gespeichert von einer älteren Version
+    strip.player.load_track(track)
+    yield lambda: strip.player.track is track and strip.player.mode != "loading"
+    deck.snap = True
+    for grid in ({"bpm": 120.0, "offset": -0.08, "downbeat": 0},
+                 {"bpm": 120.0, "offset": -0.08, "downbeat": 0, "beats": [-0.08 + i / 2 for i in range(20)]}):
+        track.grid, track.cues = grid, []
+        deck._cue_point = None                                  # nur mit der Cue-Taste gemerkt
+        deck.cue_press()
+        assert deck._cue_point == 0.0, deck._cue_point
+        assert deck.add_memory_cue().start == 0.0
+        deck.cue_press()
+        yield lambda: deck.previewing and strip.player.mode == "playing" and strip.player.position() > 0.1
+        deck.cue_release()
+        yield lambda: strip.player.mode != "playing" and strip.player.position() < 0.01
+
+
 def grid_page_keys(app):
     """Reiter „Raster und Cues“: Vorhören hält laufende Decks an, die Tasten des Decks, „Takt 1 hier“ nur am Raster."""
     track = app.library[1]
@@ -692,6 +1099,29 @@ def found_file_differs(app):
     app.function("search")(app.path("woanders"), [3])
     yield lambda: lists.import_folder("files") and lists.sync_lists(lists.import_folder("files")) == {"check": [3]}
     assert app.library[3].duration == 12 and app.library[3].path.endswith("woanders/ton3.wav")
+    browser = app.objects("TrackBrowser")[0]
+    browser.selection.select_all()
+    browser._popup_menu(50, 50)
+    assert browser._grid_checked_action.get_enabled()
+    browser.view.activate_action("tracks.grid-checked", None)
+    yield lambda: lists.import_folder("files") is None
+    browser._popup_menu(50, 50)
+    assert not browser._grid_checked_action.get_enabled()
+
+
+def file_moved_by_hand(app):
+    """Von Hand den neuen Ort derselben Datei eingetragen: Raster und Cues stehen nicht zur Prüfung an."""
+    track = app.library[1]
+    assert track.grid or track.cues
+    new = app.path("umgezogen/" + os.path.basename(track.path))
+    os.makedirs(os.path.dirname(new))
+    os.rename(track.path, new)
+    app.function("edit_tracks")([track])
+    window = yield lambda: app.window("TrackEditor")
+    window._form.widget("path").set_text(new)
+    window._on_ok()
+    assert track.path == new and app.function("grid_checks")() == []
+    yield lambda: True
 
 
 def _wait_for(cancelled):
@@ -729,6 +1159,95 @@ def auto_mixxx(app):
     os.replace = replace
     assert waits and not any(waits), waits           # nie im Hauptthread
     assert max(after - before for before, after in zip(beats[1:], beats[2:])) < 1.0
+
+
+def auto_mixxx_window(app):
+    """Beim Start „mit Fenster“: Die Vorschau kommt; ist nichts abzugleichen, bleibt sie weg."""
+    import mixxxdb
+    window = yield lambda: app.window("MixxxWindow")
+    yield window.get_mapped
+    assert app.library[1].rating == 0 and window.has_changes()
+    window._apply_button.emit("clicked")
+    yield lambda: os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+    yield lambda: not app.objects("ProgressPanel") or not any(p.get_mapped() for p in app.objects("ProgressPanel"))
+    read, count = mixxxdb.read, []
+    mixxxdb.read = lambda path: count.append(path) or read(path)
+    app.function("auto_mixxx")(window=True)
+    yield lambda: count and not any(p.get_mapped() for p in app.objects("ProgressPanel"))
+    until = time.monotonic() + 0.7
+    yield lambda: time.monotonic() > until
+    assert not [w for w in app.objects("MixxxWindow") if w is not window and w.get_mapped()]
+
+
+def unused_parts(app):
+    """Ungenutzte Programmteile: nicht auf „Beim Start“, „Dateien und Ordner“ und bei den Tastenkürzeln, und beim Start
+    geschieht nichts mit ihnen. Unter „Quellen“ bleiben sie wählbar."""
+    def texts(window, page):
+        found = []
+
+        def walk(widget):
+            if widget.get_visible():
+                if isinstance(widget, Gtk.Label):
+                    found.append(widget.get_text())
+                child = widget.get_first_child()
+                while child is not None:
+                    walk(child)
+                    child = child.get_next_sibling()
+        walk(window._stack.get_child_by_name(page))
+        return found
+    app.function("open_preferences")(tab="startup")
+    window = yield lambda: app.window("PreferencesWindow")
+    window._expert.switch.set_active(True)
+    assert not [t for t in texts(window, "startup") if any(n in t for n in ("Mixxx", "Rekordbox", "Navidrome"))]
+    assert "Traktor" in texts(window, "startup") and "Import-Ordner" in texts(window, "startup")
+    assert "rekordbox.xml" not in texts(window, "paths") and "collection.nml" in texts(window, "paths")
+    names = texts(window, "shortcuts")
+    assert "Mit Traktor abgleichen" in names and "Neuer Track" in names
+    assert not {"Mit Mixxx abgleichen", "Etiketten drucken"} & set(names), names
+    window._part_checks["mixxx"].set_active(True)               # gilt sofort auf allen Seiten
+    window._part_checks["traktor"].set_active(False)
+    assert "Mixxx" in texts(window, "startup") and "Traktor" not in texts(window, "startup")
+    names = texts(window, "shortcuts")
+    assert "Mit Mixxx abgleichen" in names and "Mit Traktor abgleichen" not in names
+    until = time.monotonic() + 1.5
+    yield lambda: time.monotonic() > until                       # so lange bräuchte der Abgleich höchstens
+    assert app.library[1].rating == 0 and not os.path.exists(app.path("data/back2back/mixxx-abgleich.json"))
+
+
+def mixxx_store_choice(app):
+    """Nichts abzugleichen, aber Optionen geändert: Sie lassen sich trotzdem speichern."""
+    import mixxxdb
+
+    def opened():
+        app.function("start_mixxx")()
+        window = yield lambda: app.window("MixxxWindow")
+        yield window.get_mapped
+        return window
+    mixxxdb.is_running = lambda: False
+    window = yield from opened()                                # alles abwählen: dann gibt es nichts zu tun
+    button = window._apply_button
+    assert button.get_label() == "Anwenden" and button.get_sensitive()
+    window._opts._create.set_active(False)
+    window._opts._playlists.set_active(False)
+    yield lambda: button.get_label() == "Auswahl speichern" and button.get_sensitive()
+    button.emit("clicked")
+    yield lambda: app.window("MixxxWindow") is None
+    yield lambda: _settings(app).get("sync_mixxx", {}).get("playlists_export") is False
+
+    window = yield from opened()                                # unverändert: gesperrt, zurückgestellt auch
+    button, playlists = window._apply_button, window._opts._playlists
+    assert button.get_label() == "Anwenden" and not button.get_sensitive() and not playlists.get_active()
+    playlists.set_active(True)
+    yield button.get_sensitive
+    playlists.set_active(False)
+    yield lambda: not button.get_sensitive() and button.get_label() == "Anwenden" and not window._preview.running
+    playlists.set_active(True)
+    mixxxdb.is_running = lambda: True                           # Mixxx läuft: speichern geht auch dann
+    window._refresh()
+    yield lambda: button.get_label() == "Auswahl speichern" and button.get_sensitive()
+    button.emit("clicked")
+    yield lambda: _settings(app)["sync_mixxx"]["playlists_export"] is True
+    assert len(mixxxdb.read(app.path("mixxxdb.sqlite")).tracks) == 0
 
 
 def edit_is_saved(app):
@@ -781,7 +1300,7 @@ def step_through_tracks(app):
     assert window.tracks == [shown[1]] and entry("date_added").has_css_class("error")
     entry("date_added").set_text("")
     window._notebook.set_current_page(1)
-    window._copies[0].merchant = "Laden"
+    window._copy_form.widget("merchant").set_text("Laden")
     window._next.emit("clicked")
     assert shown[1].copies[0].merchant == "Laden" and shown[1].date_added == ""
     assert window._notebook.get_current_page() == 1 and not window._next.get_sensitive()
@@ -1155,3 +1674,76 @@ def empty_deck(app):
     yield lambda: view.strips[0].player.position() > 0.2
     view.strips[0].deck.play_pause()
     assert view.strips[0].player.mode == "paused"
+
+
+def column_menus(app):
+    """Spalten- und Filtermenü passen auf den Bildschirm: Zu hohe Popover schließt GTK sofort wieder."""
+    import theme
+    browser, inventory_view = app.objects("TrackBrowser")[0], app.objects("InventoryView")[0]
+
+    def stays_open(popover, open_it):
+        open_it()
+        yield popover.get_mapped
+        until = time.monotonic() + 0.5
+        yield lambda: time.monotonic() > until
+        assert popover.get_mapped(), "Menü ging gleich wieder zu"
+        popover.popdown()
+        yield lambda: not popover.get_mapped()
+
+    app.window("ApplicationWindow").set_default_size(1200, 700)
+    for scale in (100, 160):
+        theme.set_text_scale(scale)
+        yield from stays_open(browser._popovers["columns"], lambda: browser._popup_column_menu(40, 30))
+        yield from stays_open(browser._filter_popover, lambda: browser._popup_filter_menu(40, 30))
+    theme.set_text_scale(100)
+    source_list = app.objects("SourceList")[0]
+    source_list.selection.set_selected(next(i for i in range(source_list.selection.get_n_items())
+                                            if source_list.selection.get_item(i).get_item().key == "inventory"))
+    yield inventory_view.get_mapped
+    yield from stays_open(inventory_view._column_popover, lambda: inventory_view.popup_column_menu(40, 30))
+
+
+def tempo_popover_keeps_shortcuts(app):
+    """Das Tempo-Fenster am Deck öffnet ohne Fokus im Textfeld (GTK setzt ihn sonst ins erste)."""
+    from gi.repository import Gtk
+    window, strip = app.window("ApplicationWindow"), app.objects("MixView")[0].strips[0]
+    strip._tempo.popup()
+    popover = strip._percent_spin.get_ancestor(Gtk.Popover)
+    yield popover.get_mapped
+    yield lambda: not isinstance(window.get_focus(), Gtk.Editable)
+    until = time.monotonic() + 0.3
+    yield lambda: time.monotonic() > until
+    assert popover.get_mapped() and not isinstance(window.get_focus(), Gtk.Editable)
+    popover.popdown()
+
+
+def bpm_buttons_keep_shortcuts(app):
+    """„+“ am BPM-Feld lässt den Fokus, wo er war (sonst schweigen die Tastenkürzel); das Textfeld selbst nimmt ihn."""
+    from gi.repository import Gtk
+    from deckcontrols import focus_for_typing_only
+    spin, other = Gtk.SpinButton.new_with_range(20.0, 400.0, 0.01), Gtk.Button(label="x")
+    focus_for_typing_only(spin)
+    box = Gtk.Box()
+    box.append(other)
+    box.append(spin)
+    window = Gtk.Window(child=box)
+    window.present()
+    yield lambda: spin.get_width() > 0
+    click = next(c for c in spin.observe_controllers() if isinstance(c, Gtk.GestureClick)
+                 and c.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE and c.get_button() == 0)
+    text = spin.get_delegate()
+
+    def press(child):
+        _ok, bounds = child.compute_bounds(spin)
+        click.emit("pressed", 1, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2)
+        spin.grab_focus()                                       # macht GTK bei jedem Klick
+    other.grab_focus()
+    press(spin.get_last_child())
+    yield lambda: window.get_focus() is other
+    press(text)
+    until = time.monotonic() + 0.3
+    yield lambda: time.monotonic() > until
+    assert window.get_focus() is text
+    text.emit("activate")
+    yield lambda: window.get_focus() is not text
+    window.destroy()
