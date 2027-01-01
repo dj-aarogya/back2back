@@ -6,7 +6,7 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GLib, Pango
 
 import busy
 import netsync
@@ -76,7 +76,9 @@ class NetWindow(Gtk.Window):
         box.append(self._effects)
         self._audio_label = _label()
         box.append(self._audio_label)
-        self._room_label = _label(visible=False, css_classes=["warning"])
+        bold = Pango.AttrList()
+        bold.insert(Pango.attr_weight_new(Pango.Weight.BOLD))
+        self._room_label = _label(visible=False, attributes=bold)
         box.append(self._room_label)
         self._orphan_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False, margin_top=6)
         self._orphan_label = _label()
@@ -217,7 +219,7 @@ class NetWindow(Gtk.Window):
             lines.append(f"Der Platz reicht nicht: „{item.folder}“ hat {_size(item.free)} frei, gebraucht werden etwa "
                          f"{_size(item.need)}.")
         self._short = bool(short)
-        self._room_label.set_label("\n".join(lines))
+        self._room_label.set_label("\n".join("⚠ " + line for line in lines))
         self._room_label.set_visible(bool(lines))
 
     def _on_apply_clicked(self, button):
