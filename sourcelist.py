@@ -376,10 +376,12 @@ class SourceList(Gtk.ListView):
                                                GObject.BindingFlags.SYNC_CREATE))
             if item.is_source:
                 label.add_css_class("heading")
+                label.add_css_class("source-title")
                 self._update_toggle(toggle, row)
                 handler_id = row.connect("notify::expanded", self._on_source_expanded, list_item)
             else:
                 label.remove_css_class("heading")
+                label.remove_css_class("source-title")
         else:
             bindings.append(item.bind_property(
                 "title", editable, "text",
