@@ -139,7 +139,7 @@ class Covers(unittest.TestCase):
         records = {"u": netsync.track_record(track, "")}
         jobs = netsync.cover_plan(records, covers.store_folder(), self.path("netz"))
         self.assertEqual(sorted((os.path.basename(j.target), j.upload) for j in jobs), sorted([(here, True), (there, False)]))
-        self.assertEqual(netsync.copy_audio(jobs), [])
+        self.assertEqual(netsync.copy_audio(jobs).problems, [])
         self.assertEqual(sorted(os.listdir(covers.store_folder())), sorted([here, there]))
         self.assertEqual(sorted(os.listdir(self.path("netz", "cover"))), sorted([here, there]))
         self.assertEqual(netsync.cover_plan(records, covers.store_folder(), self.path("netz")), [])

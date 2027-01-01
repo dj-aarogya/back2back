@@ -19,12 +19,14 @@ Cover aus der eigenen Ablage (covers.py) liegen im Austauschordner unter cover/ 
 Während ein Gerät abgleicht, liegt die Sperre sperre.json im Austauschordner.
 """
 import datetime
+import errno
 import json
 import os
 import platform
 import shutil
 import time
 import unicodedata
+from collections import namedtuple
 from dataclasses import dataclass, field
 
 import beatgrid
@@ -79,6 +81,23 @@ def _inside(path, folder):
             == os.path.abspath(folder)
     except ValueError:                                  # andere Laufwerke unter Windows
         return False
+
+
+def audio_folder(settings):
+    """Der Audio-Ordner im Netzwerk. Ein Name ohne vollständigen Pfad ist ein Unterordner im Austauschordner; sonst läge
+    er dort, wo das Programm gestartet wurde, also auf der eigenen Platte."""
+    folder = settings.get("net_folder") or ""
+    return os.path.join(folder, settings.get("net_audio") or "Musik") if folder else settings.get("net_audio") or ""
+
+
+def shared_state(folder):
+    """Der gemeinsame Stand aus dem Austauschordner, None, wenn es noch keinen gibt. Wirft OSError, wenn er da ist, sich
+    aber nicht lesen lässt: Als leer gelesen hieße das, im Netzwerk sei alles gelöscht."""
+    path = os.path.join(folder, STATE_FILE)
+    state = read_json(path)
+    if state is None and os.path.lexists(path):
+        raise OSError(f"{path} lässt sich nicht lesen.")
+    return state
 
 
 def location(path, base, net_audio=""):
@@ -518,25 +537,78 @@ def _audio_job(here, there):
     return None
 
 
+_FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+Copied = namedtuple("Copied", "count problems full skipped")     # full: Ordner, in die nichts mehr passte
+Shortage = namedtuple("Shortage", "folder need free")
+
+
+def _existing(path):
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return path
+
+
+def check_room(jobs):
+    """Passen die Audiodateien ans Ziel? -> (gleiches Laufwerk: Ordner im Netzwerk oder "", [Shortage]). Das gleiche
+    Laufwerk für Quelle und Ziel heißt meist, dass die Freigabe gerade nicht eingebunden ist."""
+    drives, same = {}, ""
+    for upload in (True, False):
+        files = [j for j in jobs if not j.cover and j.upload == upload]
+        if not files:
+            continue
+        try:
+            source, target = (_existing(os.path.commonpath([os.path.dirname(p) for p in paths]))
+                              for paths in ([j.source for j in files], [j.target for j in files]))
+            drive = os.stat(target).st_dev
+            if os.stat(source).st_dev == drive:
+                same = target if upload else source
+            entry = drives.setdefault(drive, [target, 0])
+            entry[1] += sum(j.size for j in files)
+        except (OSError, ValueError):
+            continue
+    short = []
+    for folder, need in drives.values():
+        try:
+            usage = shutil.disk_usage(folder)
+        except OSError:
+            continue
+        if usage.total and need > usage.free:               # manche Freigaben melden gar keine Größe
+            short.append(Shortage(folder, need, usage.free))
+    return same, short
+
+
 def copy_audio(jobs, progress=None, cancelled=None):
-    """Führt die Kopieraufträge aus (erst in eine .teil-Datei, dann umbenennen). progress(i, n)."""
-    problems = []
+    """Führt die Kopieraufträge aus (erst in eine .teil-Datei, dann umbenennen). progress(i, n). Ist ein Laufwerk voll,
+    entfallen die übrigen Dateien in dieser Richtung. Gibt Copied zurück."""
+    problems, full, count, skipped = [], {}, 0, 0           # full: Richtung (upload) -> Ordner
     for i, job in enumerate(jobs):
         if cancelled and cancelled():
             break
+        if job.upload in full:
+            skipped += 1
+            continue
+        tmp = job.target + ".teil"
         try:
             os.makedirs(os.path.dirname(job.target), exist_ok=True)
-            tmp = job.target + ".teil"
             kept_time = copy_file(job.source, tmp)
             replace_file(tmp, job.target)
             if not kept_time:               # Ziel nimmt keine Zeit an: Quelle angleichen, sonst
                 st = os.stat(job.target)    # gälte die Kopie beim nächsten Mal als neuer
                 os.utime(job.source, ns=(st.st_atime_ns, st.st_mtime_ns))
+            count += 1
         except OSError as err:
-            problems.append(f"{job.source}: {err}")
+            try:
+                os.remove(tmp)                                  # Angefangenes belegte sonst weiter Platz
+            except OSError:
+                pass
+            if err.errno in _FULL:
+                full[job.upload] = os.path.dirname(job.target)
+                skipped += 1
+            else:
+                problems.append(f"{job.source}: {err}")
         if progress:
             progress(i + 1, len(jobs))
-    return problems
+    return Copied(count, problems, list(full.values()), skipped)
 
 
 def backup_remote(folder, keep=10):

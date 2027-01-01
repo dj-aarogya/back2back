@@ -1,8 +1,11 @@
 """Netzwerk-Abgleich: ein Hauptgerät mit Basis-Pfad, ein zweites ohne eigene Audiodateien."""
+import errno
 import os
+import shutil
 import tempfile
 import unicodedata
 import unittest
+from unittest import mock
 
 import importer
 import netsync
@@ -48,6 +51,54 @@ class TwoDevices(unittest.TestCase):
         track = Track(1, uid="u")
         netsync.apply_record(track, {"loc": {"rel": "A/eins.mp3"}}, "", self.audio)
         self.assertEqual(track.path, os.path.join(self.audio, "A", "eins.mp3"))
+
+    def test_audio_folder(self):
+        """Ein Name ohne Pfad ist ein Unterordner im Austauschordner, nicht einer im Startordner des Programms."""
+        for value, folder in ((None, "Musik"), ("", "Musik"), ("Music", "Music"), (self.audio, self.audio)):
+            self.assertEqual(netsync.audio_folder({"net_folder": self.folder, "net_audio": value}),
+                             os.path.join(self.folder, folder))
+
+    def jobs(self):
+        self.put("A/1.mp3", "A/2.mp3", "A/3.mp3")
+        target = os.path.join(os.path.dirname(self.folder), "ziel")
+        return target, [netsync.AudioJob(os.path.join(self.audio, "A", n), os.path.join(target, "A", n), True, 7)
+                        for n in ("1.mp3", "2.mp3", "3.mp3")]
+
+    def test_full_disk_stops(self):
+        target, jobs = self.jobs()
+        jobs.append(netsync.AudioJob(jobs[0].source, os.path.join(target, "hier.mp3"), False, 7))   # andere Richtung
+        copyfile, tried = shutil.copyfile, []
+
+        def limited(source, goal):
+            tried.append(goal)
+            copyfile(source, goal)
+            if goal.endswith("2.mp3.teil"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(shutil, "copyfile", limited):
+            result = netsync.copy_audio(jobs)
+        self.assertEqual((result.count, result.problems, result.full, result.skipped), (2, [], [os.path.join(target, "A")], 2))
+        self.assertEqual(len(tried), 3)
+        self.assertEqual(os.listdir(os.path.join(target, "A")), ["1.mp3"])      # nichts Angefangenes
+
+    def test_room(self):
+        target, jobs = self.jobs()
+        same, short = netsync.check_room(jobs)
+        self.assertEqual((same, short), (os.path.dirname(self.folder), []))      # beides auf einem Laufwerk
+        usage = mock.Mock(total=100, free=20)
+        with mock.patch.object(shutil, "disk_usage", return_value=usage):
+            self.assertEqual(netsync.check_room(jobs)[1], [netsync.Shortage(os.path.dirname(self.folder), 21, 20)])
+            usage.free = 21
+            self.assertEqual(netsync.check_room(jobs)[1], [])
+            usage.total = usage.free = 0
+            self.assertEqual(netsync.check_room(jobs)[1], [])                    # Freigabe ohne Angabe
+        self.assertEqual(netsync.check_room([]), ("", []))
+
+    def test_unreadable_state(self):
+        self.assertIsNone(netsync.shared_state(self.folder))
+        with open(os.path.join(self.folder, netsync.STATE_FILE), "w", encoding="utf-8") as file:
+            file.write("{kaputt")
+        with self.assertRaises(OSError):
+            netsync.shared_state(self.folder)
 
     def test_find_orphans(self):
         umlaut = "A/Zoë.mp3"

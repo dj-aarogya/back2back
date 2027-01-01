@@ -9,6 +9,7 @@ from gi.repository import GLib, Gtk
 
 import beatgrid
 import busy
+import netsync
 import discogsdialog
 import fieldsources
 import inventory
@@ -631,6 +632,35 @@ def sync_network(app):
     yield _until_apply(window)
     window._apply(None)
     yield lambda: os.path.isdir(app.path("netz")) and any(n.endswith(".json") for n in os.listdir(app.path("netz")))
+
+
+def sync_network_not_mounted(app):
+    """Nach einem Abgleich ist der Austauschordner leer (Freigabe nicht verbunden): fragen, nichts löschen."""
+    from unittest import mock
+    from gi.repository import Gtk
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    yield lambda: "demselben Laufwerk" in window._room_label.get_label()
+    window._apply(None)
+    yield lambda: os.path.exists(app.path("netz/Music/ton1.wav")) and not window._running       # „Music“: Unterordner dort
+    window.close()
+    os.rename(app.path("netz"), app.path("netz-echt"))
+    os.makedirs(app.path("netz"))
+    asked = []
+    with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: asked.append(dialog.get_message())):
+        app.function("start_net")()
+    assert asked == ["Kein gemeinsamer Stand im Austauschordner"] and not busy.running(), asked
+    assert len(app.library) == 3 and not os.listdir(app.path("netz"))
+    app.function("start_net")(fresh=True)                       # „Neu anfangen“
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield _until_apply(window)
+    assert "Tracks ins Netzwerk: 3 neu" in window._effects.get_label(), window._effects.get_label()
+    yield lambda: window._room_label.get_visible()
+    window._show_room("", [netsync.Shortage("/netz", 10, 5)])
+    with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: asked.append(dialog.get_message())):
+        window._apply_button.emit("clicked")
+    assert "Platz reicht nicht" in asked[-1] and not window._running and not os.listdir(app.path("netz"))
 
 
 def sync_network_orphans(app):

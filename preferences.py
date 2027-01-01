@@ -701,7 +701,10 @@ class PreferencesWindow(Gtk.Window):
                                                   "Syncthing-/Nextcloud-Ordner. Es gleicht immer nur ein Gerät "
                                                   "zur selben Zeit ab.")
         self._net_audio = Gtk.Entry(hexpand=True, text=settings.get("net_audio", "") or "",
-                                    placeholder_text="leer = Unterordner „Musik“ im Austauschordner")
+                                    placeholder_text="leer = Ordner „Musik“ im Austauschordner",
+                                    tooltip_text="Hier liegen die Audiodateien im Netzwerk. Ein Name wie „Music“ steht "
+                                                 "für einen Unterordner im Austauschordner; für einen anderen Ort den "
+                                                 "vollständigen Pfad eintragen.")
         self._net_device = Gtk.Entry(hexpand=True, text=settings.get("net_device", "") or "",
                                      placeholder_text=netsync.device_name({}))
         grid = Gtk.Grid(row_spacing=8, column_spacing=12)
@@ -1162,7 +1165,7 @@ class PreferencesWindow(Gtk.Window):
         line("Austauschordner", self._net_folder, "network", lambda e: self._on_browse_entry(None, e),
              empty="kein Abgleich übers Netzwerk")
         line("Musik-Ordner", self._net_audio, "network", lambda e: self._on_browse_entry(None, e),
-             empty="Unterordner „Musik“ im Austauschordner", expert_only=True)
+             empty="Ordner „Musik“ im Austauschordner", expert_only=True)
         if self._backup_folder:
             heading("Sicherungen")
             folder = Gtk.Label(label=self._backup_folder, xalign=0, selectable=True, hexpand=True,
