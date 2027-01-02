@@ -1030,6 +1030,48 @@ def sync_network_not_mounted(app):
     assert "Platz reicht nicht" in asked[-1] and not window._running and not os.listdir(app.path("netz"))
 
 
+def sync_network_list(app):
+    """Der zweite Abgleich glaubt der Dateiliste; Umschalten vergleicht nicht neu; gründlich geprüft wird auf Knopfdruck
+    und nach 30 Tagen nebenbei."""
+    from unittest import mock
+    calls, compare = [], netsync.compare_audio
+
+    def counted(*args, **how):
+        calls.append(how.get("thorough"))
+        return compare(*args, **how)
+
+    def reopen(old=None):
+        app.function("start_net")()
+        return lambda: next((w for w in app.objects("NetWindow") if w is not old and w.get_mapped()), None)
+    with mock.patch.object(netsync, "compare_audio", counted):
+        window = yield reopen()
+        yield lambda: window._up.get_count() == "2"
+        assert "Alle Audiodateien" in window._checking.get_label(), window._checking.get_label()
+        window._up.set_active(False)
+        assert window._up.get_count() == "" and window._down.get_count() == "0"
+        window._up.set_active(True)
+        assert window._up.get_count() == "2" and calls == [False], calls
+        window._apply(None)
+        yield lambda: window._done
+        assert calls == [False] and os.path.exists(app.path("netz/Musik/ton1.wav")), calls     # kein zweiter Durchgang
+        window.close()
+        os.remove(app.path("netz/Musik/ton1.wav"))              # von Hand
+        window = yield reopen(window)
+        yield lambda: window._up.get_count() == "0"
+        assert "Mit der Dateiliste" in window._checking.get_label(), window._checking.get_label()
+        window._thorough.emit("clicked")
+        yield lambda: window._up.get_count() == "1"
+        assert calls == [False, False, True] and window._apply_button.get_sensitive(), calls
+        window.close()
+        path = app.path("netz/Musik/" + netsync.LIST_FILE)
+        netsync.write_json(path, dict(netsync.read_json(path), checked="2026-01-01T00:00:00"))
+        window = yield reopen(window)
+        yield lambda: len(calls) == 5 and "Alle Audiodateien" in window._checking.get_label()
+        assert calls[3:] == [False, True] and netsync.read_json(path)["checked"] > "2026-02", calls
+        window._apply(None)
+        yield lambda: window._done and os.path.exists(app.path("netz/Musik/ton1.wav"))
+
+
 def sync_network_slow(app):
     """Eine langsame Freigabe hält die Oberfläche nicht an, und ein Fehler beim Schreiben gibt das Fenster wieder frei."""
     from unittest import mock

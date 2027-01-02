@@ -303,6 +303,10 @@ class Scenarios(unittest.TestCase):
     def test_sync_from_settings(self):
         self.play("sync_from_settings")
 
+    def test_sync_network_list(self):
+        os.makedirs(self.path("netz"))
+        self.play("sync_network_list", net_folder=self.path("netz"), library_folder=self.folder)
+
     def test_sync_network_slow(self):
         os.makedirs(self.path("netz"))
         self.play("sync_network_slow", net_folder=self.path("netz"), library_folder=self.folder)

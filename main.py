@@ -1954,12 +1954,14 @@ def on_activate(app):
         folder = settings.get("net_folder", "") or ""
         return folder, netsync.audio_folder(settings), settings.get("library_folder", "") or ""
 
-    def net_jobs(plan, with_audio, folder, audio, base_path):
-        """with_audio: (Audiodateien holen?, Audiodateien schicken?)"""
+    def net_jobs(plan, with_audio, folder, audio, base_path, **how):
+        """(Kopieraufträge in beide Richtungen, FileList); with_audio: auch Audiodateien? how: siehe compare_audio. None,
+        wenn abgebrochen."""
         records = plan.merged["tracks"]
-        return (netsync.cover_plan(records, covers.store_folder(), folder)
-                + [job for job in (netsync.audio_plan(records, base_path, audio) if any(with_audio) else [])
-                   if with_audio[1 if job.upload else 0]])
+        found = ([], None)
+        if with_audio and base_path and audio:
+            found = netsync.compare_audio(records, base_path, audio, **how)
+        return found and (netsync.cover_plan(records, covers.store_folder(), folder) + found[0], found[1])
 
     def start_net(fresh=False, resumed=False):
         """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen. resumed: kommt gerade
@@ -2004,8 +2006,8 @@ def on_activate(app):
                 return netsync.plan(local, remote, base, prefer)
             return work
 
-        def audio_jobs(plan, with_audio):
-            return net_jobs(plan, with_audio, folder, audio, base_path)
+        def audio_jobs(plan, with_audio, **how):
+            return net_jobs(plan, with_audio, folder, audio, base_path, **how)
 
         show_preview(netdialog.NetWindow(
             win, folder, device, settings, make_plan,
@@ -2046,8 +2048,8 @@ def on_activate(app):
             elif child.children is not None:
                 remove_from_playlists(child, ids)
 
-    def apply_net(folder, audio, base_path, device, plan, with_audio, say, done):
-        """Übernimmt den Plan; done((Text, Kopieraufträge)) oder done(None) bei Abbruch. Was die Freigabe braucht, läuft im
+    def apply_net(folder, audio, base_path, device, plan, say, done):
+        """Übernimmt den Plan; done(Text) oder done(None) bei Abbruch. Was die Freigabe braucht, läuft im
         Hintergrund: Bei großen Mediatheken dauert es dort Minuten. say(Text): woran es gerade arbeitet."""
         state_file = os.path.join(folder, netsync.STATE_FILE)
 
@@ -2097,7 +2099,7 @@ def on_activate(app):
                 reset_decks()
                 library_changed()
                 say("Schreibe den gemeinsamen Stand …")
-                background(write, lambda jobs, err: written(jobs, err, backup))
+                background(write, lambda _none, err: written(err, backup))
 
         def take_over():
             records = plan.merged["tracks"]
@@ -2133,19 +2135,17 @@ def on_activate(app):
                 netsync.write_json(net_base_file, plan.merged)
             finally:
                 netsync.release_lock(folder, device)
-            GLib.idle_add(lambda: say("Vergleiche die Audiodateien …") and False, priority=GLib.PRIORITY_DEFAULT)
-            return net_jobs(plan, with_audio, folder, audio, base_path)
 
-        def written(jobs, error, backup):
+        def written(error, backup):
             if error is not None:
                 failed("Netzwerk-Abgleich fehlgeschlagen", f"{error}", locked=False)
                 return
             pulled, pushed = plan.track_changes()
-            done((f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
-                  + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
-                     if plan.playlists else "")
-                  + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
-                  + f".\nSicherung vorher: {backup}", jobs))
+            done(f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
+                 + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
+                    if plan.playlists else "")
+                 + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
+                 + f".\nSicherung vorher: {backup}")
 
         say("Lese den gemeinsamen Stand …")
         background(prepare, prepared)

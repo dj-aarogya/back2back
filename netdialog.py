@@ -3,6 +3,7 @@
 Die Rechenarbeit steckt in netsync.py, das Übernehmen in die Mediathek in main.py (on_apply).
 """
 import threading
+import time
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -47,10 +48,12 @@ def audio_values(down, up):
 
 
 class NetWindow(SyncShell):
-    """make_plan(prefer) -> Rechnung für den Hintergrund, die einen netsync.Plan liefert; on_apply(plan, with_audio) -> (Text, Kopieraufträge) oder
-    None bei Abbruch (Text steht dann schon in einer Meldung); audio_jobs(plan, with_audio) -> Aufträge (Cover der
-    eigenen Ablage immer dabei); with_audio: (holen?, schicken?). find_orphans(plan) -> [(Pfad, Größe)] der Dateien im Audio-Ordner im Netzwerk, die kein
-    Track mehr benutzt; move_orphans(Pfade, progress) -> (Anzahl, Zielordner, Fehler). Beide laufen im Hintergrund."""
+    """make_plan(prefer) -> Rechnung für den Hintergrund, die einen netsync.Plan liefert. on_apply(plan, say, done): schreibt
+    den gemeinsamen Stand, danach done(Text), oder done(None) bei Abbruch (der Grund steht dann schon in einer Meldung).
+    audio_jobs(plan, music, thorough=, progress=, cancelled=) -> (Aufträge in beide Richtungen, netsync.FileList); die Cover
+    der eigenen Ablage sind immer dabei. find_orphans(plan) -> [(Pfad, Größe)] der Dateien im Audio-Ordner im Netzwerk, die
+    kein Track mehr benutzt; move_orphans(Pfade, progress) -> (Anzahl, Zielordner, Fehler). Alles davon läuft im
+    Hintergrund."""
 
     spare_lines = 4
 
@@ -69,6 +72,9 @@ class NetWindow(SyncShell):
         self._short = False                     # Platz reicht nicht für alle Dateien
 
         self._first = first
+        self._jobs = self._files = None                     # Kopieraufträge in beide Richtungen und die Dateiliste
+        self._room_check = 0
+        self._compared = self._done = False                 # Audiodateien verglichen? Abgleich fertig?
 
         box = self._box = column()
         self._summary = label("", "dim-label", tooltip_text=f"Austauschordner: {folder}\nDieses Gerät: {device}")
@@ -84,10 +90,20 @@ class NetWindow(SyncShell):
         self._lists = {way: Row("Playlists", "", None) for way in (FETCH, SEND)}
         self._options = {way: Row("Einstellungen", "", None, tooltip="Die gemeinsamen Einstellungen aller Geräte")
                          for way in (FETCH, SEND)}
+        self._checking = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["dim-label"])
+        self._thorough = Gtk.Button(label="Gründlich prüfen", valign=Gtk.Align.CENTER, sensitive=False,
+                                    tooltip_text="Alle Audiodateien im Netzwerk durchsehen statt nur die Dateiliste. Nötig, wenn "
+                                                 "du dort selbst etwas gelöscht oder ersetzt hast; dauert bei großen "
+                                                 "Mediatheken. Von selbst passiert es alle 30 Tage.")
+        self._thorough.connect("clicked", lambda _b: self._check_audio(thorough=True))
         box.append(pair(*(card(way, title, self._tracks[way], self._lists[way], self._options[way], audio)
                           for way, title, audio in ((FETCH, "Vom Netzwerk holen", self._down),
                                                     (SEND, "Ins Netzwerk schicken", self._up)))))
 
+        self._check_row = Gtk.Box(spacing=10, visible=not self._no_base)
+        self._check_row.append(self._checking)
+        self._check_row.append(self._thorough)
+        box.append(self._check_row)
         self._conflicts = Hint("Ändern …", lambda: self._expert.open())
         box.append(self._conflicts)
         self._effects = label(selectable=True, visible=False)
@@ -144,7 +160,15 @@ class NetWindow(SyncShell):
         return (self._down.get_active(), self._up.get_active()) if not self._no_base else (False, False)
 
     def _on_audio(self, *_args):
-        self._check_audio()
+        if self._jobs is None or any(self._with_audio()) and not self._compared:
+            self._check_audio()
+        else:
+            self._show_audio()
+
+    def _chosen_jobs(self):
+        """Die Kopieraufträge der eingeschalteten Richtungen."""
+        audio = self._with_audio()
+        return [job for job in self._jobs if job.cover or audio[1 if job.upload else 0]]
 
     def _text(self, widget, text):
         widget.set_label(text)
@@ -152,6 +176,7 @@ class NetWindow(SyncShell):
         self.grow()
 
     def _wait(self):
+        self._jobs = None
         self._audio_check += 1                  # läuft der Dateivergleich noch, gilt er nicht mehr
         self._apply_button.set_sensitive(False) # die Zahlen bleiben stehen, bis die neuen da sind
         self._orphan_box.set_visible(False)
@@ -205,46 +230,87 @@ class NetWindow(SyncShell):
         self._text(self._effects, "\n".join(lines))
         self._check_audio()
 
-    def _check_audio(self):
-        """Zählt im Hintergrund, welche Audiodateien zu kopieren wären (kann im Netz dauern)."""
+    def _check_audio(self, thorough=False, aside=False):
+        """Sucht im Hintergrund, welche Audiodateien zu kopieren wären. thorough: alles auf der Freigabe ansehen, statt der
+        Dateiliste zu glauben; aside: nebenbei, das bisherige Ergebnis gilt so lange weiter (auch nach dem Abgleich und
+        wenn das Fenster zugeht)."""
         if self._preview.running:               # danach ohnehin
             return
         self._audio_check += 1
-        check = self._audio_check
-        audio = self._with_audio()
-        for row, on in zip((self._down, self._up), audio):
-            row.set_note("wird verglichen …" if on else AUDIO_NOTES[row is self._up])
-            row.set_count(None)
-        self._update_button(0)
-        self._orphan_box.set_visible(False)
-        self._show_room("", [])
-        plan = self._plan
+        check, plan, music = self._audio_check, self._plan, any(self._with_audio())
+        text = "Prüfe nebenbei alle Audiodateien im Netzwerk …" if aside else "Vergleiche die Audiodateien …"
+        self._checking.set_label(text if music else "")
+        self._thorough.set_sensitive(False)
+        if not aside:
+            self._jobs = None
+            for row, on in zip((self._down, self._up), self._with_audio()):
+                row.set_note("wird verglichen …" if on else AUDIO_NOTES[row is self._up])
+                row.set_count(None)
+            self._update_button(0)
+            self._orphan_box.set_visible(False)
+            self._show_room("", [])
+        last = [0.0]
+
+        def progress(i, n):
+            now = time.monotonic()
+            if now - last[0] > 0.2:
+                last[0] = now
+                GLib.idle_add(lambda: check == self._audio_check and self._checking.set_label(
+                    f"{text} {i} von {n} Ordnern") and False, priority=GLib.PRIORITY_DEFAULT)
 
         def work():
-            jobs = self._audio_jobs(plan, audio)
-            GLib.idle_add(done, jobs, netsync.check_room(jobs), priority=GLib.PRIORITY_DEFAULT)
+            found = self._audio_jobs(plan, music, thorough=thorough, progress=progress,
+                                     cancelled=lambda: check != self._audio_check)
+            GLib.idle_add(done, found, priority=GLib.PRIORITY_DEFAULT)
 
-        def done(jobs, room):
-            if check != self._audio_check:
+        def done(found):
+            if check != self._audio_check or found is None:
                 return False
-            self._show_room(*room)
-            for row, on, up in ((self._down, audio[0], False), (self._up, audio[1], True)):
-                music = [job for job in jobs if job.upload == up and not job.cover]
-                images = [job for job in jobs if job.upload == up and job.cover]
-                texts = [] if not on else [_size(sum(job.size for job in music)) if music else "alle vorhanden"]
-                if images:
-                    texts.append(f"{len(images)} Cover ({_size(sum(job.size for job in images))})")
-                row.set_note(", dazu ".join(texts) or AUDIO_NOTES[up])
-                row.set_count(len(music) if on else None)
-            self._update_button(len(jobs))
-            if all(audio) and not jobs and not plan.has_changes():
+            self._audio_check += 1                          # fertig: ein später Zwischenstand zählt nicht mehr
+            self._compared = music
+            if self._done:
+                self._look_for_orphans()
+                return False
+            self._jobs, self._files = found
+            self._thorough.set_sensitive(music)
+            if self._files is not None:
+                self._checking.set_label(
+                    "Alle Audiodateien im Netzwerk geprüft." if thorough or self._files.complete else
+                    "Mit der Dateiliste im Netzwerk verglichen. Zuletzt alles geprüft am "
+                    f"{'.'.join(reversed(self._files.checked[:10].split('-')))}.")
+            self._show_audio()
+            if music and self._files.due():
+                self._check_audio(thorough=True, aside=True)
+            elif all(self._with_audio()) and not self._jobs and not plan.has_changes():
                 self._look_for_orphans()                # alles auf dem gleichen Stand
             return False
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _show_audio(self):
+        """Anzahl und Größe der gefundenen Dateien zeigen; ob der Platz reicht, kommt gleich nach."""
+        jobs = self._chosen_jobs()
+        for row, on, up in zip((self._down, self._up), self._with_audio(), (False, True)):
+            music = [job for job in jobs if job.upload == up and not job.cover]
+            images = [job for job in jobs if job.upload == up and job.cover]
+            texts = [] if not on else [_size(sum(job.size for job in music)) if music else "alle vorhanden"]
+            if images:
+                texts.append(f"{len(images)} Cover ({_size(sum(job.size for job in images))})")
+            row.set_note(", dazu ".join(texts) or AUDIO_NOTES[up])
+            row.set_count(len(music) if on else None)
+        self._update_button(len(jobs))
+        self._room_check += 1
+        check = self._room_check
+
+        def work():
+            room = netsync.check_room(jobs)
+            GLib.idle_add(lambda: check == self._room_check and self._show_room(*room) and False,
+                          priority=GLib.PRIORITY_DEFAULT)
+        threading.Thread(target=work, daemon=True).start()
+
     def _show_room(self, same, short):
         """Warnen, wenn der Audio-Ordner auf der eigenen Platte liegt oder der Platz nicht reicht."""
+        self._room_check += 1                               # ein noch laufender Vergleich gilt nicht mehr
         lines = []
         if same:
             lines.append(f"Der Audio-Ordner im Netzwerk („{same}“) liegt auf demselben Laufwerk wie der Basis-Pfad. Ist die "
@@ -363,19 +429,38 @@ class NetWindow(SyncShell):
         self.grow()
         pulse = GLib.timeout_add(150, lambda: self._progress.pulse() or True)
 
-        def done(result):
+        jobs = self._chosen_jobs() if self._jobs is not None else None
+        self._audio_check += 1                              # nebenbei prüfen: nach dem Abgleich
+        self._check_row.set_visible(False)
+
+        def applied(text):
+            if text is not None and jobs is None:           # schneller geklickt als verglichen
+                self._progress.set_text("Vergleiche die Audiodateien …")
+                threading.Thread(target=compare, args=(text,), daemon=True).start()
+            else:
+                finish(text, jobs)
+
+        def compare(text):
+            found = self._audio_jobs(self._plan, any(self._with_audio()))
+            GLib.idle_add(compared, text, found, priority=GLib.PRIORITY_DEFAULT)
+
+        def compared(text, found):
+            self._jobs, self._files = found
+            finish(text, self._chosen_jobs())
+            return False
+
+        def finish(text, jobs):
             GLib.source_remove(pulse)
             self._cancel_button.set_sensitive(True)
-            self._applied(result)
-        self._on_apply(self._plan, self._with_audio(), self._progress.set_text, done)
+            self._running = False
+            if text is None:                                # abgebrochen, der Grund steht schon da
+                self.close()
+            else:
+                self._copy(text, jobs)
+        self._on_apply(self._plan, self._progress.set_text, applied)
 
-    def _applied(self, result):
-        """Der gemeinsame Stand ist geschrieben (result: (Text, Kopieraufträge)) oder nicht (None)."""
-        self._running = False
-        if result is None:
-            self.close()
-            return
-        text, jobs = result
+    def _copy(self, text, jobs):
+        """Der gemeinsame Stand ist geschrieben, jetzt die Dateien."""
         self._text(self._effects, text)
         self._conflicts.show_text("")
         if not jobs:
@@ -385,13 +470,13 @@ class NetWindow(SyncShell):
         self._text(self._audio_label, f"Kopiere {len(jobs)} Datei(en) …")
 
         def work():
-            copied = netsync.copy_audio(jobs, self._on_progress, self._cancel.is_set)
+            copied = netsync.copy_audio(jobs, self._on_progress, self._cancel.is_set, self._files)
             GLib.idle_add(self._finish, text, copied, priority=GLib.PRIORITY_DEFAULT)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _finish(self, text, copied=None):
-        self._running = False
+        self._running, self._done = False, True
         self._show_room("", [])
         problems = copied.problems if copied else []
         if copied and self._on_copied:
@@ -413,5 +498,8 @@ class NetWindow(SyncShell):
         self._progress.set_visible(False)
         if (all(self._with_audio()) and not problems and not (copied and copied.skipped)
                 and not self._cancel.is_set()):
-            self._look_for_orphans()
+            if self._files is not None and self._files.due():
+                self._check_audio(thorough=True, aside=True)
+            else:
+                self._look_for_orphans()
         return False
