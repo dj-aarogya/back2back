@@ -40,6 +40,19 @@ class Steady(unittest.TestCase):
         true = np.cumsum(gaps)
         self.assertLess(np.abs(np.array(beatsync.smoothed(true.tolist())) - true).max(), 0.001)
 
+    def test_looped(self):
+        grid = {"bpm": 120.0, "offset": 0.1}
+        for length, beats in ((2.0, 4), (1.992, 4), (0.252, 0.5), (0.75, 1.5), (0.0625, 0.125)):
+            own, found = beatsync.looped(grid, (4.1, 4.1 + length), 4.2)
+            self.assertEqual(found, beats)
+            self.assertAlmostEqual(beatsync.beat_phase(own, 4.1), 8)
+            self.assertAlmostEqual(beatsync.beat_phase(own, 4.1 + length), 8 + beats)
+        self.assertIsNone(beatsync.looped(grid, (4.1, 4.78), 4.2)[1])
+        self.assertEqual(beatsync.looped(grid, (4.1, 6.1), 3.0), (grid, 0))       # noch davor
+        self.assertEqual(beatsync.looped(grid, None, 3.0), (grid, 0))
+        for jumps, step in (((0, 0), 1), ((4, 2), 1), ((1, 0.5), 0.5), ((0, 1.5), 0.5), ((0.25, 4), 0.25)):
+            self.assertEqual(beatsync.seam_step(*jumps), step)
+
     def test_cached_and_constant(self):
         constant = {"bpm": 120.0, "offset": 0.1}
         self.assertIs(beatsync.steady(constant), constant)

@@ -61,6 +61,11 @@ class Stretcher:
         """Samples am Eingang, die noch nicht dran waren."""
         return self._in - self._wanted(self._out)
 
+    @property
+    def left(self):
+        """So viele Samples kommen noch heraus, bis alles gespielt ist, was schon da ist (mit dem jeweiligen Tempo)."""
+        return self._due(self._in) - self._out
+
     def set_rate(self, rate):
         """Neues Tempo ab dem nächsten Sample am Eingang; was schon da ist, läuft noch mit dem bisherigen."""
         start, out, old = self._plan[-1]

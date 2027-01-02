@@ -77,6 +77,32 @@ def smoothed(beats):
     return beats if np.any(np.diff(result) <= 0) else result.tolist()
 
 
+def looped(grid, loop, t):
+    """(Raster, Beats) für ein Deck an der Stelle t, das vielleicht in der Schleife `loop` = (Anfang, Ende) läuft.
+
+    Darin zählt ihre eigene Länge als glatte Zahl von Beats: Liegt das Ende ein paar ms neben dem Raster, rutschte der
+    Takt sonst mit jedem Durchlauf weiter, und Sync zöge jedes Mal nach. Beats: Länge der Schleife, 0 ohne
+    Schleife; None, wenn sie zu keinem Takt passt (der Versatz sagt dann nichts)."""
+    grid = steady(grid)
+    if not grid or not loop or not loop[0] - 0.001 <= t <= 2 * loop[1] - loop[0]:
+        return grid, 0
+    start, end = loop
+    first = beat_phase(grid, start)
+    length = beat_phase(grid, end) - first
+    for step in (1.0, 0.5, 0.25, 0.125):
+        count = round(length / step) * step
+        if count and abs(length - count) <= max(0.1 * step, 0.01 * count):
+            bpm = 60.0 * count / (end - start)
+            return {"bpm": bpm, "offset": start - first * 60.0 / bpm}, count
+    return grid, None
+
+
+def seam_step(*jumps):
+    """Kleinster gewollter Abstand für phase_error, wenn die Phase an den Nähten um so viele Beats springt: 1 (ganze
+    Beats), bei einer Schleife von 1/2 oder 1 1/2 Beats 0.5 …"""
+    return next((step for step in (1.0, 0.5, 0.25, 0.125) if all(abs(wrap(jump, step)) < 1e-6 for jump in jumps)), 0.0625)
+
+
 def beat_phase(grid, t):
     """Beat-Phase zur Zeit t (Sekunden im Track); vor dem ersten und nach dem letzten Beat eines
     dynamischen Rasters mit dem Abstand der äußeren Beats weitergerechnet."""
@@ -143,15 +169,15 @@ def matched_rate(bpm, master_bpm, k):
     return master_bpm * k / bpm
 
 
-def _wrap(x):
-    """Auf den Bereich [-0.5, 0.5) bringen (Abstand zum nächsten ganzen Beat)."""
-    return (x + 0.5) % 1.0 - 0.5
+def wrap(x, step=1.0):
+    """Abstand zum nächsten Vielfachen von `step`, −step/2 bis step/2 (1 = ganze Beats)."""
+    return (x + step / 2) % step - step / 2
 
 
-def phase_error(grid, position, master_grid, master_position, k=1.0):
+def phase_error(grid, position, master_grid, master_position, k=1.0, step=1.0):
     """Wie weit das Deck den Beats des Masters voraus ist, in Beats des Decks (−0.5 bis 0.5;
-    negativ: hinterher)."""
-    return _wrap(beat_phase(grid, position) - beat_phase(master_grid, master_position) * k)
+    negativ: hinterher). step: siehe seam_step."""
+    return wrap(beat_phase(grid, position) - beat_phase(master_grid, master_position) * k, step)
 
 
 def aligned_position(grid, position, master_grid, master_position, k=1.0):
