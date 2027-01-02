@@ -152,6 +152,14 @@ class SyncWindow(SyncShell):
         self._preview = busy.Preview(self._prepare, self._show, self._wait)
         self._refresh = self._preview.refresh           # nach geänderten Optionen neu rechnen
 
+    @property
+    def direction(self):
+        return self._direction.direction
+
+    def light(self, on):
+        if self._direction is not None:
+            self._direction.light(on)
+
     def prepare(self, then):
         """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
         self._preview.open(self, "Vorschau berechnen", then)
@@ -699,6 +707,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                                 rekordbox=rekordbox,
                                 existing_playlists=existing_playlists(kind) if existing_playlists else None,
                                 open_sources=open_sources, direction=direction)
+
+            window.stamp = mtime
 
             def ready(error):
                 if error is not None:

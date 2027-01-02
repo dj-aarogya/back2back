@@ -93,6 +93,7 @@ DECK_SMALLEST = 120                     # … und mindestens so hoch, auch auf k
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
 DATE_SOURCES = autolists.FORMAT_SOURCES
 UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nicht digitalisiert“
+SWITCH_MS = 250                         # so lange gleitet ein Schalter höchstens
 FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
 # Wo Listen der Seitenleiste angehakt sein können: (Einstellung mit den Häkchen, Name)
 LIST_USERS = (("mixxx_marks", "Mixxx"), ("traktor_marks", "Traktor"), ("navidrome_marks", "Navidrome"),
@@ -922,6 +923,12 @@ def on_activate(app):
                 pass
         dialog.choose(win, None, chosen)
 
+    def traktor_card():
+        """Karte „Zu Traktor schicken“ mit den gemerkten Schaltern."""
+        saved = mixxxdialog.saved_options(settings, mixxxdialog.traktor_side())
+        return synccards.direction_card("Traktor", traktor_direction,
+                                        (saved["data_push"], saved["create"], saved["playlists_export"]))
+
     def start_sync(kind, path=None, auto=False, into=None):
         def existing_playlists(kind):
             folder = sl.import_folder(kind)
@@ -937,7 +944,7 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
                          on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources,
-                         direction=synccards.direction_card("Traktor", traktor_direction) if kind == "traktor" else None,
+                         direction=traktor_card() if kind == "traktor" else None,
                          into=into)
 
     def start_discogs():
@@ -1309,10 +1316,22 @@ def on_activate(app):
 
     def traktor_direction(window, both):
         """Schalter im Kopf von „Zu Traktor schicken“: tauscht den Inhalt des Fensters."""
+        if window._content.both_ways == both:
+            return                                              # der Schalter zieht nur nach
         settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
         schedule_save()
-        window.leave()
-        start_traktor(into=window)
+        path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
+        page = window.page(both, os.path.getmtime(path) if path else None)
+        if page is not None:
+            page.show_in(window)
+            return
+        window.leave(both, "Lese die Traktor-Sammlung …")
+
+        def read():
+            if window.get_mapped():
+                start_traktor(into=window)
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(SWITCH_MS, read)                       # erst den Schalter zu Ende gleiten lassen
 
     def start_traktor(into=None):
         """into: schon offenes Abgleich-Fenster, das den neuen Inhalt übernimmt."""

@@ -239,6 +239,11 @@ class MixxxOptions(Gtk.Box):
         self._import_touched |= not self._setting
         self._on_change()
 
+    def light(self, on):
+        """Die Zeilen von „Zu … schicken“ blass zeigen (on: wieder normal)."""
+        for row in (self._push, self._create, self._playlists):
+            row.set_sensitive(on)
+
     def set_base_folder(self, folder):
         """Der Basis-Pfad wurde (in den Einstellungen) geändert: Vorgabe für unbekannte Tracks
         anpassen, solange der Nutzer sie hier nicht selbst gewählt hat."""
@@ -308,6 +313,8 @@ class MixxxWindow(SyncShell):
     Playlists im Format von mixxxsync.plan. on_direction(Fenster, beide?): Die Karte „Zu … schicken“ bekommt einen
     Schalter; aus heißt nur holen. open_sources(Fenster, danach): Einstellungen auf der Seite „Quellen“."""
 
+    both_ways = True
+
     def __init__(self, parent, library, make_tree, playlists_of, mdata, base, settings, on_apply, is_running,
                  existing_import=None, side=MIXXX, on_direction=None, on_stored=None, open_sources=None):
         n = side.name
@@ -326,7 +333,7 @@ class MixxxWindow(SyncShell):
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
         self._summary = label("", "dim-label", tooltip_text=f"{side.source_label}: {mdata.path}")
         box.append(self._summary)
-        self._box, self.spare_lines = box, 4
+        self._box, self.spare_lines, self.stamp = box, 4, getattr(mdata, "mtime", None)
 
         self._running = Hint("Erneut prüfen", lambda: self._refresh(), warning=True)
         box.append(self._running)
@@ -366,6 +373,9 @@ class MixxxWindow(SyncShell):
         self.set_child(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                           propagate_natural_height=True,
                                           max_content_height=_available_height(parent, 120)))
+
+    def light(self, on):
+        self._opts.light(on)
 
     def prepare(self, then):
         """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""

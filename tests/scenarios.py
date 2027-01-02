@@ -1084,24 +1084,37 @@ def traktor_direction(app):
     yield lambda: sync.get_height() > 100
     shown = lambda: [w for w in Gtk.Window.list_toplevels() if w.get_mapped() and w is not main]
     sizes = [(sync.get_width(), sync.get_height())]
+    pages = []
     for both in (True, False, True):
-        content = sync._content
+        content, before = sync._content, _rows_of(sync)
         _direction(sync).set_active(both)
-        assert not content._apply_button.get_sensitive()
+        if pages:
+            assert sync._content in (pages[0], sync) and not busy.running()     # schon gelesen: sofort da
+        else:
+            assert "Lese" in content._summary.get_text() and not content._apply_button.get_sensitive()
+            assert before == [False] * 3 and _rows_of(sync) == [True] * 3       # schon zu sehen, bevor gelesen ist
         while sync._content is content:                             # durchgehend genau dieses eine Fenster
             assert shown() == [sync], shown()
             yield lambda: True
         assert type(sync._content).__name__ == ("MixxxWindow" if both else "SyncWindow")
+        pages += [sync._content] if both and not pages else []
         t0 = time.time()
         yield lambda: time.time() - t0 > 0.5
-        assert shown() == [sync] and _direction(sync).get_active() is both
+        assert shown() == [sync] and _direction(sync).get_active() is both and _rows_of(sync) == [both] * 3
+        assert sync._content._apply_button.get_sensitive() and "Lese" not in sync._content._summary.get_text()
         sizes.append((sync.get_width(), sync.get_height()))
     assert len(set(sizes)) == 1, sizes
     assert len(app.objects("MixxxWindow")) <= 2, app.objects("MixxxWindow")
     content = sync._content
     content._opts._push.set_active(False)                           # der Inhalt rechnet auch hier weiter
     yield lambda: not content._preview.running and content._plan.held
-    content.close()
+    content._opts._push.set_active(True)
+    _direction(sync).set_active(False)
+    nml = app.path("collection.nml")
+    os.utime(nml, (time.time() + 10, time.time() + 10))             # inzwischen geändert: neu lesen
+    _direction(sync).set_active(True)
+    yield lambda: sync._content.both_ways and sync._content is not content
+    sync._content.close()
     yield lambda: not shown()
     main.activate_action("menu.sync_traktor", None)
     both = yield lambda: app.window("MixxxWindow")
@@ -1109,6 +1122,20 @@ def traktor_direction(app):
     both.close()
     yield lambda: not busy.running()
     assert not shown()
+
+
+def _rows_of(window):
+    """Sind die Zeilen der Karte „Zu … schicken“ bedienbar gezeigt?"""
+    content = window._content
+    if content.both_ways:
+        rows = content._opts._push, content._opts._create, content._opts._playlists
+    else:
+        rows = []
+        part = content._direction.get_first_child().get_next_sibling()
+        while part is not None:
+            rows.append(part)
+            part = part.get_next_sibling()
+    return [row.get_sensitive() for row in rows]
 
 
 def _direction(window):

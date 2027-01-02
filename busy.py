@@ -209,6 +209,11 @@ class Preview:
         """Fenster zu: Ergebnisse nicht mehr zeigen."""
         self._closed = True
 
+    def resume(self):
+        """Nach close() doch wieder: neu rechnen und zeigen."""
+        self._closed = False
+        self.refresh()
+
     def refresh(self):
         if self._closed:
             return

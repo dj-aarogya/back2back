@@ -106,18 +106,22 @@ class Hint(Gtk.Box):
         return self._label.get_label()
 
 
-def direction_card(name, on_switch):
+def direction_card(name, on_switch, states=(True, True, True)):
     """Karte „Zu … schicken“ in einem Fenster, das nur holt: Der Schalter im Kopf wechselt zum Abgleich in beide
     Richtungen; on_switch(Fenster, beide Richtungen?). Die Zeilen sind dieselben wie dort, nur blass: So bleibt die
-    Karte beim Umschalten gleich hoch."""
+    Karte beim Umschalten gleich hoch. states: die gemerkten Schalter der Zeilen; light(an) zeigt sie."""
     switch = Gtk.Switch(active=False, tooltip_text=f"Ausgeschaltet bleibt {name}, wie es ist")
     rows = [Row("Track-Daten", "BPM, Tonart, Bewertung, Farbe, Cues", False),
             Row("Neue Tracks", f"die {name} noch nicht kennt", False),
             Row("Meine Playlists", "in beide Richtungen", False, extra=Gtk.MenuButton(label="Auswählen …"))]
-    for row in rows:
-        row.set_sensitive(False)
     box = card(SEND, f"Zu {name} schicken", *rows, switch=switch)
-    box.direction = switch
+
+    def light(on):
+        for row, state in zip(rows, states):
+            row.set_sensitive(on)
+            row.set_active(on and state)
+    light(False)
+    box.direction, box.light = switch, light
     switch.connect("notify::active", lambda s, _p: on_switch(box.get_root(), s.get_active()))
     return box
 
@@ -128,47 +132,74 @@ class SyncShell(Gtk.Window):
 
     Erwartet _box (Inhalt, zuletzt die Zeile mit den Knöpfen), _apply_button und _preview (busy.Preview)."""
 
+    both_ways = False
     spare_lines = 0                                     # Platz für so viele Zeilen Hinweise (_effects) freihalten
 
     def __init__(self, **props):
         super().__init__(**props)
         self.shell = self                               # das Fenster, in dem der Inhalt steht
         self._content = self                            # im sichtbaren Fenster: wessen Inhalt es zeigt
+        self._frame = 0                                 # dort auch: Höhe der Titelleiste, falls es sie selbst zeichnet
+        self._pages = {}                                # dort auch: {beide Richtungen?: der Inhalt dafür}
+        self._page, self._left_text, self.stamp = None, "", None    # stamp: Änderungszeit der gelesenen Datei
 
-    def leave(self):
-        """Der Inhalt wird gleich ersetzt: nichts mehr annehmen außer „Abbrechen“."""
+    def light(self, on):
+        """Die Karte „Zu … schicken“ ein- oder ausgeschaltet zeigen, noch bevor der neue Inhalt da ist."""
+
+    def _accept(self, on):
+        """Eingaben annehmen? „Abbrechen“ geht immer."""
+        part = self._box.get_first_child()
+        while part is not None and part.get_next_sibling() is not None:
+            part.set_can_target(on)
+            part.set_can_focus(on)
+            part = part.get_next_sibling()
+
+    def leave(self, both, text):
+        """Gleich kommt der Inhalt für die andere Richtung (both: beide): Das sieht man sofort, text sagt, was läuft."""
         content = self.shell._content
         content._preview.close()
         content._apply_button.set_sensitive(False)
-        part = content._box.get_first_child()
-        while part is not None and part.get_next_sibling() is not None:
-            part.set_can_target(False)
-            part.set_can_focus(False)
-            part = part.get_next_sibling()
+        content._accept(False)
+        content.light(both)
+        content._left_text = content._summary.get_label()
+        content._summary.set_label(text)
+
+    def page(self, both, stamp):
+        """Der Inhalt für diese Richtung, wenn er schon einmal zu sehen war und die Datei noch dieselbe ist, sonst None."""
+        page = self.shell._pages.get(both)
+        return page if page is not None and page.stamp == stamp else None
 
     def show_in(self, other):
         """Den Inhalt im schon offenen Fenster other zeigen. Es behält Ort und Größe, höher wird es nur, wenn sonst
-        etwas fehlte. Ist es inzwischen zu, bleibt es dabei."""
+        etwas fehlte. Ist es inzwischen zu, bleibt es dabei. Der bisherige Inhalt bleibt für den Rückweg erhalten."""
         shell = other.shell
         if not shell.get_mapped():
             self.destroy()
             return
         width, height = shell.get_width(), shell.get_height()
-        frame = height - shell.get_child().get_height()
-        before, content = shell._content, self.get_child()
-        self.set_child(None)
+        shell._frame = height - shell.get_child().get_height()
+        before = shell._content
+        before._page = shell.get_child()
+        shell._pages[before.both_ways] = before
+        again = self._page is not None                  # war schon zu sehen
+        content = self._page if again else self.get_child()
+        if not again and self is not shell:
+            self.set_child(None)
+            shell.connect("destroy", lambda _w: self.destroy())
         shell.set_child(content)
-        shell.set_title(self.get_title())
         shell.set_default_widget(self._apply_button)
         self.shell, shell._content = shell, self
-        if before is not shell:
-            before.destroy()
-        shell.connect("destroy", lambda _w: self.destroy())
-        shell.set_default_size(width, max(height, self._needed(frame)))
+        if again:
+            self._accept(True)
+            self.light(self.both_ways)
+            self._summary.set_label(self._left_text)
+            self.direction.set_active(self.both_ways)   # er steht noch so, wie man weggeschaltet hat
+            self._preview.resume()                      # Optionen und Mediathek können anders sein als vorhin
+        shell.set_default_size(width, max(height, self._needed()))
 
-    def _needed(self, frame=None):
+    def _needed(self):
         """Nötige Höhe des Inhalts samt Platz für spare_lines Zeilen Hinweise: So springt das Fenster nicht, wenn
-        beim Umschalten welche kommen und gehen. frame: Höhe der Titelleiste, falls das Fenster sie selbst zeichnet."""
+        beim Umschalten welche kommen und gehen."""
         width = self.shell.get_width() or self.shell.get_default_size()[0]
         height = self._box.measure(Gtk.Orientation.VERTICAL, width)[1]
         if self.spare_lines:
@@ -178,9 +209,9 @@ class SyncShell(Gtk.Window):
         child = self.shell.get_child()
         if isinstance(child, Gtk.ScrolledWindow) and child.get_max_content_height() > 0:
             height = min(height, child.get_max_content_height())        # sonst höher als der Bildschirm
-        if frame is None:
-            frame = self.shell.get_height() - child.get_height() if self.shell.get_mapped() else 0
-        return height + frame
+        if self.shell.get_mapped() and child.get_height():      # 0: eben erst eingesetzt, noch ohne Maße
+            self.shell._frame = self.shell.get_height() - child.get_height()
+        return height + self.shell._frame
 
     def present(self):
         if self.spare_lines and not self.get_mapped():
