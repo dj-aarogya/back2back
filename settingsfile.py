@@ -112,6 +112,8 @@ GROUPS = (
         "sync_discogs_create": _flag, "mp3_offset_ms": _number(0, 1000),
         "mixxx_autosync": lambda v: isinstance(v, bool) or v == "ask", "rekordbox_auto": _AUTO, "traktor_auto": _AUTO, "itunes_auto": _AUTO,
         "navidrome_auto": _choice("off", "start", "changes"), "navidrome_scan": _flag, "navidrome_ratings": _flag,
+        "navidrome_ratings_pull": _flag, "navidrome_ratings_push": _flag, "navidrome_playlists": _flag,
+        "tidal_pull": _flag, "tidal_push": _flag, "net_audio_down": _flag, "net_audio_up": _flag,
         "navidrome_import": _flag, "tidal_wishlist": _flag, "net_audio_sync": _flag, "net_prefer": _text,
         "export_copy": _flag, "export_sync": _flag, "itunes_export_auto": _flag}),
     ("deck", "Decks", "Laden, Raster, Loops, Ansicht", {

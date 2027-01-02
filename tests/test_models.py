@@ -82,6 +82,16 @@ class Network(unittest.TestCase):
         self.assertEqual(plan(), {})
         self.assertEqual(plan((False, True)), {1: (False, 2)})
 
+    def test_navidrome_one_direction(self):
+        """Was wegen einer ausgeschalteten Richtung liegen bleibt, ist beim nächsten Mal wieder dabei."""
+        states = {"s": {"starred": "x", "userRating": 3}}       # dort: Favorit gesetzt; hier: Sterne geändert
+        plan = lambda base, **how: navidromeapi.plan_ratings({1: (False, 4)}, {1: "s"}, states, base, **how)
+        self.assertEqual(plan({1: (False, 3)}), ({1: (True, 4)}, {}, {"s": 4}, {1: (True, 4)}))
+        self.assertEqual(plan({1: (False, 3)}, pull=False), ({}, {}, {"s": 4}, {1: (False, 4)}))
+        here, star, rate, base = plan({1: (False, 3)}, push=False)
+        self.assertEqual((here, star, rate, base), ({1: (True, 4)}, {}, {}, {1: (True, 3)}))
+        self.assertEqual(navidromeapi.plan_ratings({1: (True, 4)}, {1: "s"}, states, base)[2], {"s": 4})
+
     def test_prepared(self):
         """▥ ▼ in der Tabelle: meldet sich beim Zuweisen und auf Zuruf nach Änderungen in der Liste."""
         track, seen = Track(1, cues=[Cue("cue", 0, 1.0)]), []

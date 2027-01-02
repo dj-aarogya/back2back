@@ -27,6 +27,7 @@ import shutil
 import time
 import unicodedata
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import beatgrid
@@ -39,6 +40,9 @@ STATE_FILE = "back2back-netz.json"
 LOCK_FILE = "sperre.json"
 BACKUP_FOLDER = "sicherungen"
 REMOVED_FOLDER = "entfernt"
+LIST_FILE = "back2back-dateien.json"     # im Audio-Ordner, siehe FileList
+LIST_DAYS = 30                           # so lange gilt die Dateiliste, ohne dass alles durchgesehen wird
+READERS = 8                              # so viele Ordner der Freigabe auf einmal lesen: Das meiste ist Warten
 LOCK_STALE = 15 * 60                     # Sekunden; ältere Sperren gelten als verwaist
 FORMAT = 1
 
@@ -62,6 +66,7 @@ SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
                    "sync_rekordbox", "sync_rekordbox_modes",
                    "sync_traktor", "sync_traktor_modes", "sync_traktor_both")
+WRITE_BUFFER = 1 << 20                   # Bytes je Schreibvorgang: In kleinen Stücken dauert es übers Netz Minuten
 AUDIO_SLACK = 2.0                        # Sekunden Unterschied in der Änderungszeit, die nicht zählen
 
 
@@ -72,6 +77,90 @@ def device_name(settings=None):
 
 def now_text():
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+# ---------- Namen auf der Freigabe ----------
+# Windows-Freigaben (SMB) lehnen diese Zeichen in Namen ab. Dort heißt die Datei mit ähnlich aussehenden Zeichen; im
+# gemeinsamen Stand und auf den Geräten bleibt der Name, wie er ist.
+SHARE_CHARS = str.maketrans({":": "\ua789", "|": "\u01c0", '"': "\u2033", "?": "\uff1f", "*": "\uff0a", "<": "\u2039",
+                             ">": "\u203a", "\\": "\uff3c", **{chr(i): "_" for i in range(32)}})
+SHARE_ENDS = {".": "\u2024", " ": "\u2420"}             # am Ende eines Namens verschluckt Windows sie
+
+
+def share_name(name):
+    """Der Name einer Datei oder eines Ordners, wie ihn jede Freigabe annimmt."""
+    name = name.translate(SHARE_CHARS)
+    return name[:-1] + SHARE_ENDS[name[-1]] if name[-1:] in SHARE_ENDS else name
+
+
+def _share_rel(loc):
+    return "/".join(map(share_name, loc["rel"].split("/"))) if _is_rel(loc) else None
+
+
+def share_path(root, rel, exists=os.path.lexists):
+    """Pfad zu rel im Audio-Ordner im Netzwerk. Ein Name, der dort schon unverändert liegt (die Freigabe nimmt ihn an),
+    bleibt, solange es den angepassten nicht gibt."""
+    path = root
+    for part in rel.split("/"):
+        safe = os.path.join(path, share_name(part))
+        plain = os.path.join(path, part)
+        path = plain if safe == plain or not exists(safe) and exists(plain) else safe
+    return path
+
+
+class Listing:
+    """os.stat für viele Dateien: liest jeden Ordner einmal, statt die Freigabe nach jeder Datei einzeln zu fragen."""
+
+    def __init__(self):
+        self._folders = {}                              # Ordner -> ({Name: stat}, {Name zum Vergleichen}) oder None
+
+    def _read(self, folder):
+        if folder not in self._folders:
+            found = {}
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        try:
+                            found[entry.name] = entry.stat()
+                        except OSError:                 # z. B. ein Verweis ins Leere
+                            pass
+                self._folders[folder] = found, {_name_key(name) for name in found}
+            except (FileNotFoundError, NotADirectoryError):
+                self._folders[folder] = {}, set()
+            except OSError:                             # nicht lesbar: doch einzeln fragen
+                self._folders[folder] = None
+        return self._folders[folder]
+
+    def read_all(self, folders, progress=None, cancelled=None):
+        """Viele Ordner gleichzeitig lesen; danach antwortet stat() ohne Wartezeit."""
+        folders = [f for f in dict.fromkeys(folders) if f not in self._folders]
+        count = [0]
+
+        def read(folder):
+            if not (cancelled and cancelled()):
+                self._read(folder)
+                count[0] += 1
+                if progress:
+                    progress(count[0], len(folders))
+        with ThreadPoolExecutor(READERS, "freigabe") as pool:
+            list(pool.map(read, folders))
+
+    def stat(self, path):
+        """Wie os.stat, None statt eines Fehlers."""
+        folder, name = os.path.split(path)
+        known = self._read(folder)
+        if known is not None:
+            if name in known[0]:
+                return known[0][name]
+            if _name_key(name) not in known[1] and share_name(name) == name:
+                return None
+        try:                                            # andere Schreibweise, oder ein Name, den die Freigabe anders zeigt
+            return os.stat(path)
+        except OSError:
+            return None
+
+    def exists(self, path):
+        return self.stat(path) is not None
 
 
 # ---------- Pfade ----------
@@ -118,9 +207,9 @@ def local_path(loc, base, net_audio=""):
     if not loc:
         return ""
     if "rel" in loc:
-        parts = loc["rel"].split("/")
-        root = base or net_audio
-        return os.path.join(root, *parts) if root else ""
+        if base:
+            return os.path.join(base, *loc["rel"].split("/"))
+        return share_path(net_audio, loc["rel"]) if net_audio else ""
     return loc.get("abs", "")
 
 
@@ -166,6 +255,7 @@ def local_state(library, playlist_nodes, settings, base, net_audio=""):
     if not shared.get("source_groups"):                   # noch nichts gewählt: der Stand der anderen Geräte gilt
         shared.pop("source_groups", None)
     return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
+            "on_share": not base,                         # Orte tragen die Namen von der Freigabe
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
             "settings": shared}
 
@@ -181,7 +271,7 @@ def read_json(path):
 
 def write_json(path, data):
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(tmp, "w", encoding="utf-8", buffering=WRITE_BUFFER) as fh:
         json.dump(data, fh, ensure_ascii=False)
     replace_file(tmp, path)
 
@@ -294,6 +384,11 @@ def plan(local, remote, base, prefer="ours"):
     ours_all, theirs_all = local.get("tracks", {}), remote.get("tracks", {})
     for uid in set(ours_all) | set(theirs_all):
         ours, theirs, old = ours_all.get(uid), theirs_all.get(uid), base_tracks.get(uid)
+        if ours is not None and local.get("on_share") and _is_rel(ours.get("loc")):
+            for known in (theirs, old):                  # dort nur anders geschrieben: nicht umbenannt
+                if known is not None and _share_rel(known.get("loc")) == ours["loc"]["rel"]:
+                    ours = dict(ours, loc=known["loc"])
+                    break
         if ours is not None and theirs is not None:
             record, pull, push = {}, {}, {}
             for name in TRACK_FIELDS:
@@ -395,34 +490,137 @@ class AudioJob:
     upload: bool
     size: int
     cover: bool = False                                 # Bild der eigenen Ablage
+    rel: str = ""                                       # Eintrag in der Dateiliste
 
 
-def audio_plan(records, base, net_audio):
-    """Kopieraufträge für alle Tracks mit relativem Pfad (records: uid -> Track-Eintrag)."""
+def _same(size, mtime, other_size, other_mtime):
+    return size == other_size and abs(mtime - other_mtime) <= AUDIO_SLACK
+
+
+class FileList:
+    """Die Dateiliste im Audio-Ordner im Netzwerk: {Pfad wie im gemeinsamen Stand: [Größe, Änderungszeit]}, None für ein
+    cover.png, das es nicht gibt. Sie erspart dem Vergleich, die ganze Freigabe durchzusehen. Geglaubt wird ihr nur, wo sie
+    zur eigenen Datei passt; alles andere wird nachgesehen (audio_plan). Eine veraltete Liste kostet also Zeit, aber keine
+    Datei. Was jemand direkt auf der Freigabe löscht oder ersetzt, findet erst die gründliche Prüfung."""
+
+    def __init__(self, net_audio):
+        self._path = os.path.join(net_audio, LIST_FILE)
+        self._changes = {}
+        self.complete = False                           # gerade alles geprüft?
+        self._load()
+
+    def _load(self):
+        data = read_json(self._path) or {}
+        files = data.get("files")
+        self.files = files if isinstance(files, dict) else {}
+        self.checked = data.get("checked") if self.files and isinstance(data.get("checked"), str) else ""
+
+    def agrees(self, rel, found, cover):
+        """Passt der Eintrag zur eigenen Datei (found: os.stat oder None)?"""
+        entry = self.files.get(rel, MISSING)
+        if found is None:
+            return cover and entry is None
+        try:
+            return entry not in (None, MISSING) and _same(found.st_size, found.st_mtime, *entry)
+        except (TypeError, ValueError):                 # unbrauchbarer Eintrag
+            return False
+
+    def put(self, rel, found):
+        entry = [found.st_size, round(found.st_mtime, 2)] if found is not None else None
+        if self.files.get(rel, MISSING) != entry:
+            self.files[rel] = self._changes[rel] = entry
+
+    def save(self, wanted=None, checked=""):
+        """Die eigenen Änderungen in den jetzigen Stand der Datei eintragen: Ein anderes Gerät kann sie inzwischen ergänzt
+        haben. wanted: nur diese Einträge behalten. checked: Zeitpunkt, wenn gerade alles geprüft wurde."""
+        changes, checked = self._changes, max(checked, self.checked)
+        self._load()
+        before = len(self.files)
+        self.files.update(changes)
+        if wanted is not None:
+            self.files = {rel: entry for rel, entry in self.files.items() if rel in wanted}
+        newer = checked > self.checked
+        self.checked = max(checked, self.checked)
+        if changes or newer or len(self.files) != before:
+            try:
+                write_json(self._path, {"format": FORMAT, "checked": self.checked, "files": self.files})
+                self._changes = {}
+            except FileNotFoundError:                   # der Ordner entsteht erst beim Kopieren, dann noch einmal
+                pass
+            except OSError as err:                      # dann wird nächstes Mal mehr nachgesehen
+                print("Dateiliste im Netzwerk nicht gespeichert:", err)
+
+    def due(self):
+        """Ist die gründliche Prüfung wieder dran?"""
+        try:
+            age = datetime.datetime.now() - datetime.datetime.fromisoformat(self.checked)
+        except (ValueError, TypeError):
+            return True
+        return abs(age.days) >= LIST_DAYS
+
+
+def compare_audio(records, base, net_audio, thorough=False, progress=None, cancelled=None):
+    """(Kopieraufträge, FileList) nach der Dateiliste, thorough: nach allem, was wirklich auf der Freigabe liegt (so auch,
+    wenn es noch keine Liste gibt). None, wenn abgebrochen. progress(i, n): gelesene Ordner."""
+    files = FileList(net_audio)
+    thorough = files.complete = thorough or not files.checked
+    wanted = set()
+    jobs = audio_plan(records, base, net_audio, files, thorough, progress, cancelled, wanted)
+    if cancelled and cancelled():
+        return None
+    files.save(wanted, now_text() if thorough else "")
+    return jobs, files
+
+
+def audio_plan(records, base, net_audio, files=None, thorough=True, progress=None, cancelled=None, wanted=None):
+    """Kopieraufträge für alle Tracks mit relativem Pfad (records: uid -> Track-Eintrag). files: FileList; sie wird dabei
+    ergänzt. wanted: Menge, in die alle geprüften Pfade kommen."""
     jobs = []
     if not base or not net_audio:
         return jobs
-    seen = set()
+    names, targets = {}, set()                          # names: Pfad -> cover.png neben einer Datei?
     for record in records.values():
-        loc = record.get("loc") or {}
-        rel = loc.get("rel")
-        if not rel or rel in seen:
+        rel = (record.get("loc") or {}).get("rel")
+        if not rel or rel in names:
             continue
-        seen.add(rel)
-        parts = rel.split("/")
-        here, there = os.path.join(base, *parts), os.path.join(net_audio, *parts)
-        for a, b in ((here, there), (os.path.join(os.path.dirname(here), "cover.png"),
-                                     os.path.join(os.path.dirname(there), "cover.png"))):
-            job = _audio_job(a, b)
-            if job is not None and (job.source, job.target) not in seen:
-                seen.add((job.source, job.target))
-                jobs.append(job)
+        target = "/".join(map(share_name, rel.split("/")))
+        if target in targets:                           # zwei Dateien, dort derselbe Name: keine überschreiben
+            continue
+        targets.add(target)
+        names[rel] = False
+        names.setdefault(rel.rpartition("/")[0] + "/cover.png" if "/" in rel else "cover.png", True)
+    if wanted is not None:
+        wanted.update(names)
+    local, share, look = Listing(), Listing(), []
+    for rel, cover in names.items():
+        if cancelled and cancelled():
+            return jobs
+        here = os.path.join(base, *rel.split("/"))
+        found = local.stat(here)
+        if files is None or thorough or not files.agrees(rel, found, cover):
+            look.append((rel, here, found))
+    share.read_all((os.path.join(net_audio, *map(share_name, rel.split("/")[:-1])) for rel, _h, _f in look),
+                   progress, cancelled)
+    for rel, here, found in look:
+        if cancelled and cancelled():
+            return jobs
+        there = share_path(net_audio, rel, share.exists)
+        other = share.stat(there)
+        if files is not None:
+            files.put(rel, other)
+        job = _audio_job(here, there, found, other, rel)
+        if job is not None:
+            jobs.append(job)
     return jobs
+
+
+def _name_key(name):
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _path_key(path):
     """Zum Vergleichen: Netzlaufwerke ändern gern die Schreibweise von Umlauten oder Groß- und Kleinbuchstaben."""
-    return unicodedata.normalize("NFC", os.path.abspath(path)).casefold()
+    return _name_key(os.path.abspath(path))
 
 
 def find_orphans(records, net_audio, folder, suffixes):
@@ -519,24 +717,20 @@ def cover_plan(records, store, folder):
     return jobs
 
 
-def _audio_job(here, there):
+def _stat(path):
     try:
-        a = os.stat(here)
+        return os.stat(path)
     except OSError:
-        a = None
-    try:
-        b = os.stat(there)
-    except OSError:
-        b = None
-    if a and not b:
-        return AudioJob(here, there, True, a.st_size)
-    if b and not a:
-        return AudioJob(there, here, False, b.st_size)
-    if a and b and (a.st_size != b.st_size or abs(a.st_mtime - b.st_mtime) > AUDIO_SLACK):
-        if a.st_mtime >= b.st_mtime:
-            return AudioJob(here, there, True, a.st_size)
-        return AudioJob(there, here, False, b.st_size)
-    return None
+        return None
+
+
+def _audio_job(here, there, a, b, rel=""):
+    """a, b: os.stat der beiden Dateien oder None."""
+    if a and b and _same(a.st_size, a.st_mtime, b.st_size, b.st_mtime) or not a and not b:
+        return None
+    if a and (not b or a.st_mtime >= b.st_mtime):
+        return AudioJob(here, there, True, a.st_size, rel=rel)
+    return AudioJob(there, here, False, b.st_size, rel=rel)
 
 
 _FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
@@ -579,9 +773,18 @@ def check_room(jobs):
     return same, short
 
 
-def copy_audio(jobs, progress=None, cancelled=None):
+def _still_right(job):
+    """Die Aufträge können älter sein: Hat sich inzwischen auf einer Seite etwas getan, entscheidet der nächste Abgleich."""
+    here, there = (job.source, job.target) if job.upload else (job.target, job.source)
+    now = _audio_job(here, there, _stat(here), _stat(there))
+    if not os.path.exists(job.source):                  # das Kopieren meldet den Fehler
+        return True
+    return now is not None and now.upload == job.upload
+
+
+def copy_audio(jobs, progress=None, cancelled=None, files=None):
     """Führt die Kopieraufträge aus (erst in eine .teil-Datei, dann umbenennen). progress(i, n). Ist ein Laufwerk voll,
-    entfallen die übrigen Dateien in dieser Richtung. Gibt Copied zurück."""
+    entfallen die übrigen Dateien in dieser Richtung. files: FileList, die das Kopierte aufnimmt. Gibt Copied zurück."""
     problems, full, count, skipped = [], {}, 0, 0           # full: Richtung (upload) -> Ordner
     for i, job in enumerate(jobs):
         if cancelled and cancelled():
@@ -590,6 +793,8 @@ def copy_audio(jobs, progress=None, cancelled=None):
             skipped += 1
             continue
         tmp = job.target + ".teil"
+        if not _still_right(job):
+            continue
         try:
             os.makedirs(os.path.dirname(job.target), exist_ok=True)
             kept_time = copy_file(job.source, tmp)
@@ -598,6 +803,8 @@ def copy_audio(jobs, progress=None, cancelled=None):
                 st = os.stat(job.target)    # gälte die Kopie beim nächsten Mal als neuer
                 os.utime(job.source, ns=(st.st_atime_ns, st.st_mtime_ns))
             count += 1
+            if files is not None and job.rel:
+                files.put(job.rel, os.stat(job.target if job.upload else job.source))
         except OSError as err:
             try:
                 os.remove(tmp)                                  # Angefangenes belegte sonst weiter Platz
@@ -610,6 +817,8 @@ def copy_audio(jobs, progress=None, cancelled=None):
                 problems.append(f"{job.source}: {err}")
         if progress:
             progress(i + 1, len(jobs))
+    if files is not None:
+        files.save()
     return Copied(count, problems, list(full.values()), skipped)
 
 

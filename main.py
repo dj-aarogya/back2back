@@ -33,6 +33,7 @@ import shortcuts
 import matching
 import storage
 import suggest
+import synccards
 import syncdialog
 import merge3
 import mixxxdb
@@ -92,6 +93,7 @@ DECK_SMALLEST = 120                     # … und mindestens so hoch, auch auf k
 # (bei File-Exemplaren ohne Kaufdatum gilt das Datum, an dem der Track hinzugefügt wurde).
 DATE_SOURCES = autolists.FORMAT_SOURCES
 UNDIGITIZED_SOURCES = ("vinyl", "cd", "cassette")              # bekommen „Nicht digitalisiert“
+SWITCH_MS = 250                         # so lange gleitet ein Schalter höchstens
 FILE_CHECK_DELAY_MS = 2000                                      # Prüfung der Dateien nach Änderungen
 # Wo Listen der Seitenleiste angehakt sein können: (Einstellung mit den Häkchen, Name)
 LIST_USERS = (("mixxx_marks", "Mixxx"), ("traktor_marks", "Traktor"), ("navidrome_marks", "Navidrome"),
@@ -921,7 +923,13 @@ def on_activate(app):
                 pass
         dialog.choose(win, None, chosen)
 
-    def start_sync(kind, path=None, auto=False):
+    def traktor_card():
+        """Karte „Zu Traktor schicken“ mit den gemerkten Schaltern."""
+        saved = mixxxdialog.saved_options(settings, mixxxdialog.traktor_side())
+        return synccards.direction_card("Traktor", traktor_direction,
+                                        (saved["data_push"], saved["create"], saved["playlists_export"]))
+
+    def start_sync(kind, path=None, auto=False, into=None):
         def existing_playlists(kind):
             folder = sl.import_folder(kind)
             return storage._export_nodes(folder) if folder is not None else None
@@ -936,7 +944,8 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
                          on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources,
-                         direction=traktor_direction(False) if kind == "traktor" else None)
+                         direction=traktor_card() if kind == "traktor" else None,
+                         into=into)
 
     def start_discogs():
         discogsdialog.start(win, library, show_info, apply_sync, settings, sources_agreed, open_sources)
@@ -1086,15 +1095,20 @@ def on_activate(app):
             progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
             cancellable=False)
 
-    def show_preview(window, title, only_changes=False):
-        """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler)."""
+    def show_preview(window, title, only_changes=False, into=None):
+        """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler).
+        into: schon offenes Fenster, das den Inhalt übernimmt."""
         def ready(error):
             if error is None and only_changes and not window.has_changes():
                 window.destroy()
+            elif error is None and into is not None:
+                window.show_in(into)
             elif error is None:
                 window.present()
             else:
                 window.destroy()
+                if into is not None:
+                    into.close()
                 show_info(title, str(error))
         window.prepare(ready)
 
@@ -1106,7 +1120,8 @@ def on_activate(app):
             show_preview(mixxxdialog.MixxxWindow(
                 win, library, mixxx_tree, our_playlists, mdata, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base), mixxxdb.is_running,
-                storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save),
+                storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save,
+                open_sources=open_sources),
                 "Abgleich mit Mixxx fehlgeschlagen", only_changes)
         read_mixxx(path, show)
 
@@ -1299,25 +1314,39 @@ def on_activate(app):
         """Zuletzt gewählte Richtung; ohne Wahl beide, wenn schon einmal so abgeglichen wurde."""
         return settings.get(syncdialog.TRAKTOR_BOTH_SETTING, os.path.exists(traktor_base_file))
 
-    def traktor_direction(both):
-        """Auswahl der Richtung für den Kopf beider Traktor-Fenster; wechselt zum anderen Fenster."""
-        def switch(window, both):
-            settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
-            schedule_save()
-            window.close()
-            GLib.idle_add(start_traktor, priority=GLib.PRIORITY_DEFAULT)
-        return syncdialog.direction_row("Traktor", both, switch)
+    def traktor_direction(window, both):
+        """Schalter im Kopf von „Zu Traktor schicken“: tauscht den Inhalt des Fensters."""
+        if window._content.both_ways == both:
+            return                                              # der Schalter zieht nur nach
+        settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
+        schedule_save()
+        path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
+        page = window.page(both, os.path.getmtime(path) if path else None)
+        if page is not None:
+            page.show_in(window)
+            return
+        window.leave(both, "Lese die Traktor-Sammlung …")
 
-    def start_traktor():
+        def read():
+            if window.get_mapped():
+                start_traktor(into=window)
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(SWITCH_MS, read)                       # erst den Schalter zu Ende gleiten lassen
+
+    def start_traktor(into=None):
+        """into: schon offenes Abgleich-Fenster, das den neuen Inhalt übernimmt."""
         def go(path):
             if traktor_both_ways():
-                open_traktor_both(path)
+                open_traktor_both(path, into=into)
             else:
-                start_sync("traktor", path=path)
+                start_sync("traktor", path=path, into=into)
         path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
         if path:
             go(path)
             return
+        if into is not None:
+            into.close()
+            into = None
         dialog = Gtk.FileDialog(title="Traktor-Sammlung (collection.nml) wählen")
         filters = Gio.ListStore.new(Gtk.FileFilter)
         nml_filter = Gtk.FileFilter(name="Traktor-Sammlung")
@@ -1337,10 +1366,12 @@ def on_activate(app):
 
         dialog.open(win, None, done)
 
-    def read_traktor(path, then, title="collection.nml nicht lesbar"):
-        """Liest die collection.nml im Hintergrund; then(Daten) danach im Hauptthread."""
+    def read_traktor(path, then, title="collection.nml nicht lesbar", failed=None):
+        """Liest die collection.nml im Hintergrund; then(Daten) danach im Hauptthread, failed() bei einem Fehler."""
         def done(data, error):
             if error is not None:
+                if failed is not None:
+                    failed()
                 show_info(title, f"{path}\n{error}")
             else:
                 then(data)
@@ -1348,8 +1379,8 @@ def on_activate(app):
             progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
             cancellable=False)
 
-    def open_traktor_both(path, only_changes=False):
-        """only_changes: siehe open_mixxx."""
+    def open_traktor_both(path, only_changes=False, into=None):
+        """only_changes: siehe open_mixxx; into: siehe show_preview."""
         def show(data):
             base = mixxxsync.load_base(traktor_base_file, path)
             backend = traktorsync.make_backend(data)
@@ -1359,9 +1390,10 @@ def on_activate(app):
                 win, library, traktor_tree, our_playlists, data, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
-                side=side, direction=traktor_direction(True), on_stored=schedule_save),
-                "Abgleich mit Traktor fehlgeschlagen", only_changes)
-        read_traktor(path, show)
+                side=side, on_direction=traktor_direction, on_stored=schedule_save,
+                open_sources=open_sources),
+                "Abgleich mit Traktor fehlgeschlagen", only_changes, into)
+        read_traktor(path, show, failed=into.close if into is not None else None)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
     file_check = {"id": 0, "generation": 0, "lost": []}
@@ -1477,8 +1509,8 @@ def on_activate(app):
         places = importfolder.sources(settings)
         if not places:
             if ask:
-                show_info(title, "Bitte zuerst in den Einstellungen („Abgleich → Import-Ordner“) den Ordner wählen.")
-                open_preferences(tab="purchases")
+                open_preferences(tab="purchases",               # übernimmt neue Ordner nach dem Sichern von selbst
+                                 hint="Wähle den Import-Ordner. Nach „Sichern“ geht es mit dem Übernehmen weiter.")
             return GLib.SOURCE_REMOVE
         base = settings.get("library_folder", "")
         seen = importfolder.load_seen(data_folder)
@@ -1717,13 +1749,14 @@ def on_activate(app):
     # ---- Abgleich mit Tidal ----
     tidal_token_file = os.path.join(os.path.dirname(DATA_FILE), "tidal-anmeldung.json")
 
-    def start_tidal(retry=True):
+    def start_tidal(retry=True, resumed=False):
+        """resumed: kommt gerade aus den Einstellungen (nicht gleich wieder dorthin)."""
         client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
         if not client_id:
-            show_info("Mit Tidal abgleichen",
-                      "Bitte zuerst in den Einstellungen („Abgleich → Tidal“) die Client-ID aus dem "
-                      "Tidal-Entwicklerportal eintragen.")
-            open_preferences(tab="tidal")
+            if not resumed:
+                open_preferences(tab="tidal", then=lambda: start_tidal(resumed=True),
+                                 hint="Trage die Client-ID aus dem Tidal-Entwicklerportal ein. Nach „Sichern“ geht es mit dem "
+                                      "Abgleich weiter.")
             return
         tokens = tidal.load_tokens(tidal_token_file)
         if not tokens.get("refresh_token"):
@@ -1761,7 +1794,7 @@ def on_activate(app):
             if not progress.cancelled:
                 tree = tidal_tree()
                 tidaldialog.TidalWindow(win, data, list(library.values()), settings,
-                                        lambda selected, wishlist: apply_tidal(data, selected, wishlist, tree),
+                                        lambda *choice: apply_tidal(data, tree, *choice),
                                         push_tree=tree).present()
             return GLib.SOURCE_REMOVE
 
@@ -1821,12 +1854,37 @@ def on_activate(app):
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
                                and item.title == externalsync.IMPORT_FOLDERS["tidal"]))
 
-    def apply_tidal(data, selected, wishlist, tree=None):
+    def apply_tidal(data, tree, selected, wishlist, pull, push):
+        """selected: Schlüssel der Listen, die geholt werden; pull, push: Ist eine Richtung aus, bleibt dort alles."""
         pushed = settings.get(tidal.PUSHED_SETTING)
         pushed = pushed if isinstance(pushed, dict) else {}
         settings[tidal.SKIP_SETTING] = [key for key, _t, _ids in data["lists"] if key not in selected]
         settings[tidal.KEEP_SETTING] = [key for key in selected if key in pushed.values()]
         settings[tidal.WISHLIST_SETTING] = wishlist
+        settings.update({tidal.PULL_SETTING: pull, tidal.PUSH_SETTING: push})
+        ids, summary = pull_tidal(data, selected, wishlist) if pull else ({}, "")
+        outgoing = []
+        if tree is not None:
+            settings[tidal.MARKS_SETTING] = tree.marks()
+        schedule_save()
+        if tree is not None and push:
+            outgoing = [(" / ".join(path), [library[i] for i in track_ids if i in library])
+                        for path, track_ids, _ro in our_playlists(tree)]
+        if not outgoing:
+            show_info("Abgleich mit Tidal angewendet", summary)
+            return
+        known = {track.id: tid for tid, track in tidal.plan(
+            data, list(library.values()), {key for key, _t, _ids in data["lists"]})["matched"].items()}
+        known.update({track_id: tid for tid, track_id in ids.items()})
+        existing = {key for key, _t, _ids in data["lists"]}
+        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
+        if tidal.can_write(tidal.load_tokens(tidal_token_file)):
+            push_tidal(client_id, outgoing, known, pushed, existing, summary)
+        else:                                                   # alte Anmeldung ohne Schreibrecht
+            tidal_login(client_id, lambda: push_tidal(client_id, outgoing, known, pushed, existing, summary))
+
+    def pull_tidal(data, selected, wishlist):
+        """Holt die Listen; gibt ({Tidal-id: Track-id}, Text) zurück."""
         result = tidal.plan(data, list(library.values()), selected)
         ids = {tid: track.id for tid, track in result["matched"].items()}
         created = []
@@ -1848,27 +1906,10 @@ def on_activate(app):
             if not nodes:
                 sl.remove_item(folder)
         library_changed()
-        summary = (f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
-                   f"In der Mediathek gefunden: {len(result['matched'])}\n"
-                   + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
-                      else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
-        outgoing = []
-        if tree is not None:
-            settings[tidal.MARKS_SETTING] = tree.marks()
-            outgoing = [(" / ".join(path), [library[i] for i in ids if i in library])
-                        for path, ids, _ro in our_playlists(tree)]
-        if not outgoing:
-            show_info("Abgleich mit Tidal angewendet", summary)
-            return
-        known = {track.id: tid for tid, track in tidal.plan(
-            data, list(library.values()), {key for key, _t, _ids in data["lists"]})["matched"].items()}
-        known.update({track_id: tid for tid, track_id in ids.items()})
-        existing = {key for key, _t, _ids in data["lists"]}
-        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
-        if tidal.can_write(tidal.load_tokens(tidal_token_file)):
-            push_tidal(client_id, outgoing, known, pushed, existing, summary)
-        else:                                                   # alte Anmeldung ohne Schreibrecht
-            tidal_login(client_id, lambda: push_tidal(client_id, outgoing, known, pushed, existing, summary))
+        return ids, (f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
+                     f"In der Mediathek gefunden: {len(result['matched'])}\n"
+                     + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
+                        else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
 
     def push_tidal(client_id, outgoing, known, pushed, existing, summary):
         client = tidal.Client(client_id, tidal.load_tokens(tidal_token_file),
@@ -1890,11 +1931,11 @@ def on_activate(app):
             progress.close()
             if err is not None:
                 show_info("Playlists nach Tidal schreiben fehlgeschlagen",
-                          summary + f"\n\nNach Tidal: {err}")
+                          f"{summary}\n\nNach Tidal: {err}".strip())
                 return GLib.SOURCE_REMOVE
             settings[tidal.PUSHED_SETTING] = new_pushed
             schedule_save()
-            lines = [summary, "",
+            lines = ([summary, ""] if summary else []) + [
                      f"Nach Tidal geschrieben: neu {report['created']} · ersetzt {report['updated']} · "
                      f"unverändert {report['unchanged']}"]
             for name, tracks in report["missing"].items():
@@ -1913,34 +1954,38 @@ def on_activate(app):
         folder = settings.get("net_folder", "") or ""
         return folder, netsync.audio_folder(settings), settings.get("library_folder", "") or ""
 
-    def net_jobs(plan, with_audio, folder, audio, base_path):
+    def net_jobs(plan, with_audio, folder, audio, base_path, **how):
+        """(Kopieraufträge in beide Richtungen, FileList); with_audio: auch Audiodateien? how: siehe compare_audio. None,
+        wenn abgebrochen."""
         records = plan.merged["tracks"]
-        return (netsync.cover_plan(records, covers.store_folder(), folder)
-                + (netsync.audio_plan(records, base_path, audio) if with_audio else []))
+        found = ([], None)
+        if with_audio and base_path and audio:
+            found = netsync.compare_audio(records, base_path, audio, **how)
+        return found and (netsync.cover_plan(records, covers.store_folder(), folder) + found[0], found[1])
 
-    def start_net(fresh=False):
-        """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen."""
+    def start_net(fresh=False, resumed=False):
+        """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen. resumed: kommt gerade
+        aus den Einstellungen (nicht gleich wieder dorthin)."""
         folder, audio, base_path = net_paths()
-        if folder and not os.path.isabs(folder):
-            show_info("Im Netzwerk abgleichen", f"Der Austauschordner „{folder}“ braucht den vollständigen Pfad, zum "
-                                                "Beispiel /mnt/nas/Back2Back.")
-            open_preferences(tab="network")
-            return
-        if not folder or not os.path.isdir(folder):
-            show_info("Im Netzwerk abgleichen",
-                      "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
-                      + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
-            open_preferences(tab="network")
+        if not folder:
+            problem = "Wähle den Austauschordner."
+        elif not os.path.isabs(folder):
+            problem = f"Der Austauschordner „{folder}“ braucht den vollständigen Pfad, zum Beispiel /mnt/nas/Back2Back."
+        elif not os.path.isdir(folder):
+            problem = (f"Der Austauschordner „{folder}“ ist gerade nicht erreichbar. Verbinde die Freigabe oder wähle einen "
+                       "anderen Ordner.")
+        else:
+            problem = ""
+        if problem and not resumed:
+            open_preferences(tab="network", then=lambda: start_net(resumed=True),
+                             hint=problem + " Nach „Sichern“ geht es mit dem Abgleich weiter.")
+        elif problem and folder:                                # ohne Ordner gesichert: bewusst keiner
+            show_info("Im Netzwerk abgleichen", problem)
+        if problem:
             return
         device = netsync.device_name(settings)
         base = {} if fresh else netsync.read_json(net_base_file) or {}
-        try:
-            known = netsync.shared_state(folder) is not None
-        except OSError as err:
-            show_info("Im Netzwerk abgleichen", f"Der gemeinsame Stand ist beschädigt oder gerade nicht erreichbar.\n{err}\n"
-                      f"Ältere Stände liegen dort im Ordner „{netsync.BACKUP_FOLDER}“.")
-            return
-        if base.get("tracks") and not known:
+        if base.get("tracks") and not os.path.lexists(os.path.join(folder, netsync.STATE_FILE)):
             ask_net_fresh(folder)                               # sonst gälte alles als im Netzwerk gelöscht
             return
 
@@ -1948,7 +1993,11 @@ def on_activate(app):
             tracks, nodes, shared = dict(library), storage._export_nodes(sl.sources[PLAYLISTS]), dict(settings)
 
             def work():
-                remote = netsync.shared_state(folder)
+                try:
+                    remote = netsync.shared_state(folder)
+                except OSError as err:
+                    raise OSError("Der gemeinsame Stand ist beschädigt oder gerade nicht erreichbar.\n"
+                                  f"{err}\nÄltere Stände liegen dort im Ordner „{netsync.BACKUP_FOLDER}“.") from err
                 if remote is None:
                     if base.get("tracks"):
                         raise OSError("Der gemeinsame Stand im Austauschordner ist nicht mehr da. Ist die Freigabe noch verbunden?")
@@ -1957,16 +2006,17 @@ def on_activate(app):
                 return netsync.plan(local, remote, base, prefer)
             return work
 
-        def audio_jobs(plan, with_audio):
-            return net_jobs(plan, with_audio, folder, audio, base_path)
+        def audio_jobs(plan, with_audio, **how):
+            return net_jobs(plan, with_audio, folder, audio, base_path, **how)
 
         show_preview(netdialog.NetWindow(
             win, folder, device, settings, make_plan,
-            lambda plan, with_audio: apply_net(plan, with_audio, folder, audio, base_path, device),
+            lambda *call: apply_net(folder, audio, base_path, device, *call),
             audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers()),
             find_orphans=lambda plan: netsync.find_orphans(plan.merged["tracks"], audio, folder, importer.AUDIO_SUFFIXES),
             move_orphans=lambda paths, progress: netsync.move_orphans(paths, folder, audio, device,
-                                                                      importer.AUDIO_SUFFIXES, progress)),
+                                                                      importer.AUDIO_SUFFIXES, progress),
+            on_stored=schedule_save),
             "Im Netzwerk abgleichen")
 
     def ask_net_fresh(folder):
@@ -1998,26 +2048,60 @@ def on_activate(app):
             elif child.children is not None:
                 remove_from_playlists(child, ids)
 
-    def apply_net(plan, with_audio, folder, audio, base_path, device):
-        """Übernimmt den Plan; gibt (Text, Kopieraufträge) zurück oder None bei Abbruch."""
+    def apply_net(folder, audio, base_path, device, plan, say, done):
+        """Übernimmt den Plan; done(Text) oder done(None) bei Abbruch. Was die Freigabe braucht, läuft im
+        Hintergrund: Bei großen Mediatheken dauert es dort Minuten. say(Text): woran es gerade arbeitet."""
         state_file = os.path.join(folder, netsync.STATE_FILE)
-        try:
+
+        def background(work, then):
+            def run():
+                try:
+                    result, error = work(), None
+                except Exception as err:                        # sonst bliebe das Fenster gesperrt
+                    result, error = None, err
+                GLib.idle_add(lambda: then(result, error) and False, priority=GLib.PRIORITY_DEFAULT)
+            threading.Thread(target=run, daemon=True).start()
+
+        def failed(title, text, locked=True):
+            if locked:
+                background(lambda: netsync.release_lock(folder, device), lambda *_a: None)
+            show_info(title, text)
+            done(None)
+
+        def prepare():
             netsync.acquire_lock(folder, device)
-        except netsync.LockError as err:
-            show_info("Netzwerk-Abgleich nicht möglich", f"{err}\nBitte später erneut versuchen.")
-            return None
-        except OSError as err:
-            show_info("Netzwerk-Abgleich nicht möglich", f"Austauschordner nicht beschreibbar: {err}")
-            return None
-        try:
-            remote = netsync.read_json(state_file) or {}
-            if remote.get("updated") != plan.remote_info.get("updated"):
-                show_info("Netzwerk-Abgleich abgebrochen",
-                          f"Inzwischen hat „{remote.get('device')}“ abgeglichen. Bitte den Abgleich "
-                          f"erneut öffnen.")
+            try:
+                remote = netsync.read_json(state_file) or {}
+                if remote.get("updated") != plan.remote_info.get("updated"):
+                    return remote.get("device") or "ein anderes Gerät"
+                netsync.backup_remote(folder)
                 return None
-            backup = make_backup()
-            netsync.backup_remote(folder)
+            except Exception:
+                netsync.release_lock(folder, device)
+                raise
+
+        def prepared(other, error):
+            if isinstance(error, netsync.LockError):
+                failed("Netzwerk-Abgleich nicht möglich", f"{error}\nBitte später erneut versuchen.", locked=False)
+            elif error is not None:
+                failed("Netzwerk-Abgleich nicht möglich", f"Austauschordner nicht beschreibbar: {error}", locked=False)
+            elif other is not None:
+                failed("Netzwerk-Abgleich abgebrochen",
+                       f"Inzwischen hat „{other}“ abgeglichen. Bitte den Abgleich erneut öffnen.")
+            else:
+                try:
+                    backup = make_backup()
+                    take_over()
+                    save_now()                                  # erst die Mediathek, dann die Stände
+                except Exception as err:
+                    failed("Netzwerk-Abgleich fehlgeschlagen", f"{err}")
+                    return
+                reset_decks()
+                library_changed()
+                say("Schreibe den gemeinsamen Stand …")
+                background(write, lambda _none, err: written(err, backup))
+
+        def take_over():
             records = plan.merged["tracks"]
             by_uid = {t.uid: t for t in library.values()}
             for uid, changes in plan.pull.items():
@@ -2043,25 +2127,28 @@ def on_activate(app):
                 settings.update(plan.settings_pull)
                 fieldsources.forget_changed(library.values(), table_before, fieldsources.load(settings)[0])
                 apply_shared_settings()
-            save_now()                                          # erst die Mediathek, dann die Stände
-            netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
-                                                updated=netsync.now_text()))
-            netsync.write_json(net_base_file, plan.merged)
-        except OSError as err:
-            show_info("Netzwerk-Abgleich fehlgeschlagen", f"{err}")
-            return None
-        finally:
-            netsync.release_lock(folder, device)
-        reset_decks()
-        library_changed()
-        pulled, pushed = plan.track_changes()
-        text = (f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
-                + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
-                   if plan.playlists else "")
-                + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
-                + f".\nSicherung vorher: {backup}")
-        jobs = net_jobs(plan, with_audio, folder, audio, base_path)
-        return text, jobs
+
+        def write():
+            try:
+                netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
+                                                    updated=netsync.now_text()))
+                netsync.write_json(net_base_file, plan.merged)
+            finally:
+                netsync.release_lock(folder, device)
+
+        def written(error, backup):
+            if error is not None:
+                failed("Netzwerk-Abgleich fehlgeschlagen", f"{error}", locked=False)
+                return
+            pulled, pushed = plan.track_changes()
+            done(f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
+                 + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
+                    if plan.playlists else "")
+                 + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
+                 + f".\nSicherung vorher: {backup}")
+
+        say("Lese den gemeinsamen Stand …")
+        background(prepare, prepared)
 
     def apply_shared_settings():
         """Nach Übernahme geteilter Einstellungen: Farben, Tonart, Deck und Kürzel neu anwenden."""
@@ -2140,8 +2227,7 @@ def on_activate(app):
         plain_entries = [(name, [na.plain(t) for t in tracks]) for name, tracks in entries]
         tracks = [na.plain(t) for t in library.values() if t.path]
         options = {"scan": bool(settings.get(na.SCAN_SETTING, False)),
-                   "ratings": bool(settings.get(na.RATINGS_SETTING, True)),
-                   "import": bool(settings.get(na.IMPORT_SETTING, True)),
+                   **na.choice(settings),
                    "theirs_win": tuple(fieldsources.Policy(settings, "navidrome").primary(f)
                                        for f in ("favorite", "rating"))}
         base = load_navidrome_state(key)
@@ -2375,8 +2461,9 @@ def on_activate(app):
         schedule_save()
         return kept
 
-    def open_preferences(_button=None, tab="general", parent=None, after=None, notice=""):
-        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach dem Sichern."""
+    def open_preferences(_button=None, tab="general", parent=None, after=None, notice="", hint="", then=None):
+        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach jedem Übernehmen und Sichern. hint, then:
+        Hinweis auf der Seite und was nach dem Sichern weitergeht."""
         def take_file(groups, chosen):
             try:
                 text = f"Übernommen. Der Stand davor: {import_settings(groups, chosen)}"
@@ -2407,7 +2494,8 @@ def on_activate(app):
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree, traktor_both_ways(), sl.hideable_sources(), backup_now=make_backup,
-                          lost_lists=lost_lists, on_setup=open_setup, on_import=take_file, notice=notice).present()
+                          lost_lists=lost_lists, on_setup=open_setup, on_import=take_file, notice=notice,
+                          hint=hint, then=then).present()
 
     def open_setup():
         """Einrichtungs-Assistent (firstrun): Einstellungen aus einer Datei oder Schritt für Schritt."""

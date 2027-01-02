@@ -197,7 +197,7 @@ class DeckStrip(Gtk.Box):
         if not getattr(player, "tempo_available", lambda: True)():
             for widget in (self.pitch, self._tempo):
                 widget.set_sensitive(False)
-                widget.set_tooltip_text("Tempo ändern nicht möglich: GStreamer-Element „scaletempo“ fehlt")
+                widget.set_tooltip_text("Tempo ändern nicht möglich: GStreamer fehlt")
         self.keylock.connect("toggled", self._on_keylock)
 
         for widget in (self._play, self._cue, self._title, self._time,
@@ -747,6 +747,7 @@ class MixView(Gtk.Box):
         self._sync_hold = 0.0                    # bis dahin nicht messen (monotonic)
         self._tempo_due = 0.0                    # ab dann kleine Tempoänderungen weitergeben (monotonic)
         self._sync_nudged = False                # das folgende Deck wurde gerade angeschoben
+        self._sync_loops = (None, None)          # Schleifen beider Decks beim letzten Bild
         self._sync_quiet = True                  # Versatz liegt im Rahmen, keine Korrektur nötig
         self._sync_guard = False
         self._master_playing = False             # der Master spielte (seit Sync an); hält er an: Sync aus
@@ -1125,17 +1126,16 @@ class MixView(Gtk.Box):
     def _local_bpm(strip):
         """Tempo (Original-BPM) des Tracks an der Stelle, an der das Deck gerade spielt: bei einem
         dynamischen Raster aus den Beats dort, sonst die BPM des Rasters."""
-        grid = strip.deck.grid
-        if not grid.get("beats"):
+        grid, player = strip.deck.grid, strip.player
+        if not grid.get("beats") and not strip.deck.loop:
             return grid["bpm"]
-        player = strip.player
         if player.mode == "playing":
             position = player.position_at(player.running_time())
             if position is None:                 # kurz nach einem Sprung: letzter Wert
                 return strip.local_bpm or grid["bpm"]
         else:
             position = player.position()
-        strip.local_bpm = beatsync.local_bpm(grid, position)
+        strip.local_bpm = beatsync.local_bpm(beatsync.looped(grid, strip.deck.loop, position)[0], position)
         return strip.local_bpm
 
     def _sync_start(self, index, position):
@@ -1162,7 +1162,8 @@ class MixView(Gtk.Box):
         self._sync_offset = 0.0
         self._sync_hold = time.monotonic() + SYNC_HOLD + follower[1].start_delay() / 1e9
         strip.reset_bend()                       # das Tempo dazu geht mit dem Start an den Player
-        return (beatsync.aligned_position(follower[0].grid, position, master[0].grid, master_position,
+        master_grid, _beats = beatsync.looped(master[0].grid, master[0].loop, master_position)
+        return (beatsync.aligned_position(beatsync.steady(follower[0].grid), position, master_grid, master_position,
                                           self._sync_factor()), at, strip.target_rate())
 
     def _sync_tick(self):
@@ -1184,6 +1185,10 @@ class MixView(Gtk.Box):
         strip, master = self.strips[index], self.strips[1 - index]
         follower_player, master_player = strip.player, master.player
         now = time.monotonic()
+        loops = (strip.deck.loop, master.deck.loop)
+        if loops != self._sync_loops:            # was schon auf dem Weg ist, gehört noch zur alten Schleife
+            self._sync_loops = loops
+            self._sync_hold = now + SYNC_HOLD
         if strip.nudging:                        # gewollt verschieben: nicht dagegen arbeiten
             self._sync_nudged = True
             self._sync_hold = now + SYNC_HOLD
@@ -1196,13 +1201,20 @@ class MixView(Gtk.Box):
         if here is None or there is None:
             return
         k = self._sync_factor()
-        error = beatsync.phase_error(strip.deck.grid, here, master.deck.grid, there, k)
+        grid, beats = beatsync.looped(strip.deck.grid, strip.deck.loop, here)
+        master_grid, master_beats = beatsync.looped(master.deck.grid, master.deck.loop, there)
+        if beats is None or master_beats is None:  # Schleife mit krummer Länge: nur das Tempo halten
+            self._sync_nudged = False
+            strip.set_bend(0.0)
+            return
+        step = beatsync.seam_step(beats, master_beats * k)
+        error = beatsync.phase_error(grid, here, master_grid, there, k, step)
         if self._sync_nudged:                    # nach dem Anschieben: neuer gewollter Versatz
             self._sync_nudged = False
             self._sync_offset = error
             return
-        error = (error - self._sync_offset + 0.5) % 1.0 - 0.5
-        seconds = error * beatsync.beat_length(strip.deck.grid, here) / max(0.1, strip.fader_rate())
+        error = beatsync.wrap(error - self._sync_offset, step)
+        seconds = error * beatsync.beat_length(grid, here) / max(0.1, strip.fader_rate())
         limit = SYNC_DEADBAND[1] if not self._sync_quiet else SYNC_DEADBAND[0]
         bend = 0.0 if abs(seconds) < limit else beatsync.correction(seconds)
         self._sync_quiet = bend == 0.0

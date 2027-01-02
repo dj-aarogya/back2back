@@ -36,16 +36,22 @@ def _until_apply(window):
 def sync_rekordbox(app):
     app.function("start_sync")("rekordbox", path=app.path("rekordbox.xml"))
     window = yield lambda: app.window("SyncWindow")
-    assert "Zugeordnet: 3 Tracks" in window._summary.get_text(), window._summary.get_text()
+    assert "3 von 3 Tracks zugeordnet" in window._summary.get_text(), window._summary.get_text()
     yield _until_apply(window)
-    assert "Genre 3" in window._effects.get_text(), window._effects.get_text()
+    data = window._rows["data"]
+    assert "Genre: 3" in data._count.get_tooltip_text() and data.get_count() != "0", data.get_count()
 
     # Mehrere Optionen rasch hintereinander: Es zählt die letzte, bis dahin ist „Anwenden“ gesperrt.
     window._options["added"].set_active(False)                     # hiermit beginnt die Rechnung …
     assert window._preview.running and not window._apply_button.get_sensitive()
     window._options["playlists"].set_active(True)                  # … das hier kommt mittendrin
     yield _until_apply(window)
-    assert "Playlists: neu 1" in window._effects.get_text(), window._effects.get_text()
+    assert window._rows["playlists"].get_count() == "1" and window._rows["added"].get_count() == ""
+    data.set_active(False)                                          # ohne Track-Daten bleiben die Playlists
+    yield _until_apply(window)
+    assert {c.kind for c in window._changes} <= {"id"} and data.get_count() == ""
+    data.set_active(True)
+    yield _until_apply(window)
 
     window._apply(None)
     yield lambda: app.library[1].genre == "Techno"
@@ -62,14 +68,14 @@ def sync_itunes_unclear(app):
     """Einträge von einem anderen Album: Erst die Auswahl in der Vorschau ordnet sie zu, je Track nur einen."""
     app.function("start_sync")("itunes", path=app.path("itunes.xml"))
     window = yield lambda: app.window("SyncWindow")
-    assert "unklar: 2" in window._summary.get_text() and not window.can_apply(), window._summary.get_text()
+    assert len(window.result.ambiguous) == 2 and not window.can_apply(), window._summary.get_text()
     window._drops[11].set_selected(1)
     yield _until_apply(window)
     window._drops[12].set_selected(1)
     assert window._drops[11].get_selected() == 0 and list(window._chosen) == [12]
     yield _until_apply(window)
-    assert "unklar: 1" in window._summary.get_text(), window._summary.get_text()
-    assert "Playlists: neu 1" in window._effects.get_text(), window._effects.get_text()
+    assert "unklar: 1" in "\n".join(window._change_lines), window._change_lines
+    assert window._rows["playlists"].get_count() == "1"
     window._apply(None)
     yield lambda: app.library[1].genre == "Dub" and app.library[1].itunes_id == "P2"
 
@@ -456,21 +462,40 @@ def enter_positions(app):
 def sync_traktor_both_ways(app):
     app.function("open_traktor_both")(app.path("collection.nml"))
     window = yield lambda: app.window("MixxxWindow")
-    assert "Zugeordnet: 2 Tracks" in window._summary.get_text(), window._summary.get_text()
+    assert "2 Tracks auf beiden Seiten" in window._summary.get_text(), window._summary.get_text()
     yield _until_apply(window)
-    tall = window.get_height()
-    window._opts._playlists.set_active(False)                       # Liste und Vorrang weg, das Fenster schrumpft
-    yield lambda: window.get_height() < tall - 100 and not window._opts._prefer.get_mapped()
-    window._opts._playlists.set_active(True)
-    yield _until_apply(window)
-    fields = window._opts._fields["rating"]
+    options = window._opts
+    assert (options._pull.get_count(), options._push.get_count()) == ("1", "2")     # Bewertung; BPM, Bewertung
+    yield lambda: window.get_height() > 100                         # das Fenster ist gezeichnet
+    low = window.get_height()
+    assert not options.expert_box.get_mapped()
+    window._expert._sections[0][0].set_expanded(True)               # Experteneinstellungen auf und wieder zu
+    yield lambda: options.expert_box.get_mapped() and window.get_height() > low + 50
+    fields = options._fields["rating"]
     fields.set_active(False)
     assert not window._apply_button.get_sensitive()
     yield lambda: not window._preview.running
-    assert "Bewertung" not in window._effects.get_text(), window._effects.get_text()
+    assert options._pull.get_count() == "0", options._pull.get_count()
+    assert "abweichend" in window._expert._sections[0][1].get_text()
     fields.set_active(True)
     yield _until_apply(window)
-    assert "Bewertung" in window._effects.get_text(), window._effects.get_text()
+    window._expert._sections[0][0].set_expanded(False)
+    yield lambda: window.get_height() < low + 20
+    options._push.set_active(False)                                 # nur holen: collection.nml bleibt
+    yield _until_apply(window)
+    assert options._push.get_count() == "2" and len(window._plan.held) == 3
+    options._push.set_active(True)
+    yield _until_apply(window)
+    assert not window._plan.held
+    height = window.get_height()
+    rows = (options._push, options._pull, options._create, options._import_playlists, options._playlists)
+    for row in rows:                                                # viel zu melden: nichts springt, nichts ist verdeckt
+        row.set_active(False)
+        yield lambda: not window._preview.running
+        assert window.get_height() == height and window._needed() <= height, (height, window._needed())
+    for row in rows:
+        row.set_active(True)
+    yield _until_apply(window)
     window._apply(None)
     yield lambda: app.library[1].rating == 4                        # hier leer, in Traktor vier Sterne
     with open(app.path("collection.nml"), encoding="utf-8") as file:
@@ -507,11 +532,13 @@ def mixxx_settings(app):
     window = yield lambda: app.window("PreferencesWindow")
     options = window._mixxx_opts
     yield lambda: options.get_mapped()
-    assert window._mixxx_auto.get_selected() == 0 and options._playlist_box.get_mapped()
-    assert options._prefer.is_ancestor(options._playlist_box) and options._scroller.is_ancestor(options._playlist_box)
-    options._prefer.set_selected(1)
+    assert window._mixxx_auto.get_selected() == 0 and options._choose.get_sensitive()
+    assert not options.expert_box.get_visible()
+    options._prefer.set_selected(1)                             # weicht ab: zu sehen
+    assert options.expert_box.get_visible()
     options._playlists.set_active(False)
-    assert not options._playlist_box.get_visible()
+    assert not options._prefer.get_sensitive() and not options._choose.get_sensitive()
+    options._pull.set_active(False)
     options._create.set_active(False)
     window._startup_rows["mixxx"].set_selected(1)               # dieselbe Auswahl auf „Beim Start“
     window._on_ok()
@@ -519,6 +546,7 @@ def mixxx_settings(app):
     saved = _settings(app)
     assert saved["mixxx_autosync"] == "ask" and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
     assert saved["sync_mixxx"]["playlists_export"] is False
+    assert saved["sync_mixxx"]["data_pull"] is False and saved["sync_mixxx"]["data_push"] is True
 
 
 def expert_settings(app):
@@ -843,28 +871,28 @@ def settings_apply(app):
             todo.append(child)
             child = child.get_next_sibling()
     sources, manager = window._sources_box, window._manager
-    standard, direction = window._text_scale.get_selected(), window._tk_direction.get_selected()
+    standard, direction = window._text_scale.get_selected(), window._tk_both
     table = dict(sources._table)
     field = next(f for f, s in table.items() if s != "itunes")
     window._text_scale.set_selected(3)
     sources._table[field] = "itunes"
-    window._tk_direction.set_selected(1 - direction)
+    window._tk_send.direction.set_active(True)
     window._nd_password.set_text("geheim")
     manager.set_keys("stop", ["F9"])
     take.emit("clicked")
     yield lambda: _settings(app).get("text_scale") == 110
     saved = _settings(app)
     assert window.get_visible() and not window._changed_values() and not window._shortcuts_changed()
-    assert saved["traktor_both"] is (direction == 0) and saved["navidrome_auth"] and "geheim" not in str(saved)
+    assert not direction and saved["traktor_both"] is True and saved["navidrome_auth"] and "geheim" not in str(saved)
     assert window._settings["import_rules"] is not window._import_rules
     changed = {k: saved.get(k) for k in fieldsources.dump(sources._table, sources._ignore)}
     window._text_scale.set_selected(standard)
     sources._table.update(table)
-    window._tk_direction.set_selected(direction)
+    window._tk_switch.set_active(False)
     take.emit("clicked")
     yield lambda: _settings(app).get("text_scale") == 100
     saved = _settings(app)
-    assert saved["traktor_both"] is (direction == 1)
+    assert saved["traktor_both"] is False
     assert {k: saved.get(k) for k in changed} != changed
     window._text_scale.set_selected(3)                          # nicht übernommen
     manager.set_keys("stop", ["F8"])
@@ -887,11 +915,17 @@ def traktor_settings(app):
     assert "sync_traktor_both" not in _settings(app) and "traktor_both" not in _settings(app)
     window = yield from opened()
     options = window._tk_opts
-    window._tk_direction.set_selected(1)
+    window._tk_send.direction.set_active(True)
     yield lambda: options.get_mapped() and not window._tk["added"].get_mapped()
-    assert options._playlist_box.get_mapped() and not options._import_playlists.get_mapped()
+    assert options._import_playlists.get_mapped() and not options.expert_box.get_mapped()
+    window._tk_switch.set_active(False)                         # nur holen und wieder zurück
+    yield lambda: window._tk["added"].get_mapped() and not options.get_mapped()
+    assert not window._tk_both and not window._tk_send.direction.get_active()
+    window._tk_send.direction.set_active(True)
+    yield lambda: options.get_mapped()
+    assert window._tk_both and window._tk_switch.get_active()
     window._expert.switch.set_active(True)
-    yield lambda: options._import_playlists.get_mapped()
+    yield lambda: options.expert_box.get_mapped()
     options._playlists.set_active(False)                        # nur aus Traktor importieren
     window._on_ok()
     yield lambda: _settings(app).get("traktor_both") is True
@@ -904,12 +938,62 @@ def sync_network(app):
     app.function("start_net")()
     window = yield lambda: app.window("NetWindow")
     yield _until_apply(window)
-    assert "Tracks ins Netzwerk: 3 neu" in window._effects.get_label(), window._effects.get_label()
+    assert window._tracks["→"].get_count() == "3" and "3 neu" in window._tracks["→"]._note.get_label()
     window._prefer.set_selected(1)
     assert not window._apply_button.get_sensitive()
     yield _until_apply(window)
     window._apply(None)
     yield lambda: os.path.isdir(app.path("netz")) and any(n.endswith(".json") for n in os.listdir(app.path("netz")))
+
+
+def sync_from_settings(app):
+    """Fehlt der Ordner, führt der Abgleich über die Einstellungen und geht nach dem Sichern weiter."""
+    from unittest import mock
+    from gi.repository import Gtk
+    shown, seen = [], []
+
+    def prefs():
+        window = next((w for w in app.objects("PreferencesWindow") if w.get_mapped() and w not in seen), None)
+        if window is not None:
+            seen.append(window)
+        return window
+    app.function("open_preferences")(tab="network")             # einfach so geöffnet: kein Hinweis, nichts startet
+    window = yield prefs
+    assert not hasattr(window, "_hint")
+    window._on_ok()
+    with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: shown.append(dialog.get_message())), \
+            mock.patch.object(Gtk.AlertDialog, "show", lambda dialog, *_a: shown.append(dialog.get_message())):
+        app.function("start_net")()
+        window = yield prefs
+        assert "Wähle den Austauschordner" in window._hint.get_text() and window._hint.get_mapped()
+        window.close()                                          # abgebrochen
+        app.function("start_net")()
+        window = yield prefs
+        window._net_folder.set_text(app.path("fehlt"))
+        window._on_ok()                                         # nicht erreichbar: sagen, nicht wieder hierher
+        assert shown == ["Im Netzwerk abgleichen"] and not app.window("NetWindow"), shown
+        app.function("start_net")()
+        window = yield prefs
+        assert "nicht erreichbar" in window._hint.get_text()
+        os.makedirs(app.path("netz"))
+        window._net_folder.set_text(app.path("netz"))
+        window._on_take()                                       # „Übernehmen“: das Fenster bleibt, noch kein Abgleich
+        t0 = time.time()
+        yield lambda: time.time() - t0 > 0.3
+        assert not app.objects("NetWindow")
+        window._on_ok()
+        net = yield lambda: app.window("NetWindow")
+        net.close()
+        yield lambda: not net.get_mapped()
+        app.function("start_tidal")()
+        window = yield prefs
+        assert "Client-ID" in window._hint.get_text() and window._hint.get_mapped()
+        window._on_ok()                                         # ohne Client-ID: nichts weiter
+        app.function("take_purchases")()
+        window = yield prefs
+        assert "Import-Ordner" in window._hint.get_text() and window._hint.get_mapped()
+        window.close()
+    assert len(shown) == 1, shown
 
 
 def sync_network_not_mounted(app):
@@ -919,7 +1003,12 @@ def sync_network_not_mounted(app):
     app.function("start_net")()
     window = yield lambda: app.window("NetWindow")
     yield _until_apply(window)
-    yield lambda: "demselben Laufwerk" in window._room_label.get_label()
+    yield lambda: "demselben Laufwerk" in window._room_hint.get_text()
+    yield lambda: window._up.get_count() == "2" and window._down.get_count() == "0"
+    window._up.set_active(False)                                # nichts hochladen: dort bleibt es, wie es ist
+    yield lambda: window._down.get_count() == "0" and window._up.get_count() == ""
+    window._up.set_active(True)
+    yield lambda: window._up.get_count() == "2"
     window._apply(None)
     yield lambda: os.path.exists(app.path("netz/Music/ton1.wav")) and not window._running       # „Music“: Unterordner dort
     window.close()
@@ -933,12 +1022,93 @@ def sync_network_not_mounted(app):
     app.function("start_net")(fresh=True)                       # „Neu anfangen“
     window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
     yield _until_apply(window)
-    assert "Tracks ins Netzwerk: 3 neu" in window._effects.get_label(), window._effects.get_label()
-    yield lambda: window._room_label.get_visible()
+    assert window._tracks["→"].get_count() == "3" and "3 neu" in window._tracks["→"]._note.get_label()
+    yield lambda: window._room_hint.get_visible()
     window._show_room("", [netsync.Shortage("/netz", 10, 5)])
     with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: asked.append(dialog.get_message())):
         window._apply_button.emit("clicked")
     assert "Platz reicht nicht" in asked[-1] and not window._running and not os.listdir(app.path("netz"))
+
+
+def sync_network_list(app):
+    """Der zweite Abgleich glaubt der Dateiliste; Umschalten vergleicht nicht neu; gründlich geprüft wird auf Knopfdruck
+    und nach 30 Tagen nebenbei."""
+    from unittest import mock
+    calls, compare = [], netsync.compare_audio
+
+    def counted(*args, **how):
+        calls.append(how.get("thorough"))
+        return compare(*args, **how)
+
+    def reopen(old=None):
+        app.function("start_net")()
+        return lambda: next((w for w in app.objects("NetWindow") if w is not old and w.get_mapped()), None)
+    with mock.patch.object(netsync, "compare_audio", counted):
+        window = yield reopen()
+        yield lambda: window._up.get_count() == "2"
+        assert "Alle Audiodateien" in window._checking.get_label(), window._checking.get_label()
+        window._up.set_active(False)
+        assert window._up.get_count() == "" and window._down.get_count() == "0"
+        window._up.set_active(True)
+        assert window._up.get_count() == "2" and calls == [False], calls
+        window._apply(None)
+        yield lambda: window._done
+        assert calls == [False] and os.path.exists(app.path("netz/Musik/ton1.wav")), calls     # kein zweiter Durchgang
+        window.close()
+        os.remove(app.path("netz/Musik/ton1.wav"))              # von Hand
+        window = yield reopen(window)
+        yield lambda: window._up.get_count() == "0"
+        assert "Mit der Dateiliste" in window._checking.get_label(), window._checking.get_label()
+        window._thorough.emit("clicked")
+        yield lambda: window._up.get_count() == "1"
+        assert calls == [False, False, True] and window._apply_button.get_sensitive(), calls
+        window.close()
+        path = app.path("netz/Musik/" + netsync.LIST_FILE)
+        netsync.write_json(path, dict(netsync.read_json(path), checked="2026-01-01T00:00:00"))
+        window = yield reopen(window)
+        yield lambda: len(calls) == 5 and "Alle Audiodateien" in window._checking.get_label()
+        assert calls[3:] == [False, True] and netsync.read_json(path)["checked"] > "2026-02", calls
+        window._apply(None)
+        yield lambda: window._done and os.path.exists(app.path("netz/Musik/ton1.wav"))
+
+
+def sync_network_slow(app):
+    """Eine langsame Freigabe hält die Oberfläche nicht an, und ein Fehler beim Schreiben gibt das Fenster wieder frei."""
+    from unittest import mock
+    from gi.repository import GLib
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    ticks, write, plan, lock = [], netsync.write_json, netsync.audio_plan, app.path("netz/" + netsync.LOCK_FILE)
+    timer = GLib.timeout_add(20, lambda: ticks.append(time.monotonic()) or True)
+
+    def slow(work):
+        def run(*args):
+            time.sleep(0.6)
+            return work(*args)
+        return run
+    with mock.patch.object(netsync, "write_json", slow(write)), mock.patch.object(netsync, "audio_plan", slow(plan)):
+        window._apply(None)
+        assert window._running and not window._cancel_button.get_sensitive()
+        yield lambda: not window._running and os.path.exists(app.path("netz/Musik/ton1.wav"))
+    GLib.source_remove(timer)
+    longest = max(b - a for a, b in zip(ticks, ticks[1:]))
+    assert len(ticks) > 40 and longest < 0.5, (len(ticks), longest)
+    assert not os.path.exists(lock) and window._cancel_button.get_sensitive()
+    window.close()
+    app.library[1].title = "Neu"
+    app.function("start_net")()
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield _until_apply(window)
+
+    def broken(path, data):
+        if path.endswith(netsync.STATE_FILE):
+            raise OSError("Freigabe weg")
+        write(path, data)
+    with mock.patch.object(netsync, "write_json", broken):
+        window._apply(None)
+        yield lambda: not window._running and not window.get_mapped()
+    yield lambda: not os.path.exists(lock)
 
 
 def sync_network_orphans(app):
@@ -962,6 +1132,78 @@ def sync_network_orphans(app):
     yield lambda: "1 Datei(en) verschoben" in window._audio_label.get_label()
     assert not os.path.exists(old) and not window._orphan_box.get_visible() and not window._running
     assert os.path.exists(app.path("netz/Musik/ton1.wav"))
+
+
+def sync_tidal(app):
+    """Beide Karten: Anzahl je Zeile, ausgeschaltete Richtungen, und was davon ankommt."""
+    import checktree
+    import tidal
+    import tidaldialog
+    lists = app.objects("SourceList")[0]
+    lists.sync_tree(lists.sources["playlists"], [{"type": "playlist", "title": "Warm-up", "track_ids": [1, 2]}])
+    tracks = {"a": tidal.TidalTrack("a", "Track 1", "Artist 1"), "b": tidal.TidalTrack("b", "Unbekannt", "Wer")}
+    data = {"lists": [("l1", "Abend", ["a", "b"]), ("l2", "Nacht", ["a"])], "tracks": tracks}
+    got, tree = [], checktree.CheckTree([lists.sources["playlists"]], None, default=lambda _s: False)
+    window = tidaldialog.TidalWindow(app.window("ApplicationWindow"), data, list(app.library.values()), {},
+                                     lambda *choice: got.append(choice), tree)
+    window.present()
+    yield lambda: window.get_height() > 100
+    height = window.get_height()
+    assert (window._pull.get_count(), window._wishlist.get_count(), window._push.get_count()) == ("2", "1", "0")
+    window._checks["l1"].set_active(False)
+    assert (window._pull.get_count(), window._wishlist.get_count()) == ("1", "0")
+    window._pull.set_active(False)                              # nichts ausgewählt und nichts zu holen
+    assert not window._apply_button.get_sensitive() and not window._wishlist.get_sensitive()
+    tree.set(tree.children(tree.sources[0])[0], True)
+    window._refresh()
+    assert window._push.get_count() == "1" and window._apply_button.get_sensitive()
+    t0 = time.time()
+    yield lambda: time.time() - t0 > 0.3
+    assert window.get_height() == height, (window.get_height(), height)
+    window._apply_button.emit("clicked")
+    assert got == [({"l2"}, True, False, True)], got
+    app.function("apply_tidal")(data, None, {"l1"}, False, True, False)
+    folder = lists.import_folder("tidal")
+    assert [p.title for p in folder.children] == ["Abend"]
+    app.function("apply_tidal")(data, None, set(), False, False, False)        # aus: „Abgleich → Tidal“ bleibt
+    assert lists.import_folder("tidal") is folder and len(folder.children) == 1
+
+
+def sync_navidrome(app):
+    """Die Schalter gehen in den Abgleich, werden gemerkt und folgen den Einstellungen."""
+    from unittest import mock
+    import navidromeapi as na
+    app.function("open_navidrome")()
+    window = yield lambda: app.window("NavidromeWindow")
+    yield lambda: window.get_height() > 100
+    window._rows["playlists"].set_active(False)
+    window._rows["ratings_pull"].set_active(False)
+    assert not window._choose.get_sensitive() and window._apply_button.get_sensitive()
+    asked = []
+
+    def run(_client, _entries, _tracks, owned, base, options, _progress):
+        asked.append(options)
+        return {"owned": owned, "report": None, "missing": [], "ambiguous": [], "real": True, "songs": 3, "matched": 3,
+                "duplicates": 0, "examples": [], "imported": {"lists": [("Dort", [1])], "unknown": 0},
+                "ratings": {"here": {}, "stars": 1, "rated": 0, "base": base, "failed": []}}
+    with mock.patch.object(na, "run", run):
+        window._apply_button.emit("clicked")
+        assert not window._rows["import"].get_sensitive()
+        yield lambda: not window._running
+    assert not asked[0]["playlists"] and not asked[0]["ratings_pull"] and asked[0]["ratings_push"], asked
+    assert window._effects.get_text().startswith("3 Tracks zugeordnet"), window._effects.get_text()
+    yield lambda: not busy.running()
+    app.function("open_preferences")(tab="navidrome", parent=window, after=window.settings_changed)
+    prefs = yield lambda: app.window("PreferencesWindow")
+    assert not prefs._nd_rows["playlists"].get_active()
+    prefs._nd_rows["playlists"].set_active(True)
+    prefs._tidal_rows["tidal_push"].set_active(False)
+    prefs._on_ok()
+    yield lambda: window._rows["playlists"].get_active()
+    window.close()
+    yield lambda: _settings(app).get("navidrome_playlists") is True
+    assert _settings(app)["tidal_push"] is False and _settings(app)["tidal_pull"] is True
+    assert _settings(app)["navidrome_ratings_pull"] is False and _settings(app)["navidrome_ratings"] is True
 
 
 def read_tags(app):
@@ -1042,27 +1284,77 @@ def menus(app):
 
 
 def traktor_direction(app):
-    """Ein Menüeintrag; die Richtung wechselt im Fenster und wird gemerkt."""
-    window = app.window("ApplicationWindow")
-    window.activate_action("menu.sync_traktor", None)
+    """Ein Menüeintrag; die Richtung wechselt im Fenster und wird gemerkt. Das Fenster bleibt dabei stehen."""
+    from gi.repository import Gtk
+    main = app.window("ApplicationWindow")
+    main.activate_action("menu.sync_traktor", None)
     sync = yield lambda: app.window("SyncWindow")
-    _direction(sync).set_selected(1)
+    yield lambda: sync.get_height() > 100
+    shown = lambda: [w for w in Gtk.Window.list_toplevels() if w.get_mapped() and w is not main]
+    sizes = [(sync.get_width(), sync.get_height())]
+    pages = []
+    for both in (True, False, True):
+        content, before = sync._content, _rows_of(sync)
+        _direction(sync).set_active(both)
+        if pages:
+            assert sync._content in (pages[0], sync) and not busy.running()     # schon gelesen: sofort da
+        else:
+            assert "Lese" in content._summary.get_text() and not content._apply_button.get_sensitive()
+            assert before == [False] * 3 and _rows_of(sync) == [True] * 3       # schon zu sehen, bevor gelesen ist
+        while sync._content is content:                             # durchgehend genau dieses eine Fenster
+            assert shown() == [sync], shown()
+            yield lambda: True
+        assert type(sync._content).__name__ == ("MixxxWindow" if both else "SyncWindow")
+        pages += [sync._content] if both and not pages else []
+        t0 = time.time()
+        yield lambda: time.time() - t0 > 0.5
+        assert shown() == [sync] and _direction(sync).get_active() is both and _rows_of(sync) == [both] * 3
+        assert sync._content._apply_button.get_sensitive() and "Lese" not in sync._content._summary.get_text()
+        sizes.append((sync.get_width(), sync.get_height()))
+    assert len(set(sizes)) == 1, sizes
+    assert len(app.objects("MixxxWindow")) <= 2, app.objects("MixxxWindow")
+    content = sync._content
+    content._opts._push.set_active(False)                           # der Inhalt rechnet auch hier weiter
+    yield lambda: not content._preview.running and content._plan.held
+    content._opts._push.set_active(True)
+    _direction(sync).set_active(False)
+    nml = app.path("collection.nml")
+    os.utime(nml, (time.time() + 10, time.time() + 10))             # inzwischen geändert: neu lesen
+    _direction(sync).set_active(True)
+    yield lambda: sync._content.both_ways and sync._content is not content
+    sync._content.close()
+    yield lambda: not shown()
+    main.activate_action("menu.sync_traktor", None)
     both = yield lambda: app.window("MixxxWindow")
-    yield lambda: app.window("SyncWindow") is None
+    _direction(both).set_active(False)                              # mitten im Wechsel geschlossen
     both.close()
-    window.activate_action("menu.sync_traktor", None)
-    both = yield lambda: app.window("MixxxWindow")
-    _direction(both).set_selected(0)
-    yield lambda: app.window("SyncWindow")
+    yield lambda: not busy.running()
+    assert not shown()
+
+
+def _rows_of(window):
+    """Sind die Zeilen der Karte „Zu … schicken“ bedienbar gezeigt?"""
+    content = window._content
+    if content.both_ways:
+        rows = content._opts._push, content._opts._create, content._opts._playlists
+    else:
+        rows = []
+        part = content._direction.get_first_child().get_next_sibling()
+        while part is not None:
+            rows.append(part)
+            part = part.get_next_sibling()
+    return [row.get_sensitive() for row in rows]
 
 
 def _direction(window):
     from gi.repository import Gtk
+    if hasattr(window._content, "direction"):
+        return window._content.direction
     pending = [window.get_child()]
     while pending:
         widget = pending.pop(0)
-        if hasattr(widget, "choice") and isinstance(widget.choice, Gtk.DropDown):
-            return widget.choice
+        if isinstance(getattr(widget, "direction", None), Gtk.Switch):
+            return widget.direction
         child = widget.get_first_child()
         while child is not None:
             pending.append(child)
@@ -1596,7 +1888,7 @@ def mixxx_store_choice(app):
     mixxxdb.is_running = lambda: False
     window = yield from opened()                                # alles abwählen: dann gibt es nichts zu tun
     button = window._apply_button
-    assert button.get_label() == "Anwenden" and button.get_sensitive()
+    assert button.get_label() == "Abgleichen" and button.get_sensitive()
     window._opts._create.set_active(False)
     window._opts._playlists.set_active(False)
     yield lambda: button.get_label() == "Auswahl speichern" and button.get_sensitive()
@@ -1606,11 +1898,11 @@ def mixxx_store_choice(app):
 
     window = yield from opened()                                # unverändert: gesperrt, zurückgestellt auch
     button, playlists = window._apply_button, window._opts._playlists
-    assert button.get_label() == "Anwenden" and not button.get_sensitive() and not playlists.get_active()
+    assert button.get_label() == "Abgleichen" and not button.get_sensitive() and not playlists.get_active()
     playlists.set_active(True)
     yield button.get_sensitive
     playlists.set_active(False)
-    yield lambda: not button.get_sensitive() and button.get_label() == "Anwenden" and not window._preview.running
+    yield lambda: not button.get_sensitive() and button.get_label() == "Abgleichen" and not window._preview.running
     playlists.set_active(True)
     mixxxdb.is_running = lambda: True                           # Mixxx läuft: speichern geht auch dann
     window._refresh()
