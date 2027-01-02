@@ -938,7 +938,7 @@ def sync_network(app):
     app.function("start_net")()
     window = yield lambda: app.window("NetWindow")
     yield _until_apply(window)
-    assert "Tracks ins Netzwerk: 3 neu" in window._effects.get_label(), window._effects.get_label()
+    assert window._tracks["→"].get_count() == "3" and "3 neu" in window._tracks["→"]._note.get_label()
     window._prefer.set_selected(1)
     assert not window._apply_button.get_sensitive()
     yield _until_apply(window)
@@ -953,7 +953,12 @@ def sync_network_not_mounted(app):
     app.function("start_net")()
     window = yield lambda: app.window("NetWindow")
     yield _until_apply(window)
-    yield lambda: "demselben Laufwerk" in window._room_label.get_label()
+    yield lambda: "demselben Laufwerk" in window._room_hint.get_text()
+    yield lambda: window._up.get_count() == "2" and window._down.get_count() == "0"
+    window._up.set_active(False)                                # nichts hochladen: dort bleibt es, wie es ist
+    yield lambda: window._down.get_count() == "0" and window._up.get_count() == ""
+    window._up.set_active(True)
+    yield lambda: window._up.get_count() == "2"
     window._apply(None)
     yield lambda: os.path.exists(app.path("netz/Music/ton1.wav")) and not window._running       # „Music“: Unterordner dort
     window.close()
@@ -967,8 +972,8 @@ def sync_network_not_mounted(app):
     app.function("start_net")(fresh=True)                       # „Neu anfangen“
     window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
     yield _until_apply(window)
-    assert "Tracks ins Netzwerk: 3 neu" in window._effects.get_label(), window._effects.get_label()
-    yield lambda: window._room_label.get_visible()
+    assert window._tracks["→"].get_count() == "3" and "3 neu" in window._tracks["→"]._note.get_label()
+    yield lambda: window._room_hint.get_visible()
     window._show_room("", [netsync.Shortage("/netz", 10, 5)])
     with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: asked.append(dialog.get_message())):
         window._apply_button.emit("clicked")
@@ -996,6 +1001,78 @@ def sync_network_orphans(app):
     yield lambda: "1 Datei(en) verschoben" in window._audio_label.get_label()
     assert not os.path.exists(old) and not window._orphan_box.get_visible() and not window._running
     assert os.path.exists(app.path("netz/Musik/ton1.wav"))
+
+
+def sync_tidal(app):
+    """Beide Karten: Anzahl je Zeile, ausgeschaltete Richtungen, und was davon ankommt."""
+    import checktree
+    import tidal
+    import tidaldialog
+    lists = app.objects("SourceList")[0]
+    lists.sync_tree(lists.sources["playlists"], [{"type": "playlist", "title": "Warm-up", "track_ids": [1, 2]}])
+    tracks = {"a": tidal.TidalTrack("a", "Track 1", "Artist 1"), "b": tidal.TidalTrack("b", "Unbekannt", "Wer")}
+    data = {"lists": [("l1", "Abend", ["a", "b"]), ("l2", "Nacht", ["a"])], "tracks": tracks}
+    got, tree = [], checktree.CheckTree([lists.sources["playlists"]], None, default=lambda _s: False)
+    window = tidaldialog.TidalWindow(app.window("ApplicationWindow"), data, list(app.library.values()), {},
+                                     lambda *choice: got.append(choice), tree)
+    window.present()
+    yield lambda: window.get_height() > 100
+    height = window.get_height()
+    assert (window._pull.get_count(), window._wishlist.get_count(), window._push.get_count()) == ("2", "1", "0")
+    window._checks["l1"].set_active(False)
+    assert (window._pull.get_count(), window._wishlist.get_count()) == ("1", "0")
+    window._pull.set_active(False)                              # nichts ausgewählt und nichts zu holen
+    assert not window._apply_button.get_sensitive() and not window._wishlist.get_sensitive()
+    tree.set(tree.children(tree.sources[0])[0], True)
+    window._refresh()
+    assert window._push.get_count() == "1" and window._apply_button.get_sensitive()
+    t0 = time.time()
+    yield lambda: time.time() - t0 > 0.3
+    assert window.get_height() == height, (window.get_height(), height)
+    window._apply_button.emit("clicked")
+    assert got == [({"l2"}, True, False, True)], got
+    app.function("apply_tidal")(data, None, {"l1"}, False, True, False)
+    folder = lists.import_folder("tidal")
+    assert [p.title for p in folder.children] == ["Abend"]
+    app.function("apply_tidal")(data, None, set(), False, False, False)        # aus: „Abgleich → Tidal“ bleibt
+    assert lists.import_folder("tidal") is folder and len(folder.children) == 1
+
+
+def sync_navidrome(app):
+    """Die Schalter gehen in den Abgleich, werden gemerkt und folgen den Einstellungen."""
+    from unittest import mock
+    import navidromeapi as na
+    app.function("open_navidrome")()
+    window = yield lambda: app.window("NavidromeWindow")
+    yield lambda: window.get_height() > 100
+    window._rows["playlists"].set_active(False)
+    window._rows["ratings_pull"].set_active(False)
+    assert not window._choose.get_sensitive() and window._apply_button.get_sensitive()
+    asked = []
+
+    def run(_client, _entries, _tracks, owned, base, options, _progress):
+        asked.append(options)
+        return {"owned": owned, "report": None, "missing": [], "ambiguous": [], "real": True, "songs": 3, "matched": 3,
+                "duplicates": 0, "examples": [], "imported": {"lists": [("Dort", [1])], "unknown": 0},
+                "ratings": {"here": {}, "stars": 1, "rated": 0, "base": base, "failed": []}}
+    with mock.patch.object(na, "run", run):
+        window._apply_button.emit("clicked")
+        assert not window._rows["import"].get_sensitive()
+        yield lambda: not window._running
+    assert not asked[0]["playlists"] and not asked[0]["ratings_pull"] and asked[0]["ratings_push"], asked
+    assert window._effects.get_text().startswith("3 Tracks zugeordnet"), window._effects.get_text()
+    yield lambda: not busy.running()
+    app.function("open_preferences")(tab="navidrome", parent=window, after=window.settings_changed)
+    prefs = yield lambda: app.window("PreferencesWindow")
+    assert not prefs._nd_rows["playlists"].get_active()
+    prefs._nd_rows["playlists"].set_active(True)
+    prefs._tidal_rows["tidal_push"].set_active(False)
+    prefs._on_ok()
+    yield lambda: window._rows["playlists"].get_active()
+    window.close()
+    yield lambda: _settings(app).get("navidrome_playlists") is True
+    assert _settings(app)["tidal_push"] is False and _settings(app)["tidal_pull"] is True
+    assert _settings(app)["navidrome_ratings_pull"] is False and _settings(app)["navidrome_ratings"] is True
 
 
 def read_tags(app):

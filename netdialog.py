@@ -6,16 +6,15 @@ import threading
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib, Pango
+from gi.repository import Gtk, GLib
 
 import busy
+import expert
 import netsync
+from synccards import FETCH, SEND, Hint, Row, SyncShell, button_row, card, column, label, pair
+from trackeditor import _available_height
 
 PREFER = [("ours", "dieses Gerät"), ("theirs", "das Netzwerk")]
-
-
-def _label(text="", **props):
-    return Gtk.Label(label=text, xalign=0, wrap=True, **props)
 
 
 def _size(n):
@@ -26,16 +25,39 @@ def _size(n):
     return str(n)
 
 
-class NetWindow(Gtk.Window):
+AUDIO_NOTES = ("fehlende oder neuere aus dem Netzwerk", "fehlende oder neuere von hier")
+
+
+def audio_rows(settings, on_change=None, possible=True):
+    """Zeilen „Audiodateien“ fürs Holen und fürs Schicken (auch in den Einstellungen)."""
+    both = bool(settings.get("net_audio_sync", True))
+    found = []
+    for name, note in zip(("net_audio_down", "net_audio_up"), AUDIO_NOTES):
+        row = Row("Audiodateien", note, possible and bool(settings.get(name, both)), on_change,
+                  tooltip="Zwischen Basis-Pfad und Audio-Ordner im Netzwerk. Bei Unterschieden gewinnt die neuere, gelöscht "
+                          "wird nichts.")
+        row.set_sensitive(possible)
+        found.append(row)
+    return found
+
+
+def audio_values(down, up):
+    down, up = down.get_active(), up.get_active()
+    return {"net_audio_down": down, "net_audio_up": up, "net_audio_sync": down or up}      # zuletzt: für ältere Versionen
+
+
+class NetWindow(SyncShell):
     """make_plan(prefer) -> Rechnung für den Hintergrund, die einen netsync.Plan liefert; on_apply(plan, with_audio) -> (Text, Kopieraufträge) oder
     None bei Abbruch (Text steht dann schon in einer Meldung); audio_jobs(plan, with_audio) -> Aufträge (Cover der
-    eigenen Ablage immer dabei). find_orphans(plan) -> [(Pfad, Größe)] der Dateien im Audio-Ordner im Netzwerk, die kein
+    eigenen Ablage immer dabei); with_audio: (holen?, schicken?). find_orphans(plan) -> [(Pfad, Größe)] der Dateien im Audio-Ordner im Netzwerk, die kein
     Track mehr benutzt; move_orphans(Pfade, progress) -> (Anzahl, Zielordner, Fehler). Beide laufen im Hintergrund."""
 
+    spare_lines = 4
+
     def __init__(self, parent, folder, device, settings, make_plan, on_apply, audio_jobs, first,
-                 on_copied=None, find_orphans=None, move_orphans=None):
+                 on_copied=None, find_orphans=None, move_orphans=None, on_stored=None):
         super().__init__(title="Im Netzwerk abgleichen", transient_for=parent, modal=True)
-        self.set_default_size(640, 520)
+        self.set_default_size(780, -1)
         self._settings, self._make_plan, self._on_apply, self._audio_jobs = \
             settings, make_plan, on_apply, audio_jobs
         self._on_copied = on_copied             # nach dem Kopieren: Ansicht neu (Cover sind jetzt da)
@@ -46,43 +68,50 @@ class NetWindow(Gtk.Window):
         self._audio_check = 0
         self._short = False                     # Platz reicht nicht für alle Dateien
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
-                      margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
-        box.append(_label(f"Austauschordner: {folder}\nDieses Gerät: {device}" + (
-            "\nErster Abgleich dieses Geräts: Was nur eine Seite hat, bekommt die andere; wo beide "
-            "Verschiedenes haben, gilt die unten gewählte Seite." if first else "")))
-        self._remote = _label()
-        box.append(self._remote)
+        self._first = first
 
-        row = Gtk.Box(spacing=8)
-        row.append(_label("Hat sich dasselbe auf beiden Seiten geändert, gewinnt"))
-        self._prefer = Gtk.DropDown.new_from_strings([label for _k, label in PREFER])
-        self._prefer.set_selected(1 if settings.get("net_prefer") == "theirs" else 0)
+        box = self._box = column()
+        self._summary = label("", "dim-label", tooltip_text=f"Austauschordner: {folder}\nDieses Gerät: {device}")
+        box.append(self._summary)
+        self._room_hint = Hint(warning=True)
+        box.append(self._room_hint)
+
         self._preview = busy.Preview(lambda: self._make_plan(self._prefer_key()), self._show, self._wait)
         self._refresh = self._preview.refresh
-        self._prefer.connect("notify::selected", lambda *_a: self._refresh())
-        row.append(self._prefer)
-        box.append(row)
         self._no_base = not settings.get("library_folder")  # dann gibt es nichts zu kopieren
-        self._audio = Gtk.CheckButton(
-            label="Audiodateien abgleichen (Basis-Pfad ↔ Audio-Ordner im Netzwerk; fehlende "
-                  "kopieren, bei Unterschieden gewinnt die neuere; gelöscht wird nichts)",
-            active=bool(settings.get("net_audio_sync", True)) and not self._no_base,
-            sensitive=not self._no_base)
-        self._audio.connect("toggled", lambda _c: self._check_audio())
-        box.append(self._audio)
+        self._down, self._up = audio_rows(settings, self._on_audio, not self._no_base)
+        self._tracks = {way: Row("Tracks", "", None) for way in (FETCH, SEND)}
+        self._lists = {way: Row("Playlists", "", None) for way in (FETCH, SEND)}
+        self._options = {way: Row("Einstellungen", "", None, tooltip="Die gemeinsamen Einstellungen aller Geräte")
+                         for way in (FETCH, SEND)}
+        box.append(pair(*(card(way, title, self._tracks[way], self._lists[way], self._options[way], audio)
+                          for way, title, audio in ((FETCH, "Vom Netzwerk holen", self._down),
+                                                    (SEND, "Ins Netzwerk schicken", self._up)))))
 
-        self._effects = _label(selectable=True)
+        self._conflicts = Hint("Ändern …", lambda: self._expert.open())
+        box.append(self._conflicts)
+        self._effects = label(selectable=True, visible=False)
         box.append(self._effects)
-        self._audio_label = _label()
+        self._audio_label = label(visible=False)
         box.append(self._audio_label)
-        bold = Pango.AttrList()
-        bold.insert(Pango.attr_weight_new(Pango.Weight.BOLD))
-        self._room_label = _label(visible=False, attributes=bold)
-        box.append(self._room_label)
+        row = Gtk.Box(spacing=8)
+        row.append(label("Hat sich dasselbe auf beiden Seiten geändert, gilt"))
+        self._prefer = Gtk.DropDown.new_from_strings([text for _k, text in PREFER])
+        self._prefer.set_selected(1 if settings.get("net_prefer") == "theirs" else 0)
+        row.append(self._prefer)
+
+        def stored(expanded):
+            settings[expert.KEY] = expanded
+            (on_stored or (lambda: None))()
+            self.shrink()
+        self._expert = expert.ExpertGroup(settings.get(expert.KEY, False), stored)
+        self._expert_box = self._expert.section(row, changed=lambda: self._prefer.get_selected() != 0)
+        self._expert.watch(self._prefer, "notify::selected")
+        self._prefer.connect("notify::selected", lambda *_a: self._refresh())
+        box.append(self._expert_box)
         self._orphan_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False, margin_top=6)
-        self._orphan_label = _label()
-        self._orphan_list = _label(selectable=True)
+        self._orphan_label = label()
+        self._orphan_list = label(selectable=True)
         listing = Gtk.Expander(label="Dateien zeigen", child=Gtk.ScrolledWindow(
             child=self._orphan_list, min_content_height=140, hscrollbar_policy=Gtk.PolicyType.NEVER))
         self._orphan_button = Gtk.Button(label="Nach „entfernt“ verschieben", halign=Gtk.Align.START)
@@ -93,15 +122,14 @@ class NetWindow(Gtk.Window):
         self._progress = Gtk.ProgressBar(show_text=True, visible=False)
         box.append(self._progress)
 
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END, vexpand=True, valign=Gtk.Align.END)
         self._cancel_button = Gtk.Button(label="Abbrechen")
         self._cancel_button.connect("clicked", self._on_cancel)
         self._apply_button = Gtk.Button(label="Abgleichen", css_classes=["suggested-action"])
         self._apply_button.connect("clicked", self._on_apply_clicked)
-        buttons.append(self._cancel_button)
-        buttons.append(self._apply_button)
-        box.append(buttons)
-        self.set_child(box)
+        box.append(button_row(self._cancel_button, self._apply_button))
+        self.set_child(Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                          propagate_natural_height=True,
+                                          max_content_height=_available_height(parent, 120)))
         self.connect("close-request", lambda *_a: self._running)
 
     def prepare(self, then):
@@ -111,44 +139,56 @@ class NetWindow(Gtk.Window):
     def _prefer_key(self):
         return PREFER[self._prefer.get_selected()][0]
 
+    def _with_audio(self):
+        """(Audiodateien holen?, Audiodateien schicken?)"""
+        return (self._down.get_active(), self._up.get_active()) if not self._no_base else (False, False)
+
+    def _on_audio(self, *_args):
+        self._check_audio()
+
+    def _text(self, widget, text):
+        widget.set_label(text)
+        widget.set_visible(bool(text))
+        self.grow()
+
     def _wait(self):
         self._audio_check += 1                  # läuft der Dateivergleich noch, gilt er nicht mehr
-        self._apply_button.set_sensitive(False)
+        self._apply_button.set_sensitive(False) # die Zahlen bleiben stehen, bis die neuen da sind
         self._orphan_box.set_visible(False)
-        self._effects.set_label("Vergleich wird berechnet …")
-        self._audio_label.set_label("")
 
     def _show(self, plan, error):
         if error is not None:
-            self._effects.set_label(f"Der Vergleich ließ sich nicht berechnen: {error}")
+            self._text(self._effects, f"Der Vergleich ließ sich nicht berechnen: {error}")
             return
         self._plan = plan
         info = plan.remote_info
-        self._remote.set_label(
-            f"Zuletzt abgeglichen: {info.get('device')} am {str(info.get('updated') or '')[:16].replace('T', ' ')}"
-            if info.get("device") else "Im Austauschordner liegt noch kein Stand – dieses Gerät legt ihn an.")
-        pulled, pushed = plan.track_changes()
-        lines = [f"Tracks vom Netzwerk: {len(plan.new_local)} neu · {len(plan.pull)} geändert · "
-                 f"{len(plan.delete_local)} entfernt",
-                 f"Tracks ins Netzwerk: {len(plan.new_remote)} neu · {len(plan.push)} geändert · "
-                 f"{len(plan.delete_remote)} entfernt"]
-        fields = {}
-        for changes in list(plan.pull.values()) + list(plan.push.values()):
-            for name in changes:
-                fields[name] = fields.get(name, 0) + 1
-        if fields:
-            lines.append("Geänderte Felder: " + " · ".join(
-                f"{netsync.FIELD_LABELS.get(n, n)} {c}" for n, c in sorted(fields.items(), key=lambda x: -x[1])[:8]))
-        if plan.playlists:
-            lines.append("Playlists: " + ("vom Netzwerk übernehmen" if plan.playlists == "pull"
-                                          else "ins Netzwerk schreiben"))
-        settings_count = len(plan.settings_pull) + len(plan.settings_push)
-        if settings_count:
-            lines.append(f"Einstellungen: {len(plan.settings_pull)} vom Netzwerk, "
-                         f"{len(plan.settings_push)} ins Netzwerk")
-        if plan.conflicts:
-            lines.append(f"Auf beiden Seiten geändert: {len(plan.conflicts)} Feld(er) – es gilt "
-                         f"{PREFER[self._prefer.get_selected()][1]}.")
+        self._summary.set_label((
+            f"Zuletzt abgeglichen: {info.get('device')} am {str(info.get('updated') or '')[:16].replace('T', ' ')}."
+            if info.get("device") else "Im Austauschordner liegt noch kein Stand, dieses Gerät legt ihn an.")
+            + " Nichts wird geändert, bis du auf „Abgleichen“ klickst.")
+        for way, new, changed, gone, direction, options in (
+                (FETCH, plan.new_local, plan.pull, plan.delete_local, netsync.PULL, plan.settings_pull),
+                (SEND, plan.new_remote, plan.push, plan.delete_remote, netsync.PUSH, plan.settings_push)):
+            parts = [f"{len(found)} {what}" for found, what in ((new, "neu"), (changed, "geändert"), (gone, "entfernt"))
+                     if found]
+            fields = {}
+            for changes in changed.values():
+                for name in changes:
+                    fields[name] = fields.get(name, 0) + 1
+            self._tracks[way].set_note(", ".join(parts) or "keine Änderungen")
+            self._tracks[way].set_count(len(new) + len(changed) + len(gone), "\n".join(
+                f"{netsync.FIELD_LABELS.get(n, n)}: {c}" for n, c in sorted(fields.items(), key=lambda x: -x[1])) or None)
+            moved = plan.playlists == direction
+            self._lists[way].set_note(("der Stand vom Netzwerk gilt" if way == FETCH else "der Stand von hier gilt")
+                                      if moved else "keine Änderungen")
+            self._options[way].set_note("geänderte gemeinsame Einstellungen" if options else "keine Änderungen")
+            self._options[way].set_count(len(options))
+        count = "1 Angabe ist" if len(plan.conflicts) == 1 else f"{len(plan.conflicts)} Angaben sind"
+        self._conflicts.show_text(f"{count} auf beiden Seiten verschieden. Es gilt {PREFER[self._prefer.get_selected()][1]}."
+                                  if plan.conflicts else "")
+        lines = []
+        if self._first:
+            lines.append("Erster Abgleich dieses Geräts: Was nur eine Seite hat, bekommt die andere.")
         if plan.unreachable:
             lines.append(f"{plan.unreachable} Track(s) verweisen auf Dateien außerhalb eines "
                          "Basis-Pfads, die es auf diesem Gerät nicht gibt; sie werden nicht kopiert. "
@@ -156,9 +196,13 @@ class NetWindow(Gtk.Window):
                          "ordnen“ und dort abgleichen.")
         if plan.delete_local:
             lines.append("Entfernte Tracks verschwinden nur aus der Mediathek; ihre Dateien bleiben.")
+        if self._no_base:
+            lines.append("Kein Basis-Pfad gesetzt: Tracks aus dem Netzwerk benutzen die Audiodateien direkt im "
+                         "Audio-Ordner im Netzwerk, kopiert wird nichts. Für Dateien auf diesem Gerät in den "
+                         "Einstellungen einen Basis-Pfad wählen.")
         if not plan.has_changes():
             lines.append("Die Mediathek ist auf dem Stand des Netzwerks.")
-        self._effects.set_label("\n".join(lines))
+        self._text(self._effects, "\n".join(lines))
         self._check_audio()
 
     def _check_audio(self):
@@ -167,14 +211,10 @@ class NetWindow(Gtk.Window):
             return
         self._audio_check += 1
         check = self._audio_check
-        if self._no_base:
-            self._audio_label.set_label(
-                "Kein Basis-Pfad gesetzt: Tracks aus dem Netzwerk benutzen die Audiodateien direkt "
-                "im Audio-Ordner im Netzwerk, kopiert wird nichts. Für Dateien auf diesem Gerät "
-                "in den Einstellungen einen Basis-Pfad wählen.")
-        audio = self._audio.get_active() and not self._no_base
-        if not self._no_base:
-            self._audio_label.set_label("Audiodateien werden verglichen …" if audio else "")
+        audio = self._with_audio()
+        for row, on in zip((self._down, self._up), audio):
+            row.set_note("wird verglichen …" if on else AUDIO_NOTES[row is self._up])
+            row.set_count(None)
         self._update_button(0)
         self._orphan_box.set_visible(False)
         self._show_room("", [])
@@ -188,21 +228,16 @@ class NetWindow(Gtk.Window):
             if check != self._audio_check:
                 return False
             self._show_room(*room)
-            def summary(what, files):
-                up = [j for j in files if j.upload]
-                down = [j for j in files if not j.upload]
-                return (f"{what}: {len(down)} herunterladen ({_size(sum(j.size for j in down))}), "
-                        f"{len(up)} hochladen ({_size(sum(j.size for j in up))})")
-            music, images = [j for j in jobs if not j.cover], [j for j in jobs if j.cover]
-            lines = [self._audio_label.get_label()] if self._no_base else []
-            if audio:
-                lines.append(summary("Audiodateien", music) if music else
-                             "Audiodateien: alle auf beiden Seiten vorhanden.")
-            if images:
-                lines.append(summary("Cover", images))
-            self._audio_label.set_label("\n".join(lines))
+            for row, on, up in ((self._down, audio[0], False), (self._up, audio[1], True)):
+                music = [job for job in jobs if job.upload == up and not job.cover]
+                images = [job for job in jobs if job.upload == up and job.cover]
+                texts = [] if not on else [_size(sum(job.size for job in music)) if music else "alle vorhanden"]
+                if images:
+                    texts.append(f"{len(images)} Cover ({_size(sum(job.size for job in images))})")
+                row.set_note(", dazu ".join(texts) or AUDIO_NOTES[up])
+                row.set_count(len(music) if on else None)
             self._update_button(len(jobs))
-            if audio and not jobs and not plan.has_changes():
+            if all(audio) and not jobs and not plan.has_changes():
                 self._look_for_orphans()                # alles auf dem gleichen Stand
             return False
 
@@ -219,8 +254,8 @@ class NetWindow(Gtk.Window):
             lines.append(f"Der Platz reicht nicht: „{item.folder}“ hat {_size(item.free)} frei, gebraucht werden etwa "
                          f"{_size(item.need)}.")
         self._short = bool(short)
-        self._room_label.set_label("\n".join("⚠ " + line for line in lines))
-        self._room_label.set_visible(bool(lines))
+        self._room_hint.show_text("\n".join(lines))
+        self.grow()
 
     def _on_apply_clicked(self, button):
         if not self._short:
@@ -229,7 +264,7 @@ class NetWindow(Gtk.Window):
         dialog = Gtk.AlertDialog()
         dialog.set_message("Der Platz reicht nicht für alle Dateien")
         dialog.set_detail("Back2Back kopiert sonst, bis das Laufwerk voll ist, und hält dann an. Ohne Audiodateien "
-                          "abgleichen: das Häkchen „Audiodateien abgleichen“ entfernen.")
+                          "abgleichen: die Schalter „Audiodateien“ ausschalten.")
         dialog.set_buttons(["Abbrechen", "Trotzdem abgleichen"])
         dialog.set_cancel_button(0)
         dialog.set_default_button(0)
@@ -270,15 +305,17 @@ class NetWindow(Gtk.Window):
             rest = len(found) - len(shown)
             self._orphan_list.set_label("\n".join(shown + ([f"… und {rest} weitere"] if rest else [])))
             self._orphan_box.set_visible(True)
+            self.grow()
             return False
         threading.Thread(target=work, daemon=True).start()
 
     def _on_move_orphans(self, _button):
         paths = self._orphans
         self._running = True                            # Fenster bleibt offen
-        for widget in (self._orphan_button, self._cancel_button, self._apply_button, self._audio, self._prefer):
+        for widget in (self._orphan_button, self._cancel_button, self._apply_button, self._down, self._up, self._prefer):
             widget.set_sensitive(False)
         self._progress.set_visible(True)
+        self.grow()
 
         def work():
             try:
@@ -295,7 +332,7 @@ class NetWindow(Gtk.Window):
             self._cancel_button.set_sensitive(True)
             self._cancel_button.set_label("Schließen")
             lines = [text] + ([f"{len(problems)} Fehler:"] if problems else []) + ["  " + p for p in problems[:8]]
-            self._audio_label.set_label("\n".join(lines))
+            self._text(self._audio_label, "\n".join(lines))
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -311,29 +348,32 @@ class NetWindow(Gtk.Window):
     def _on_cancel(self, _button):
         if self._running:
             self._cancel.set()
-            self._audio_label.set_label("Wird abgebrochen …")
+            self._text(self._audio_label, "Wird abgebrochen …")
         else:
             self.close()
 
     def _apply(self, _button):
         self._settings["net_prefer"] = self._prefer_key()
         if not self._no_base:
-            self._settings["net_audio_sync"] = self._audio.get_active()
-        result = self._on_apply(self._plan, self._audio.get_active())
+            self._settings.update(audio_values(self._down, self._up))
+        result = self._on_apply(self._plan, self._with_audio())
         if result is None:
             self.close()
             return
         text, jobs = result
-        self._effects.set_label(text)
+        self._text(self._effects, text)
+        self._conflicts.show_text("")
         if not jobs:
             self._finish(text)
             return
         self._running = True
         self._apply_button.set_sensitive(False)
         self._prefer.set_sensitive(False)
-        self._audio.set_sensitive(False)
+        self._down.set_sensitive(False)
+        self._up.set_sensitive(False)
         self._progress.set_visible(True)
-        self._audio_label.set_label(f"Kopiere {len(jobs)} Datei(en) …")
+        self.grow()
+        self._text(self._audio_label, f"Kopiere {len(jobs)} Datei(en) …")
 
         def work():
             copied = netsync.copy_audio(jobs, self._on_progress, self._cancel.is_set)
@@ -357,12 +397,12 @@ class NetWindow(Gtk.Window):
             if problems:
                 lines.append(f"{len(problems)} Fehler:")
             lines.extend("  " + p for p in problems[:8])
-        self._effects.set_label("\n".join(lines))
-        self._audio_label.set_label("")
+        self._text(self._effects, "\n".join(lines))
+        self._text(self._audio_label, "")
         self._cancel_button.set_label("Schließen")
         self._apply_button.set_visible(False)
         self._progress.set_visible(False)
-        if (self._audio.get_active() and not problems and not (copied and copied.skipped)
+        if (all(self._with_audio()) and not problems and not (copied and copied.skipped)
                 and not self._cancel.is_set()):
             self._look_for_orphans()
         return False

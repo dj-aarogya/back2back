@@ -1793,7 +1793,7 @@ def on_activate(app):
             if not progress.cancelled:
                 tree = tidal_tree()
                 tidaldialog.TidalWindow(win, data, list(library.values()), settings,
-                                        lambda selected, wishlist: apply_tidal(data, selected, wishlist, tree),
+                                        lambda *choice: apply_tidal(data, tree, *choice),
                                         push_tree=tree).present()
             return GLib.SOURCE_REMOVE
 
@@ -1853,12 +1853,37 @@ def on_activate(app):
             skip=lambda item: (item.parent_item is sl.sources[SYNC]
                                and item.title == externalsync.IMPORT_FOLDERS["tidal"]))
 
-    def apply_tidal(data, selected, wishlist, tree=None):
+    def apply_tidal(data, tree, selected, wishlist, pull, push):
+        """selected: Schlüssel der Listen, die geholt werden; pull, push: Ist eine Richtung aus, bleibt dort alles."""
         pushed = settings.get(tidal.PUSHED_SETTING)
         pushed = pushed if isinstance(pushed, dict) else {}
         settings[tidal.SKIP_SETTING] = [key for key, _t, _ids in data["lists"] if key not in selected]
         settings[tidal.KEEP_SETTING] = [key for key in selected if key in pushed.values()]
         settings[tidal.WISHLIST_SETTING] = wishlist
+        settings.update({tidal.PULL_SETTING: pull, tidal.PUSH_SETTING: push})
+        ids, summary = pull_tidal(data, selected, wishlist) if pull else ({}, "")
+        outgoing = []
+        if tree is not None:
+            settings[tidal.MARKS_SETTING] = tree.marks()
+        schedule_save()
+        if tree is not None and push:
+            outgoing = [(" / ".join(path), [library[i] for i in track_ids if i in library])
+                        for path, track_ids, _ro in our_playlists(tree)]
+        if not outgoing:
+            show_info("Abgleich mit Tidal angewendet", summary)
+            return
+        known = {track.id: tid for tid, track in tidal.plan(
+            data, list(library.values()), {key for key, _t, _ids in data["lists"]})["matched"].items()}
+        known.update({track_id: tid for tid, track_id in ids.items()})
+        existing = {key for key, _t, _ids in data["lists"]}
+        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
+        if tidal.can_write(tidal.load_tokens(tidal_token_file)):
+            push_tidal(client_id, outgoing, known, pushed, existing, summary)
+        else:                                                   # alte Anmeldung ohne Schreibrecht
+            tidal_login(client_id, lambda: push_tidal(client_id, outgoing, known, pushed, existing, summary))
+
+    def pull_tidal(data, selected, wishlist):
+        """Holt die Listen; gibt ({Tidal-id: Track-id}, Text) zurück."""
         result = tidal.plan(data, list(library.values()), selected)
         ids = {tid: track.id for tid, track in result["matched"].items()}
         created = []
@@ -1880,27 +1905,10 @@ def on_activate(app):
             if not nodes:
                 sl.remove_item(folder)
         library_changed()
-        summary = (f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
-                   f"In der Mediathek gefunden: {len(result['matched'])}\n"
-                   + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
-                      else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
-        outgoing = []
-        if tree is not None:
-            settings[tidal.MARKS_SETTING] = tree.marks()
-            outgoing = [(" / ".join(path), [library[i] for i in ids if i in library])
-                        for path, ids, _ro in our_playlists(tree)]
-        if not outgoing:
-            show_info("Abgleich mit Tidal angewendet", summary)
-            return
-        known = {track.id: tid for tid, track in tidal.plan(
-            data, list(library.values()), {key for key, _t, _ids in data["lists"]})["matched"].items()}
-        known.update({track_id: tid for tid, track_id in ids.items()})
-        existing = {key for key, _t, _ids in data["lists"]}
-        client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
-        if tidal.can_write(tidal.load_tokens(tidal_token_file)):
-            push_tidal(client_id, outgoing, known, pushed, existing, summary)
-        else:                                                   # alte Anmeldung ohne Schreibrecht
-            tidal_login(client_id, lambda: push_tidal(client_id, outgoing, known, pushed, existing, summary))
+        return ids, (f"Listen unter „Abgleich → Tidal“: {len(nodes)}\n"
+                     f"In der Mediathek gefunden: {len(result['matched'])}\n"
+                     + (f"Neu auf der Wunschliste: {len(created)}" if wishlist
+                        else f"Nicht in der Mediathek (übergangen): {len(result['new'])}"))
 
     def push_tidal(client_id, outgoing, known, pushed, existing, summary):
         client = tidal.Client(client_id, tidal.load_tokens(tidal_token_file),
@@ -1922,11 +1930,11 @@ def on_activate(app):
             progress.close()
             if err is not None:
                 show_info("Playlists nach Tidal schreiben fehlgeschlagen",
-                          summary + f"\n\nNach Tidal: {err}")
+                          f"{summary}\n\nNach Tidal: {err}".strip())
                 return GLib.SOURCE_REMOVE
             settings[tidal.PUSHED_SETTING] = new_pushed
             schedule_save()
-            lines = [summary, "",
+            lines = ([summary, ""] if summary else []) + [
                      f"Nach Tidal geschrieben: neu {report['created']} · ersetzt {report['updated']} · "
                      f"unverändert {report['unchanged']}"]
             for name, tracks in report["missing"].items():
@@ -1946,9 +1954,11 @@ def on_activate(app):
         return folder, netsync.audio_folder(settings), settings.get("library_folder", "") or ""
 
     def net_jobs(plan, with_audio, folder, audio, base_path):
+        """with_audio: (Audiodateien holen?, Audiodateien schicken?)"""
         records = plan.merged["tracks"]
         return (netsync.cover_plan(records, covers.store_folder(), folder)
-                + (netsync.audio_plan(records, base_path, audio) if with_audio else []))
+                + [job for job in (netsync.audio_plan(records, base_path, audio) if any(with_audio) else [])
+                   if with_audio[1 if job.upload else 0]])
 
     def start_net(fresh=False):
         """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen."""
@@ -1998,7 +2008,8 @@ def on_activate(app):
             audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers()),
             find_orphans=lambda plan: netsync.find_orphans(plan.merged["tracks"], audio, folder, importer.AUDIO_SUFFIXES),
             move_orphans=lambda paths, progress: netsync.move_orphans(paths, folder, audio, device,
-                                                                      importer.AUDIO_SUFFIXES, progress)),
+                                                                      importer.AUDIO_SUFFIXES, progress),
+            on_stored=schedule_save),
             "Im Netzwerk abgleichen")
 
     def ask_net_fresh(folder):
@@ -2172,8 +2183,7 @@ def on_activate(app):
         plain_entries = [(name, [na.plain(t) for t in tracks]) for name, tracks in entries]
         tracks = [na.plain(t) for t in library.values() if t.path]
         options = {"scan": bool(settings.get(na.SCAN_SETTING, False)),
-                   "ratings": bool(settings.get(na.RATINGS_SETTING, True)),
-                   "import": bool(settings.get(na.IMPORT_SETTING, True)),
+                   **na.choice(settings),
                    "theirs_win": tuple(fieldsources.Policy(settings, "navidrome").primary(f)
                                        for f in ("favorite", "rating"))}
         base = load_navidrome_state(key)

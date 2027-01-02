@@ -16,15 +16,18 @@ import labelrender as lr
 import mixxxdb
 import mixxxdialog
 import navidromeapi as na
+import navidromedialog
+import netdialog
 import netsync
 import player
 import purchases
 import recordings
 import settingsdialog
 import tidal
+import tidaldialog
 import storage
 import syncdialog
-from synccards import FETCH, card, direction_card, pair
+from synccards import FETCH, SEND, card, direction_card, pair
 import tagrules
 import theme
 import tips
@@ -362,7 +365,7 @@ class PreferencesWindow(Gtk.Window):
             self._folder_row.set_visible(on)
             self._managed_info.set_visible(on)
             x.update()
-            if hasattr(self, "_net_audio_sync"):
+            if hasattr(self, "_net_down"):
                 self._update_net_audio()
 
         self._managed.connect("toggled", show_managed)
@@ -795,8 +798,7 @@ class PreferencesWindow(Gtk.Window):
                     x.only(widget, lambda entry=entry: bool(entry.get_text().strip()))
                 x.watch(entry, "changed")
 
-        self._net_audio_sync = Gtk.CheckButton(label="Audiodateien mit Netzwerk-Ordner abgleichen",
-                                               active=bool(settings.get("net_audio_sync", True)))
+        self._net_down, self._net_up = netdialog.audio_rows(settings)
         self._net_audio_hint = _note("Nur mit Basis-Pfad („Allgemein → Mediathek“: „Dateien automatisch "
                                      "verwalten“): Audiodateien werden immer dort abgelegt.")
         self._update_net_audio()
@@ -804,7 +806,10 @@ class PreferencesWindow(Gtk.Window):
             _heading("Mehrere Geräte abgleichen"),
             _note("Der Netzwerk-Abgleich tauscht über den Austauschordner Tracks, Cues, Raster, Playlists "
                   "und gemeinsame Einstellungen. Jedes Gerät behält seine eigene Mediathek."),
-            grid, self._net_audio_sync, self._net_audio_hint)
+            grid, _heading("Was abgeglichen wird"),
+            _note("Tracks, Playlists und gemeinsame Einstellungen gehören immer dazu."),
+            pair(card(FETCH, "Vom Netzwerk holen", self._net_down), card(SEND, "Ins Netzwerk schicken", self._net_up)),
+            self._net_audio_hint)
 
     def _tidal_page(self, settings):
         """Client-ID und Rücksprungadresse für den Tidal-Abgleich (siehe tidal.py)."""
@@ -830,11 +835,13 @@ class PreferencesWindow(Gtk.Window):
                                          "eintragen. Beim ersten Abgleich öffnet sich der Browser zur "
                                          "Anmeldung."))
         setup.get_child().set_margin_top(6)
+        self._tidal_rows = tidaldialog.rows(settings)
         return _page(
             _heading("Tidal"),
             _note("Übernimmt Lieblingstracks und eigene Playlists; unbekannte Tracks auf Wunsch als "
                   "„Gesucht“. Die Anmeldung bleibt auf diesem Gerät."),
-            grid, logout, setup)
+            grid, logout, setup,
+            _heading("Was abgeglichen wird"), tidaldialog.cards(self._tidal_rows))
 
     def _navidrome_page(self, settings):
         """Server und Anmeldung für „Mit Navidrome abgleichen“; Pfade und Scan für Experten."""
@@ -861,28 +868,18 @@ class PreferencesWindow(Gtk.Window):
             label="Vor dem Abgleich neue Dateien scannen lassen (wartet, bis Navidrome fertig ist)",
             active=bool(settings.get(na.SCAN_SETTING, False)))
         x.watch(self._nd_scan, "toggled")
-        self._nd_ratings = Gtk.CheckButton(
-            label="Favoriten und Bewertungen in beide Richtungen abgleichen",
-            active=bool(settings.get(na.RATINGS_SETTING, True)))
-        self._nd_import = Gtk.CheckButton(
-            label="Playlists aus Navidrome übernehmen",
-            active=bool(settings.get(na.IMPORT_SETTING, True)))
+        self._nd_rows = navidromedialog.rows(na.choice(settings))
         auto_keys = [k for k, _l in na.AUTO_MODES]
         self._nd_auto = Gtk.DropDown.new_from_strings([label for _k, label in na.AUTO_MODES])
         auto = settings.get(na.AUTO_SETTING, "off")
         self._nd_auto.set_selected(auto_keys.index(auto) if auto in auto_keys else 0)
-        for widget, signal in ((self._nd_ratings, "toggled"), (self._nd_import, "toggled")):
-            x.watch(widget, signal)
-        expert_box = _box(
-            _heading("Abgleich"), self._nd_ratings, self._nd_import,
-            _note("Nur auf einer Seite geändert: der Wert geht hinüber. Auf beiden: es gilt die Hauptquelle (Seite „Quellen“)."),
-            _heading("Scan"), self._nd_scan)
-        x.only(expert_box, lambda: bool(self._nd_scan.get_active() or not self._nd_ratings.get_active()
-                                          or not self._nd_import.get_active()))
+        expert_box = _box(_heading("Scan"), self._nd_scan)
+        x.only(expert_box, self._nd_scan.get_active)
         return _page(
             _heading("Navidrome-Server"),
             _note("Gespeichert wird nur ein Token aus dem Passwort, und nur auf diesem Gerät."),
             grid, self._nd_status,
+            _heading("Was abgeglichen wird"), navidromedialog.cards(self._nd_rows),
             _heading("Zuordnung der Tracks"),
             self._tooltip(
                 _note("Am sichersten: in Navidrome unter „Players“ bei „back2back“ „Report Real Path“ "
@@ -911,8 +908,7 @@ class PreferencesWindow(Gtk.Window):
         values = {na.URL_SETTING: na.normalize_url(self._nd_url.get_text()),
                   na.USER_SETTING: self._nd_user.get_text().strip(),
                   na.SCAN_SETTING: self._nd_scan.get_active(),
-                  na.RATINGS_SETTING: self._nd_ratings.get_active(),
-                  na.IMPORT_SETTING: self._nd_import.get_active(),
+                  **na.choice_values({name: row.get_active() for name, row in self._nd_rows.items()}),
                   na.AUTO_SETTING: na.AUTO_MODES[self._nd_auto.get_selected()][0]}
         auth = self._navidrome_auth()
         if auth:
@@ -1050,7 +1046,8 @@ class PreferencesWindow(Gtk.Window):
 
     def _update_net_audio(self):
         on = self._managed.get_active()
-        self._net_audio_sync.set_sensitive(on)
+        self._net_down.set_sensitive(on)
+        self._net_up.set_sensitive(on)
         self._net_audio_hint.set_visible(not on)
 
     def _on_browse_entry(self, _button, entry):
@@ -1635,6 +1632,7 @@ class PreferencesWindow(Gtk.Window):
             recordings.SETTING: os.path.expanduser(self._recordings_entry.get_text().strip()),
             tidal.CLIENT_SETTING: self._tidal_client.get_text().strip(),
             tidal.REDIRECT_SETTING: self._tidal_redirect.get_text().strip(),
+            **{name: row.get_active() for name, row in self._tidal_rows.items()},
             **self._navidrome_values(),
             "color_names": {key: entry.get_text().strip()
                             for key, entry in self._color_entries.items() if entry.get_text().strip()},
@@ -1646,7 +1644,7 @@ class PreferencesWindow(Gtk.Window):
             expert.KEY: self._expert.active,
         }
         if managed:
-            values["net_audio_sync"] = self._net_audio_sync.get_active()
+            values.update(netdialog.audio_values(self._net_down, self._net_up))
         mixxx = {}
         self._mixxx_opts.store(mixxx)
         values.update(mixxx)

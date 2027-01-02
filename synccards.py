@@ -12,7 +12,8 @@ def label(text="", *classes, **props):
 
 
 class Row(Gtk.Box):
-    """Was übertragen wird (title), eine Erklärung darunter, rechts Anzahl und Schalter. extra: Knopf unter der Erklärung."""
+    """Was übertragen wird (title), eine Erklärung darunter, rechts Anzahl und Schalter. extra: Knopf unter der Erklärung;
+    active=None: ohne Schalter, weil es immer dazugehört."""
 
     def __init__(self, title, note="", active=True, on_change=None, extra=None, tooltip=None):
         super().__init__(spacing=10, css_classes=["sync-row"], tooltip_text=tooltip)
@@ -21,7 +22,10 @@ class Row(Gtk.Box):
         self._note = label(note, "dim-label", "caption")
         self._texts.append(self._note)
         self._count = Gtk.Label(valign=Gtk.Align.CENTER, visible=False, xalign=1)
-        self.switch = Gtk.Switch(active=bool(active), valign=Gtk.Align.CENTER)
+        self.switch = Gtk.Switch(active=active is None or bool(active), valign=Gtk.Align.CENTER)
+        if active is None:                              # hält den Platz frei: Die Zahlen stehen untereinander
+            self.switch.set_opacity(0)
+            self.switch.set_sensitive(False)
         self.switch.update_property([Gtk.AccessibleProperty.LABEL], [title])
         self.switch.connect("notify::active", self._on_switch)
         self._on_change = on_change
@@ -126,6 +130,30 @@ def direction_card(name, on_switch, states=(True, True, True)):
     return box
 
 
+def column():
+    """Der Inhalt eines Abgleich-Fensters, von oben nach unten."""
+    return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=14, margin_bottom=14, margin_start=16,
+                   margin_end=16)
+
+
+def button_row(*buttons):
+    """Die Knöpfe unten rechts; was darüber frei bleibt, ist Platz für Hinweise."""
+    box = Gtk.Box(spacing=8, halign=Gtk.Align.END, valign=Gtk.Align.END, vexpand=True)
+    for button in buttons:
+        box.append(button)
+    return box
+
+
+def choose_button(widget, text="", height=300):
+    """Knopf „Auswählen …“, der widget (Häkchen) mit einer Erklärung aufklappt."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    if text:
+        box.append(label(text, "dim-label", max_width_chars=40))
+    box.append(Gtk.ScrolledWindow(child=widget, min_content_height=height, min_content_width=320,
+                                  hscrollbar_policy=Gtk.PolicyType.NEVER))
+    return Gtk.MenuButton(label="Auswählen …", popover=Gtk.Popover(child=box))
+
+
 class SyncShell(Gtk.Window):
     """Abgleich-Fenster, das seinen Inhalt an ein schon offenes abgeben kann (show_in). So wechselt die Richtung, ohne
     dass ein Fenster zu- und ein anderes aufgeht. Die Klassen hier sprechen das sichtbare Fenster über shell an.
@@ -138,6 +166,10 @@ class SyncShell(Gtk.Window):
     def __init__(self, **props):
         super().__init__(**props)
         self.shell = self                               # das Fenster, in dem der Inhalt steht
+        keys = Gtk.ShortcutController()
+        keys.add_shortcut(Gtk.Shortcut(trigger=Gtk.ShortcutTrigger.parse_string("Escape"),
+                                       action=Gtk.CallbackAction.new(lambda *_a: self.close() or True)))
+        self.add_controller(keys)
         self._content = self                            # im sichtbaren Fenster: wessen Inhalt es zeigt
         self._frame = 0                                 # dort auch: Höhe der Titelleiste, falls es sie selbst zeichnet
         self._pages = {}                                # dort auch: {beide Richtungen?: der Inhalt dafür}
@@ -177,7 +209,7 @@ class SyncShell(Gtk.Window):
             self.destroy()
             return
         width, height = shell.get_width(), shell.get_height()
-        shell._frame = height - shell.get_child().get_height()
+        shell._frame = shell._around()
         before = shell._content
         before._page = shell.get_child()
         shell._pages[before.both_ways] = before
@@ -197,6 +229,11 @@ class SyncShell(Gtk.Window):
             self._preview.resume()                      # Optionen und Mediathek können anders sein als vorhin
         shell.set_default_size(width, max(height, self._needed()))
 
+    def _around(self):
+        """Höhe der Titelleiste, falls das Fenster sie selbst zeichnet (Ränder gehören zum Inhalt)."""
+        child = self.get_child()
+        return self.get_height() - child.get_height() - child.get_margin_top() - child.get_margin_bottom()
+
     def _needed(self):
         """Nötige Höhe des Inhalts samt Platz für spare_lines Zeilen Hinweise: So springt das Fenster nicht, wenn
         beim Umschalten welche kommen und gehen."""
@@ -204,13 +241,14 @@ class SyncShell(Gtk.Window):
         height = self._box.measure(Gtk.Orientation.VERTICAL, width)[1]
         if self.spare_lines:
             line = Gtk.Label(label="X").measure(Gtk.Orientation.VERTICAL, -1)[1]
-            used = self._effects.measure(Gtk.Orientation.VERTICAL, width)[1] if self._effects.get_visible() else 0
+            used = self._effects.measure(Gtk.Orientation.VERTICAL, width)[1] if self._effects.get_visible() else \
+                -self._box.get_spacing()
             height += max(0, self.spare_lines * line - used)
         child = self.shell.get_child()
         if isinstance(child, Gtk.ScrolledWindow) and child.get_max_content_height() > 0:
             height = min(height, child.get_max_content_height())        # sonst höher als der Bildschirm
         if self.shell.get_mapped() and child.get_height():      # 0: eben erst eingesetzt, noch ohne Maße
-            self.shell._frame = self.shell.get_height() - child.get_height()
+            self.shell._frame = self.shell._around()
         return height + self.shell._frame
 
     def present(self):

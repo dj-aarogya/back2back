@@ -287,6 +287,13 @@ class Scenarios(unittest.TestCase):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("sync_traktor_both_ways")
 
+    def test_sync_tidal(self):
+        self.play("sync_tidal")
+
+    def test_sync_navidrome(self):
+        self.play("sync_navidrome", navidrome_url="http://127.0.0.1:9", navidrome_user="ich",
+                  navidrome_auth={"salt": "a", "token": "b"})
+
     def test_sync_network(self):
         self.play("sync_network", net_folder=self.path("netz"), net_audio_sync=False)
 
