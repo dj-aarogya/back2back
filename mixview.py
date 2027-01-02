@@ -197,7 +197,7 @@ class DeckStrip(Gtk.Box):
         if not getattr(player, "tempo_available", lambda: True)():
             for widget in (self.pitch, self._tempo):
                 widget.set_sensitive(False)
-                widget.set_tooltip_text("Tempo ändern nicht möglich: GStreamer-Element „scaletempo“ fehlt")
+                widget.set_tooltip_text("Tempo ändern nicht möglich: GStreamer fehlt")
         self.keylock.connect("toggled", self._on_keylock)
 
         for widget in (self._play, self._cue, self._title, self._time,

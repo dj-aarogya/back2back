@@ -74,7 +74,7 @@ class SmokeTest:
             self._log("GStreamer nicht verfügbar", False)
             return
         self._log(f"GStreamer {Gst.version_string()}")
-        for element in ("audiomixer", "scaletempo", "volume", "uridecodebin", "audioconvert",
+        for element in ("audiomixer", "volume", "uridecodebin", "audioconvert",
                         "audioresample", "appsink", "autoaudiosink"):
             self._log(f"Element {element}", Gst.ElementFactory.find(element) is not None)
         for kind, names in DECODERS.items():
