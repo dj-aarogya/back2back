@@ -446,7 +446,6 @@ class Channel:
         # läuft die Position mit dem Tempo weiter
         self._map = []
         self._last_segment = None                # zuletzt gesehenes Segment am Ausgang
-        self._wrap_from = {}                     # Seek ohne Flush (seqnum) -> Position, bis zu der vorher dekodiert war
         self._flushed = True                     # nächstes Segment bekommt einen neuen Versatz
         self._hold = 0.0                         # Position, solange blockiert / bis es losgeht
         self._block_id = None
@@ -462,7 +461,6 @@ class Channel:
         self._settling = False                   # gleich folgt ein Sprung: keinen neuen beginnen
         self._out_start, self._out_samples = None, 0   # fortlaufende Zeitstempel seit dem Sprung
         self._out_segment = None                 # Segment am Mixer (das nach dem Sprung)
-        self._out_end = None                     # Laufzeit (inkl. Versatz) bis zu der dekodiert ist
         self._in_end = None                      # Position (ns), bis zu der der Dekoder geliefert hat
         self._waiting = False                    # Seek ohne Flush unterwegs: bis zum Segment verwerfen
         self._loop = None                        # (Anfang, Ende) in ns
@@ -501,8 +499,8 @@ class Channel:
         # _keylock_next gilt ab dem nächsten Segment, _keylock ist der Stand im Streaming-Thread
         self._keylock = self._keylock_next = True
         self._resampler, self._stretcher = Resampler(), stretch.Stretcher()
-        self._map_rate = 1.0                     # Tempo im zuletzt eingeplanten Segment
         self._pushing = False
+        self._left = 0.0                         # Vorrat der Tempo-Stufe beim letzten Segment (Samples am Ausgang)
         self._from = 0                           # Anfang des Segments: Manche Dekoder liefern auch davor
         self._rates = {}                         # Segmentnummer -> Tempo
         self._last_seqnum = None                 # Nummer zu _last_segment
@@ -573,7 +571,7 @@ class Channel:
                 self._last_segment = None
                 self._flushed = True
                 self._out_start, self._out_samples = None, 0
-                self._out_segment = self._out_end = None
+                self._out_segment = None
                 self._skip = 0
         elif kind == Gst.EventType.SEGMENT:
             segment = event.parse_segment().copy()
@@ -598,7 +596,6 @@ class Channel:
                     self._audible_from = first
                     self._mixpad.set_offset(start - segment.to_running_time(Gst.Format.TIME, segment.position))
                     self._map = [(start, segment.position, rate)]
-                    self._map_rate = rate
                     self._last_segment, self._last_seqnum = segment, event.get_seqnum()
                     # Bezug ist der Segmentanfang, nicht der Zeitstempel des ersten Puffers
                     self._out_start, self._out_samples = segment.position, 0
@@ -612,25 +609,20 @@ class Channel:
                     # Start = Ende dessen, was schon am Mixer ist (die Puffer werden lückenlos
                     # dahinter gestempelt); die Basis des Segments ist nicht bei jedem Dekoder
                     # fortlaufend (MP3 beginnt nach Seeks ohne Flush wieder bei 0)
-                    # Die Tempo-Stufe spielt danach erst ihren Vorrat an bisherigem Ton aus, noch mit dem
-                    # bisherigen Tempo; die neue Stelle kommt, wenn er leer ist. Der Vorrat ist der Abstand
-                    # zwischen dem, was hier am Ausgang zu hören ist, und dem, wie weit vorher dekodiert
-                    # war. Bei einem Tempowechsel geht der Ton so nahtlos weiter, bei einer Schleife
-                    # springt er, wenn der Vorrat aufgebraucht ist
+                    # Die Tempo-Stufe spielt danach erst ihren Vorrat an bisherigem Ton aus (_left, genau in
+                    # Samples); die neue Stelle kommt, wenn er leer ist. Darin können noch ein Schleifenende
+                    # und mehrere Tempi stecken: Deren Einträge bleiben, der neue kommt dahinter
                     rate = self._tempo_of(event)
-                    start = self._out_end
-                    if start is None:
+                    start = None
+                    if self._out_start is not None and self._out_segment is not None:
+                        start = self._out_segment.to_running_time(
+                            Gst.Format.TIME, self._out_start + int((self._out_samples + self._left) * Gst.SECOND / RATE))
+                    if start is not None and start not in (-1, Gst.CLOCK_TIME_NONE):
+                        start += self._mixpad.get_offset()
+                    else:
                         start = segment.to_running_time(Gst.Format.TIME, segment.position) \
                             + self._mixpad.get_offset()
-                    here = self._map_at(start)
-                    until = self._wrap_from.pop(event.get_seqnum(), None)
-                    entries = []
-                    if here is not None and until is not None and until > here:
-                        entries.append((start, here, self._map_rate))
-                        start += int((until - here) / self._map_rate)
-                    entries.append((start, segment.position, rate))
-                    self._map = self._prune(self._map + entries)
-                    self._map_rate = rate
+                    self._map = self._prune(self._map + [(start, segment.position, rate)])
                     self._last_segment, self._last_seqnum = segment, event.get_seqnum()
                     # nicht weitergeben: der Mixer bleibt im Segment nach dem Sprung, die Puffer
                     # werden fortlaufend gestempelt (siehe _on_buffer)
@@ -677,10 +669,6 @@ class Channel:
         buffer.duration = (self._out_samples + samples) * Gst.SECOND // RATE \
             - self._out_samples * Gst.SECOND // RATE
         self._out_samples += samples
-        if self._out_segment is not None:
-            end = self._out_segment.to_running_time(Gst.Format.TIME, buffer.pts + buffer.duration)
-            if end not in (-1, Gst.CLOCK_TIME_NONE):
-                self._out_end = end + self._mixpad.get_offset()
         return Gst.PadProbeReturn.OK
 
     def _on_tempo(self, pad, info):
@@ -719,6 +707,7 @@ class Channel:
             self._resampler.step = rate
             self._stretcher.set_rate(rate)
             self._from = segment.start
+            self._left = self._stretcher.left if self._keylock else 0.0
             with self._lock:
                 self._rates[event.get_seqnum()] = rate
                 while len(self._rates) > 32:
@@ -799,10 +788,6 @@ class Channel:
             with self._lock:
                 if self._waiting:
                     self._waiting = False
-                if self._in_end is not None:     # Seek ohne Flush: bis hierher war dekodiert
-                    self._wrap_from[event.get_seqnum()] = self._in_end
-                    if len(self._wrap_from) > 16:
-                        self._wrap_from.pop(next(iter(self._wrap_from)))
                 self._in_end = segment.position
                 if abs(segment.rate - self._rate) > 1e-9:
                     # Tempo wurde geändert, während ein Seek unterwegs war: gleich nachholen

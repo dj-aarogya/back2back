@@ -11,14 +11,96 @@ das folgende Deck je Master-Beat spielt (1, 2 oder 0.5).
 
 Bei dynamischen Rastern (Beats in unregelmäßigen Abständen, z. B. live eingespielt) zählt das Tempo
 an der Stelle, an der jedes Deck gerade spielt (local_bpm); k wird einmal aus den mittleren BPM
-gewählt.
+gewählt. Gerechnet wird dann mit steady(grid): Die Beats solcher Raster sind gemessen und liegen einzeln einige ms
+daneben; folgte Sync jedem davon, schwankte der Abstand der Decks hörbar.
 """
 import bisect
 import math
 
+import numpy as np
+
 FACTORS = (1.0, 2.0, 0.5)
 SAME_TEMPO = 0.03               # so weit (Anteil) dürfen Beat-Längen um ein gemeinsames Tempo schwanken
 LOCAL_SPAN = 4                  # Beats, über die local_bpm das Tempo an einer Stelle mittelt
+
+
+SMOOTH = (3, 12)                # so viele Beats davor und danach zählen beim Glätten (steady): je ungenauer, desto mehr
+_steady = []                    # [(beats, geglättetes Raster)], die zuletzt gebrauchten
+
+
+def steady(grid):
+    """Das Raster mit geglätteten Beats (dynamisch), sonst unverändert. Beatlisten werden nie verändert, nur ersetzt:
+    Dieselbe Liste gibt wieder dasselbe Ergebnis."""
+    beats = grid.get("beats") if grid else None
+    if not beats or len(beats) < 8:
+        return grid
+    for known, result in _steady:
+        if known is beats:
+            return result
+    result = {**grid, "beats": smoothed(beats)}
+    _steady.append((beats, result))
+    del _steady[:-4]
+    return result
+
+
+def smoothed(beats):
+    """Jeder Beat auf der Ausgleichsgeraden durch seine Nachbarn. An einem Tempowechsel oder einer Naht (ein kürzerer
+    oder längerer Beat) zählen nur die Nachbarn auf derselben Seite."""
+    times = np.asarray(beats, float)
+    count, gaps = len(times), np.diff(times)
+    padded = np.pad(gaps, 3, mode="reflect")
+    step = np.median(np.lib.stride_tricks.sliding_window_view(padded, 6), axis=1)      # Abstand um jeden Beat
+    noise = 1.4826 * np.median(np.abs(np.diff(times, 2))) / math.sqrt(6)                # Messfehler eines Beats
+    # So weit darf ein Nachbar von der erwarteten Stelle liegen; je ferner, desto ungenauer ist die Erwartung
+    limit = np.minimum(max(0.006, 4 * noise), 0.15 * step)
+    weights, moments, squares = np.ones(count), np.zeros(count), np.zeros(count)
+    values, products = np.zeros(count), np.zeros(count)
+    # Genau gemessenes kaum glätten: Ein Tempo, das wandert (live gespielt), läge sonst daneben
+    reach = int(min(SMOOTH[1], max(SMOOTH[0], round(3000 * noise))))
+    for side in (-1, 1):
+        alive = np.ones(count, bool)
+        for distance in range(1, reach + 1):
+            n = side * distance
+            index = np.arange(count) + n
+            alive &= (index >= 0) & (index < count)
+            apart = times[np.clip(index, 0, count - 1)] - times - n * step
+            alive &= np.abs(apart) <= limit * (1 + distance / 4)
+            weight = alive * (0.5 + 0.5 * math.cos(math.pi * distance / (reach + 1)))
+            weights += weight
+            moments += weight * n
+            squares += weight * n * n
+            values += weight * apart
+            products += weight * n * apart
+    spread = weights * squares - moments ** 2
+    shift = np.where(spread > 1e-9, (squares * values - moments * products) / np.maximum(spread, 1e-9), 0.0)
+    result = times + shift
+    return beats if np.any(np.diff(result) <= 0) else result.tolist()
+
+
+def looped(grid, loop, t):
+    """(Raster, Beats) für ein Deck an der Stelle t, das vielleicht in der Schleife `loop` = (Anfang, Ende) läuft.
+
+    Darin zählt ihre eigene Länge als glatte Zahl von Beats: Liegt das Ende ein paar ms neben dem Raster, rutschte der
+    Takt sonst mit jedem Durchlauf weiter, und Sync zöge jedes Mal nach. Beats: Länge der Schleife, 0 ohne
+    Schleife; None, wenn sie zu keinem Takt passt (der Versatz sagt dann nichts)."""
+    grid = steady(grid)
+    if not grid or not loop or not loop[0] - 0.001 <= t <= 2 * loop[1] - loop[0]:
+        return grid, 0
+    start, end = loop
+    first = beat_phase(grid, start)
+    length = beat_phase(grid, end) - first
+    for step in (1.0, 0.5, 0.25, 0.125):
+        count = round(length / step) * step
+        if count and abs(length - count) <= max(0.1 * step, 0.01 * count):
+            bpm = 60.0 * count / (end - start)
+            return {"bpm": bpm, "offset": start - first * 60.0 / bpm}, count
+    return grid, None
+
+
+def seam_step(*jumps):
+    """Kleinster gewollter Abstand für phase_error, wenn die Phase an den Nähten um so viele Beats springt: 1 (ganze
+    Beats), bei einer Schleife von 1/2 oder 1 1/2 Beats 0.5 …"""
+    return next((step for step in (1.0, 0.5, 0.25, 0.125) if all(abs(wrap(jump, step)) < 1e-6 for jump in jumps)), 0.0625)
 
 
 def beat_phase(grid, t):
@@ -87,15 +169,15 @@ def matched_rate(bpm, master_bpm, k):
     return master_bpm * k / bpm
 
 
-def _wrap(x):
-    """Auf den Bereich [-0.5, 0.5) bringen (Abstand zum nächsten ganzen Beat)."""
-    return (x + 0.5) % 1.0 - 0.5
+def wrap(x, step=1.0):
+    """Abstand zum nächsten Vielfachen von `step`, −step/2 bis step/2 (1 = ganze Beats)."""
+    return (x + step / 2) % step - step / 2
 
 
-def phase_error(grid, position, master_grid, master_position, k=1.0):
+def phase_error(grid, position, master_grid, master_position, k=1.0, step=1.0):
     """Wie weit das Deck den Beats des Masters voraus ist, in Beats des Decks (−0.5 bis 0.5;
-    negativ: hinterher)."""
-    return _wrap(beat_phase(grid, position) - beat_phase(master_grid, master_position) * k)
+    negativ: hinterher). step: siehe seam_step."""
+    return wrap(beat_phase(grid, position) - beat_phase(master_grid, master_position) * k, step)
 
 
 def aligned_position(grid, position, master_grid, master_position, k=1.0):

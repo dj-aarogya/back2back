@@ -574,11 +574,11 @@ class Deck:
 
     # ---------- Loops ----------
     def _loop_end(self, start, beats):
-        grid = self.grid
-        if grid and beats == int(beats):
-            return round(beatgrid.time_after_beats(grid, start, int(beats)), 5)
-        period = beatgrid.period_at(grid, start) if grid else 0.5
-        return round(start + beats * period, 5)
+        """Länge nach dem geglätteten Raster: Ein Messfehler am letzten Beat wiederholte sich mit jedem Durchlauf."""
+        grid = beatsync.steady(self.grid)
+        if not grid:
+            return round(start + beats * 0.5, 5)
+        return round(beatsync.shifted_by_beats(grid, start, beats), 5)
 
     def _activate_loop(self, start, end, from_position=None):
         self.player.set_loop(start, end, from_position)
@@ -640,7 +640,7 @@ class Deck:
             self.notify()
             return
         start, end = loop
-        period = beatgrid.period_at(self.grid, start) if self.grid else None
+        period = beatsync.beat_length(beatsync.steady(self.grid), start) if self.grid else None
         if period:                                   # auf Beats rechnen: bleibt auf dem Raster
             beats = (end - start) / period * factor
             nearest = self._nearest_size(beats)
