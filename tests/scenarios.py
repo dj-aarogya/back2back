@@ -487,6 +487,15 @@ def sync_traktor_both_ways(app):
     options._push.set_active(True)
     yield _until_apply(window)
     assert not window._plan.held
+    height = window.get_height()
+    rows = (options._push, options._pull, options._create, options._import_playlists, options._playlists)
+    for row in rows:                                                # viel zu melden: nichts springt, nichts ist verdeckt
+        row.set_active(False)
+        yield lambda: not window._preview.running
+        assert window.get_height() == height and window._needed() <= height, (height, window._needed())
+    for row in rows:
+        row.set_active(True)
+    yield _until_apply(window)
     window._apply(None)
     yield lambda: app.library[1].rating == 4                        # hier leer, in Traktor vier Sterne
     with open(app.path("collection.nml"), encoding="utf-8") as file:
@@ -1067,22 +1076,45 @@ def menus(app):
 
 
 def traktor_direction(app):
-    """Ein Menüeintrag; die Richtung wechselt im Fenster und wird gemerkt."""
-    window = app.window("ApplicationWindow")
-    window.activate_action("menu.sync_traktor", None)
+    """Ein Menüeintrag; die Richtung wechselt im Fenster und wird gemerkt. Das Fenster bleibt dabei stehen."""
+    from gi.repository import Gtk
+    main = app.window("ApplicationWindow")
+    main.activate_action("menu.sync_traktor", None)
     sync = yield lambda: app.window("SyncWindow")
-    _direction(sync).set_active(True)
+    yield lambda: sync.get_height() > 100
+    shown = lambda: [w for w in Gtk.Window.list_toplevels() if w.get_mapped() and w is not main]
+    sizes = [(sync.get_width(), sync.get_height())]
+    for both in (True, False, True):
+        content = sync._content
+        _direction(sync).set_active(both)
+        assert not content._apply_button.get_sensitive()
+        while sync._content is content:                             # durchgehend genau dieses eine Fenster
+            assert shown() == [sync], shown()
+            yield lambda: True
+        assert type(sync._content).__name__ == ("MixxxWindow" if both else "SyncWindow")
+        t0 = time.time()
+        yield lambda: time.time() - t0 > 0.5
+        assert shown() == [sync] and _direction(sync).get_active() is both
+        sizes.append((sync.get_width(), sync.get_height()))
+    assert len(set(sizes)) == 1, sizes
+    assert len(app.objects("MixxxWindow")) <= 2, app.objects("MixxxWindow")
+    content = sync._content
+    content._opts._push.set_active(False)                           # der Inhalt rechnet auch hier weiter
+    yield lambda: not content._preview.running and content._plan.held
+    content.close()
+    yield lambda: not shown()
+    main.activate_action("menu.sync_traktor", None)
     both = yield lambda: app.window("MixxxWindow")
-    yield lambda: app.window("SyncWindow") is None
+    _direction(both).set_active(False)                              # mitten im Wechsel geschlossen
     both.close()
-    window.activate_action("menu.sync_traktor", None)
-    both = yield lambda: app.window("MixxxWindow")
-    both.direction.set_active(False)
-    yield lambda: app.window("SyncWindow")
+    yield lambda: not busy.running()
+    assert not shown()
 
 
 def _direction(window):
     from gi.repository import Gtk
+    if hasattr(window._content, "direction"):
+        return window._content.direction
     pending = [window.get_child()]
     while pending:
         widget = pending.pop(0)

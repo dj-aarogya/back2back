@@ -922,7 +922,7 @@ def on_activate(app):
                 pass
         dialog.choose(win, None, chosen)
 
-    def start_sync(kind, path=None, auto=False):
+    def start_sync(kind, path=None, auto=False, into=None):
         def existing_playlists(kind):
             folder = sl.import_folder(kind)
             return storage._export_nodes(folder) if folder is not None else None
@@ -937,7 +937,8 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
                          on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources,
-                         direction=synccards.direction_card("Traktor", traktor_direction) if kind == "traktor" else None)
+                         direction=synccards.direction_card("Traktor", traktor_direction) if kind == "traktor" else None,
+                         into=into)
 
     def start_discogs():
         discogsdialog.start(win, library, show_info, apply_sync, settings, sources_agreed, open_sources)
@@ -1087,15 +1088,20 @@ def on_activate(app):
             progress("Lese die Mixxx-Datenbank …", None), mixxxdb.read(path))[1], done,
             cancellable=False)
 
-    def show_preview(window, title, only_changes=False):
-        """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler)."""
+    def show_preview(window, title, only_changes=False, into=None):
+        """Vorschau im Hintergrund berechnen, dann das Fenster zeigen (bzw. title mit dem Fehler).
+        into: schon offenes Fenster, das den Inhalt übernimmt."""
         def ready(error):
             if error is None and only_changes and not window.has_changes():
                 window.destroy()
+            elif error is None and into is not None:
+                window.show_in(into)
             elif error is None:
                 window.present()
             else:
                 window.destroy()
+                if into is not None:
+                    into.close()
                 show_info(title, str(error))
         window.prepare(ready)
 
@@ -1302,22 +1308,26 @@ def on_activate(app):
         return settings.get(syncdialog.TRAKTOR_BOTH_SETTING, os.path.exists(traktor_base_file))
 
     def traktor_direction(window, both):
-        """Schalter im Kopf von „Zu Traktor schicken“: wechselt zwischen beiden Traktor-Fenstern."""
+        """Schalter im Kopf von „Zu Traktor schicken“: tauscht den Inhalt des Fensters."""
         settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
         schedule_save()
-        window.close()
-        GLib.idle_add(start_traktor, priority=GLib.PRIORITY_DEFAULT)
+        window.leave()
+        start_traktor(into=window)
 
-    def start_traktor():
+    def start_traktor(into=None):
+        """into: schon offenes Abgleich-Fenster, das den neuen Inhalt übernimmt."""
         def go(path):
             if traktor_both_ways():
-                open_traktor_both(path)
+                open_traktor_both(path, into=into)
             else:
-                start_sync("traktor", path=path)
+                start_sync("traktor", path=path, into=into)
         path = traktorsync.find_nml(settings.get(syncdialog.TRAKTOR_XML_SETTING, ""))
         if path:
             go(path)
             return
+        if into is not None:
+            into.close()
+            into = None
         dialog = Gtk.FileDialog(title="Traktor-Sammlung (collection.nml) wählen")
         filters = Gio.ListStore.new(Gtk.FileFilter)
         nml_filter = Gtk.FileFilter(name="Traktor-Sammlung")
@@ -1337,10 +1347,12 @@ def on_activate(app):
 
         dialog.open(win, None, done)
 
-    def read_traktor(path, then, title="collection.nml nicht lesbar"):
-        """Liest die collection.nml im Hintergrund; then(Daten) danach im Hauptthread."""
+    def read_traktor(path, then, title="collection.nml nicht lesbar", failed=None):
+        """Liest die collection.nml im Hintergrund; then(Daten) danach im Hauptthread, failed() bei einem Fehler."""
         def done(data, error):
             if error is not None:
+                if failed is not None:
+                    failed()
                 show_info(title, f"{path}\n{error}")
             else:
                 then(data)
@@ -1348,8 +1360,8 @@ def on_activate(app):
             progress("Lese die collection.nml …", None), traktorsync.read(path))[1], done,
             cancellable=False)
 
-    def open_traktor_both(path, only_changes=False):
-        """only_changes: siehe open_mixxx."""
+    def open_traktor_both(path, only_changes=False, into=None):
+        """only_changes: siehe open_mixxx; into: siehe show_preview."""
         def show(data):
             base = mixxxsync.load_base(traktor_base_file, path)
             backend = traktorsync.make_backend(data)
@@ -1361,8 +1373,8 @@ def on_activate(app):
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
                 side=side, on_direction=traktor_direction, on_stored=schedule_save,
                 open_sources=open_sources),
-                "Abgleich mit Traktor fehlgeschlagen", only_changes)
-        read_traktor(path, show)
+                "Abgleich mit Traktor fehlgeschlagen", only_changes, into)
+        read_traktor(path, show, failed=into.close if into is not None else None)
 
     # ---- Abgleich → Dateien: Tracks, deren Audiodatei nicht (mehr) da ist ----
     file_check = {"id": 0, "generation": 0, "lost": []}

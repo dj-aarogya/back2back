@@ -15,7 +15,7 @@ import externalsync as ex
 import fieldsources
 import firstrun
 import mp3offset
-from synccards import FETCH, Row, card, pair
+from synccards import FETCH, Row, SyncShell, card, pair
 from models import MP3_OFFSET_MS, Cue, color_label, format_rating
 
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
@@ -66,7 +66,7 @@ def take_rows(kind, added, playlists, on_change=None):
             "added": Row("Hinzugefügt am", f"wenn das Datum in {name} früher ist", added, on_change)}
 
 
-class SyncWindow(Gtk.Window):
+class SyncWindow(SyncShell):
     """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
 
     def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None,
@@ -76,7 +76,7 @@ class SyncWindow(Gtk.Window):
         open_sources(Fenster, danach): die Einstellungen auf der Seite „Quellen“ öffnen.
         direction: Karte „Zu … schicken“ (synccards.direction_card); problems, unchanged: bei Datei-Tags nicht lesbare Dateien und Zahl der übersprungenen."""
         super().__init__(title="Tags neu einlesen" if kind == fieldsources.FILE_TAGS else
-                         f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
+                         f"Mit {TITLES[kind]} abgleichen", transient_for=parent, modal=True)
         self.set_default_size(640 if direction is None else 780, -1)
         self.kind, self.records, self.result = kind, records, result
         self.library, self.itunes, self._on_apply = library, itunes, on_apply
@@ -89,9 +89,10 @@ class SyncWindow(Gtk.Window):
         self._summary_text, self.agreed = "", []
         self._playlist_diff = None
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
-        self._direction, self._rows = direction, {}
+        self.spare_lines = 6 if direction is not None else 0    # so hoch wie das Fenster für beide Richtungen
+        self._box, self._direction, self._rows = box, direction, {}
         self._summary = _label()
         if kind in DATA_NOTES:
             self._summary.add_css_class("dim-label")
@@ -110,7 +111,7 @@ class SyncWindow(Gtk.Window):
         if open_sources is not None:
             button = Gtk.Button(label="Quellen …", valign=Gtk.Align.CENTER,
                                 tooltip_text="Hauptquelle je Attribut wählen")
-            button.connect("clicked", lambda _b: open_sources(self, self._refresh))
+            button.connect("clicked", lambda _b: open_sources(self.shell, self._refresh))
             row.append(button)
         box.append(row)
 
@@ -125,7 +126,7 @@ class SyncWindow(Gtk.Window):
         self._kept_box = Gtk.Expander(child=Gtk.ScrolledWindow(
             child=self._kept_list, min_content_height=100, max_content_height=220,
             propagate_natural_height=True))
-        self._kept_box.connect("notify::expanded", lambda *_a: self._shrink())
+        self._kept_box.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(self._kept_box)
 
         self._details = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
@@ -134,10 +135,10 @@ class SyncWindow(Gtk.Window):
                                     max_content_height=260, propagate_natural_height=True)
         expander = Gtk.Expander(label="Details" if kind in (fieldsources.FILE_TAGS, fieldsources.DISCOGS) else
                                 "Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
-        expander.connect("notify::expanded", lambda *_a: self._shrink())
+        expander.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(expander)
 
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END, valign=Gtk.Align.END, vexpand=True)
         cancel = Gtk.Button(label="Abbrechen")
         cancel.connect("clicked", lambda _b: self.close())
         self._apply_button = Gtk.Button(label="Anwenden")
@@ -212,7 +213,7 @@ class SyncWindow(Gtk.Window):
             label=f"Unklar zugeordnet ({len(self.result.ambiguous)}): Track wählen", child=Gtk.ScrolledWindow(
                 child=rows, min_content_height=120, max_content_height=260, propagate_natural_height=True,
                 hscrollbar_policy=Gtk.PolicyType.NEVER))
-        self._unclear_box.connect("notify::expanded", lambda *_a: self._shrink())
+        self._unclear_box.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(self._unclear_box)
 
     def _on_chosen(self, drop, _param, rid, tracks):
@@ -339,7 +340,7 @@ class SyncWindow(Gtk.Window):
         self._effects.set_text(text)
         self._effects.set_visible(bool(text))
         self._apply_button.set_sensitive(can_apply)
-        if self.get_mapped():                           # wächst bei Bedarf, schrumpft nicht bei jeder Auswahl
+        if self.shell.get_mapped():                           # wächst bei Bedarf, schrumpft nicht bei jeder Auswahl
             self._effects_height = max(self._effects_height, self._effects.get_height())
             self._effects.set_size_request(-1, self._effects_height)
 
@@ -509,10 +510,6 @@ class SyncWindow(Gtk.Window):
             return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
         return self.rekordbox is not None and any_list(self.rekordbox.playlists)
 
-    def _shrink(self):
-        """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
-        self.set_default_size(self.get_width(), -1)
-
     # ---------- Anwenden ----------
     def _shift_for(self, track):
         """Sekunden, um die Raster und Cues dieses Tracks verschoben werden (nur MP3)."""
@@ -632,14 +629,14 @@ def xml_is_newer(settings, kind="rekordbox"):
 
 
 def start(win, kind, library, show_info, on_apply, settings=None, existing_playlists=None,
-          path=None, auto=False, on_unchanged=None, on_agreed=None, open_sources=None, direction=None):
+          path=None, auto=False, on_unchanged=None, on_agreed=None, open_sources=None, direction=None, into=None):
     """Fragt nach der XML-Datei (oder nimmt path), liest und ordnet zu und zeigt die Vorschau.
 
     on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen;
     existing_playlists(kind) liefert den Baum des vorhandenen Import-Ordners (oder None).
     auto=True: ohne Fenster mit den gespeicherten Einstellungen anwenden. Gibt es nichts zu tun,
     wird on_unchanged(auto) aufgerufen. on_agreed(): der gemeinsame Stand einiger Tracks wird gleich
-    neu gemerkt; open_sources: siehe SyncWindow. settings merkt sich Pfad und Stand der Datei."""
+    neu gemerkt; open_sources: siehe SyncWindow. into: schon offenes Fenster, das den Inhalt übernimmt. settings merkt sich Pfad und Stand der Datei."""
     settings = settings if settings is not None else {}
     dialog = Gtk.FileDialog(title=f"{TITLES[kind]}-Datei wählen")
     path_key, mtime_key, _auto = XML_KEYS[kind]
@@ -685,6 +682,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
 
         def finished(found, error):
             if error is not None:                       # defekte Datei, falsches Format …
+                if into is not None:
+                    into.close()
                 show_info("Datei nicht lesbar", f"{error}")
                 return
             data, result = found
@@ -704,6 +703,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
             def ready(error):
                 if error is not None:
                     window.destroy()
+                    if into is not None:
+                        into.close()
                     show_info(f"Abgleich mit {TITLES[kind]} fehlgeschlagen", f"{error}")
                     return
                 if window.agreed and on_agreed:
@@ -715,6 +716,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                     remember()                          # nichts zu tun: dieser Stand ist abgeglichen
                 if auto:
                     window.apply_silently()
+                elif into is not None:
+                    window.show_in(into)
                 else:
                     window.present()
                 if unchanged and on_unchanged:

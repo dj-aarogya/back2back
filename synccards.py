@@ -108,11 +108,97 @@ class Hint(Gtk.Box):
 
 def direction_card(name, on_switch):
     """Karte „Zu … schicken“ in einem Fenster, das nur holt: Der Schalter im Kopf wechselt zum Abgleich in beide
-    Richtungen; on_switch(Fenster, beide Richtungen?)."""
-    switch = Gtk.Switch(active=False)
-    box = card(SEND, f"Zu {name} schicken", label(
-        f"Ausgeschaltet: {name} bleibt, wie es ist. Eingeschaltet gehen auch deine Track-Daten, neue Tracks und "
-        f"Playlists an {name}.", "dim-label", "caption", "sync-row"), switch=switch)
+    Richtungen; on_switch(Fenster, beide Richtungen?). Die Zeilen sind dieselben wie dort, nur blass: So bleibt die
+    Karte beim Umschalten gleich hoch."""
+    switch = Gtk.Switch(active=False, tooltip_text=f"Ausgeschaltet bleibt {name}, wie es ist")
+    rows = [Row("Track-Daten", "BPM, Tonart, Bewertung, Farbe, Cues", False),
+            Row("Neue Tracks", f"die {name} noch nicht kennt", False),
+            Row("Meine Playlists", "in beide Richtungen", False, extra=Gtk.MenuButton(label="Auswählen …"))]
+    for row in rows:
+        row.set_sensitive(False)
+    box = card(SEND, f"Zu {name} schicken", *rows, switch=switch)
     box.direction = switch
     switch.connect("notify::active", lambda s, _p: on_switch(box.get_root(), s.get_active()))
     return box
+
+
+class SyncShell(Gtk.Window):
+    """Abgleich-Fenster, das seinen Inhalt an ein schon offenes abgeben kann (show_in). So wechselt die Richtung, ohne
+    dass ein Fenster zu- und ein anderes aufgeht. Die Klassen hier sprechen das sichtbare Fenster über shell an.
+
+    Erwartet _box (Inhalt, zuletzt die Zeile mit den Knöpfen), _apply_button und _preview (busy.Preview)."""
+
+    spare_lines = 0                                     # Platz für so viele Zeilen Hinweise (_effects) freihalten
+
+    def __init__(self, **props):
+        super().__init__(**props)
+        self.shell = self                               # das Fenster, in dem der Inhalt steht
+        self._content = self                            # im sichtbaren Fenster: wessen Inhalt es zeigt
+
+    def leave(self):
+        """Der Inhalt wird gleich ersetzt: nichts mehr annehmen außer „Abbrechen“."""
+        content = self.shell._content
+        content._preview.close()
+        content._apply_button.set_sensitive(False)
+        part = content._box.get_first_child()
+        while part is not None and part.get_next_sibling() is not None:
+            part.set_can_target(False)
+            part.set_can_focus(False)
+            part = part.get_next_sibling()
+
+    def show_in(self, other):
+        """Den Inhalt im schon offenen Fenster other zeigen. Es behält Ort und Größe, höher wird es nur, wenn sonst
+        etwas fehlte. Ist es inzwischen zu, bleibt es dabei."""
+        shell = other.shell
+        if not shell.get_mapped():
+            self.destroy()
+            return
+        width, height = shell.get_width(), shell.get_height()
+        frame = height - shell.get_child().get_height()
+        before, content = shell._content, self.get_child()
+        self.set_child(None)
+        shell.set_child(content)
+        shell.set_title(self.get_title())
+        shell.set_default_widget(self._apply_button)
+        self.shell, shell._content = shell, self
+        if before is not shell:
+            before.destroy()
+        shell.connect("destroy", lambda _w: self.destroy())
+        shell.set_default_size(width, max(height, self._needed(frame)))
+
+    def _needed(self, frame=None):
+        """Nötige Höhe des Inhalts samt Platz für spare_lines Zeilen Hinweise: So springt das Fenster nicht, wenn
+        beim Umschalten welche kommen und gehen. frame: Höhe der Titelleiste, falls das Fenster sie selbst zeichnet."""
+        width = self.shell.get_width() or self.shell.get_default_size()[0]
+        height = self._box.measure(Gtk.Orientation.VERTICAL, width)[1]
+        if self.spare_lines:
+            line = Gtk.Label(label="X").measure(Gtk.Orientation.VERTICAL, -1)[1]
+            used = self._effects.measure(Gtk.Orientation.VERTICAL, width)[1] if self._effects.get_visible() else 0
+            height += max(0, self.spare_lines * line - used)
+        child = self.shell.get_child()
+        if isinstance(child, Gtk.ScrolledWindow) and child.get_max_content_height() > 0:
+            height = min(height, child.get_max_content_height())        # sonst höher als der Bildschirm
+        if frame is None:
+            frame = self.shell.get_height() - child.get_height() if self.shell.get_mapped() else 0
+        return height + frame
+
+    def present(self):
+        if self.spare_lines and not self.get_mapped():
+            self.set_default_size(self.get_default_size()[0], self._needed())
+        super().present()
+
+    def grow(self):
+        """Höher werden, wenn der Inhalt mehr Platz braucht; niedriger wird es dabei nicht."""
+        if self.shell.get_mapped() and self._needed() > self.shell.get_height():
+            self.shell.set_default_size(self.shell.get_width(), self._needed())
+
+    def close(self):
+        if self.shell is self:
+            super().close()
+        else:
+            self.shell.close()
+
+    def shrink(self):
+        """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
+        self.shell.set_default_size(self.shell.get_width(), self._needed() if self.spare_lines else -1)
+        self.shell.queue_resize()

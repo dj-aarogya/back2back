@@ -11,7 +11,7 @@ import expert
 import fieldsources
 import mixxxsync as ms
 from merge3 import PULL, PUSH
-from synccards import FETCH, SEND, Hint, Row, card, label, pair
+from synccards import FETCH, SEND, Hint, Row, SyncShell, card, label, pair
 from trackeditor import _available_height
 
 DETAIL_LIMIT = 40
@@ -300,7 +300,7 @@ class MixxxOptions(Gtk.Box):
             if entries) or None)
 
 
-class MixxxWindow(Gtk.Window):
+class MixxxWindow(SyncShell):
     """on_apply(plan, options) wird beim Anwenden gerufen; is_running() prüft, ob Mixxx läuft. Gibt es nichts
     anzuwenden, lassen sich geänderte Optionen trotzdem merken; on_stored() sichert dann die Einstellungen.
 
@@ -326,6 +326,7 @@ class MixxxWindow(Gtk.Window):
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
         self._summary = label("", "dim-label", tooltip_text=f"{side.source_label}: {mdata.path}")
         box.append(self._summary)
+        self._box, self.spare_lines = box, 4
 
         self._running = Hint("Erneut prüfen", lambda: self._refresh(), warning=True)
         box.append(self._running)
@@ -335,12 +336,12 @@ class MixxxWindow(Gtk.Window):
         switch = None
         if on_direction is not None:
             switch = self.direction = Gtk.Switch(active=True, tooltip_text=f"Ausschalten, um nur von {n} zu holen")
-            switch.connect("notify::active", lambda s, _p: on_direction(self, s.get_active()))
+            switch.connect("notify::active", lambda s, _p: on_direction(self.shell, s.get_active()))
         self._opts = MixxxOptions(settings, make_tree, lambda: self._refresh(), side=side, direction=switch)
         box.append(self._opts)
         self._opened_with = self._choice()
 
-        self._conflicts = Hint("Ändern …", (lambda: open_sources(self, self._refresh)) if open_sources else None)
+        self._conflicts = Hint("Ändern …", (lambda: open_sources(self.shell, self._refresh)) if open_sources else None)
         box.append(self._conflicts)
         self._effects = label(selectable=True)
         box.append(self._effects)
@@ -349,12 +350,12 @@ class MixxxWindow(Gtk.Window):
         scroll = Gtk.ScrolledWindow(child=self._details, min_content_height=140,
                                     max_content_height=260, propagate_natural_height=True)
         details = Gtk.Expander(label="Alle Änderungen ansehen", child=scroll)
-        details.connect("notify::expanded", lambda *_a: self._shrink())
+        details.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(details)
         self._expert = expert.ExpertGroup(settings.get(expert.KEY, False), self._on_expert)
         box.append(self._expert.section(self._opts.expert_box, changed=self._opts.differs))
 
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END, valign=Gtk.Align.END, vexpand=True)
         cancel = Gtk.Button(label="Abbrechen")
         cancel.connect("clicked", lambda _b: self.close())
         self._apply_button = Gtk.Button(label="Abgleichen", css_classes=["suggested-action"])
@@ -374,15 +375,10 @@ class MixxxWindow(Gtk.Window):
         """Gibt es etwas abzugleichen? (nach prepare)"""
         return self._plan is not None and self._plan.has_changes()
 
-    def _shrink(self):
-        """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
-        self.set_default_size(self.get_width(), -1)
-        self.queue_resize()
-
     def _on_expert(self, expanded):
         self._settings[expert.KEY] = expanded
         self._on_stored()
-        self._shrink()
+        self.shrink()
 
     def options(self):
         return self._opts.options()
@@ -414,8 +410,7 @@ class MixxxWindow(Gtk.Window):
         pairs = f"{len(plan.pairs):,}".replace(",", ".")
         self._summary.set_label(
             f"{pairs} {'Track' if len(plan.pairs) == 1 else 'Tracks'} auf beiden Seiten. Nichts wird geändert, bis du auf "
-            f"„Abgleichen“ klickst." + (" Erster Abgleich: Was eine Seite nicht hat, füllt die andere."
-                                        if self._first else ""))
+            f"„Abgleichen“ klickst.")
         self._opts.show_counts(plan, opts)
         conflicts = [a for a in plan.actions if a.conflict]
         won = sum(a.action == PULL for a in conflicts)
@@ -423,7 +418,7 @@ class MixxxWindow(Gtk.Window):
         self._conflicts.show_text("" if not conflicts else f"{count} auf beiden Seiten verschieden. Es gilt " + (
             "Back2Back." if not won else f"{n}." if won == len(conflicts) else
             f"{won}-mal {n}, {len(conflicts) - won}-mal Back2Back."))
-        lines = []
+        lines = ["Erster Abgleich: Was eine Seite nicht hat, füllt die andere."] if self._first else []
         skipped = plan.only_mixxx - len(plan.from_mixxx) - plan.missing_files
         if skipped and opts["import"] != "none":
             lines.append(f"{skipped} Track(s), die nur {n} kennt, bleiben außerhalb der Mediathek "
@@ -451,6 +446,7 @@ class MixxxWindow(Gtk.Window):
         self._apply_button.set_label("Auswahl speichern" if self._only_store else "Abgleichen")
         self._apply_button.set_sensitive(self._only_store or can_apply and not running)
         self._show_details(plan)
+        self.grow()
 
     def _show_details(self, plan):
         lines = []
