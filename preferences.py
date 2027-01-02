@@ -27,7 +27,7 @@ import tidal
 import tidaldialog
 import storage
 import syncdialog
-from synccards import FETCH, SEND, card, direction_card, pair
+from synccards import FETCH, SEND, Hint, card, direction_card, pair
 import tagrules
 import theme
 import tips
@@ -134,7 +134,9 @@ class PreferencesWindow(Gtk.Window):
     """
 
     def __init__(self, parent, settings, on_apply, manager=None, tab="general", backup_folder="",
-                 mixxx_tree=None, traktor_both=False, sources=(), backup_now=None, lost_lists=None, on_setup=None, on_import=None, notice=""):
+                 mixxx_tree=None, traktor_both=False, sources=(), backup_now=None, lost_lists=None, on_setup=None, on_import=None, notice="",
+                 hint="", then=None):
+        """hint: Hinweis oben auf der Seite tab; then(): nach „Sichern“, nicht nach „Übernehmen“."""
         super().__init__(title="Einstellungen", transient_for=parent, modal=True)
         self.set_default_size(880, 760)
         self._on_apply = on_apply
@@ -151,6 +153,7 @@ class PreferencesWindow(Gtk.Window):
         self._traktor_both = traktor_both                # geltende Richtung, auch wenn nie eine gewählt wurde
         self._sources = list(sources)    # [(Schlüssel, Titel)] der Sources, die man ausblenden kann
         self._on_import = on_import      # Funktion([settingsfile.Group], gewählte Gruppen): übernimmt und öffnet neu
+        self._then = then
         self._notice = notice            # Meldung unter „Export und Import“
         self._on_setup = on_setup        # Einrichtungs-Assistent erneut starten (schließt dieses Fenster)
         self._part_checks = {}           # genutzte Programmteile (firstrun.PARTS) -> CheckButton
@@ -177,6 +180,10 @@ class PreferencesWindow(Gtk.Window):
         self._stack = Gtk.Stack(hexpand=True, transition_type=Gtk.StackTransitionType.NONE)
         for key, page in zip(page_keys, pages):
             self._stack.add_named(page, key)
+            if hint and key == tab:
+                self._hint = Hint()
+                self._hint.show_text(hint)
+                page.get_child().get_child().prepend(self._hint)            # ScrolledWindow > Viewport > Inhalt
         self._sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, css_classes=["navigation-sidebar"])
         self._sidebar.set_header_func(self._sidebar_header)
         self._rows = {}
@@ -1552,6 +1559,8 @@ class PreferencesWindow(Gtk.Window):
             self._saved = True
             self.close()
             self._on_apply(values)
+            if self._then is not None:
+                self._then()
 
     def _on_take(self):
         """„Übernehmen“: sichern, das Fenster bleibt offen. Alles, was mit dem Stand beim Öffnen verglichen wird, geht

@@ -946,6 +946,56 @@ def sync_network(app):
     yield lambda: os.path.isdir(app.path("netz")) and any(n.endswith(".json") for n in os.listdir(app.path("netz")))
 
 
+def sync_from_settings(app):
+    """Fehlt der Ordner, führt der Abgleich über die Einstellungen und geht nach dem Sichern weiter."""
+    from unittest import mock
+    from gi.repository import Gtk
+    shown, seen = [], []
+
+    def prefs():
+        window = next((w for w in app.objects("PreferencesWindow") if w.get_mapped() and w not in seen), None)
+        if window is not None:
+            seen.append(window)
+        return window
+    app.function("open_preferences")(tab="network")             # einfach so geöffnet: kein Hinweis, nichts startet
+    window = yield prefs
+    assert not hasattr(window, "_hint")
+    window._on_ok()
+    with mock.patch.object(Gtk.AlertDialog, "choose", lambda dialog, *_a: shown.append(dialog.get_message())), \
+            mock.patch.object(Gtk.AlertDialog, "show", lambda dialog, *_a: shown.append(dialog.get_message())):
+        app.function("start_net")()
+        window = yield prefs
+        assert "Wähle den Austauschordner" in window._hint.get_text() and window._hint.get_mapped()
+        window.close()                                          # abgebrochen
+        app.function("start_net")()
+        window = yield prefs
+        window._net_folder.set_text(app.path("fehlt"))
+        window._on_ok()                                         # nicht erreichbar: sagen, nicht wieder hierher
+        assert shown == ["Im Netzwerk abgleichen"] and not app.window("NetWindow"), shown
+        app.function("start_net")()
+        window = yield prefs
+        assert "nicht erreichbar" in window._hint.get_text()
+        os.makedirs(app.path("netz"))
+        window._net_folder.set_text(app.path("netz"))
+        window._on_take()                                       # „Übernehmen“: das Fenster bleibt, noch kein Abgleich
+        t0 = time.time()
+        yield lambda: time.time() - t0 > 0.3
+        assert not app.objects("NetWindow")
+        window._on_ok()
+        net = yield lambda: app.window("NetWindow")
+        net.close()
+        yield lambda: not net.get_mapped()
+        app.function("start_tidal")()
+        window = yield prefs
+        assert "Client-ID" in window._hint.get_text() and window._hint.get_mapped()
+        window._on_ok()                                         # ohne Client-ID: nichts weiter
+        app.function("take_purchases")()
+        window = yield prefs
+        assert "Import-Ordner" in window._hint.get_text() and window._hint.get_mapped()
+        window.close()
+    assert len(shown) == 1, shown
+
+
 def sync_network_not_mounted(app):
     """Nach einem Abgleich ist der Austauschordner leer (Freigabe nicht verbunden): fragen, nichts löschen."""
     from unittest import mock

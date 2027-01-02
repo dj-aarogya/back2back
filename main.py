@@ -1509,8 +1509,8 @@ def on_activate(app):
         places = importfolder.sources(settings)
         if not places:
             if ask:
-                show_info(title, "Bitte zuerst in den Einstellungen („Abgleich → Import-Ordner“) den Ordner wählen.")
-                open_preferences(tab="purchases")
+                open_preferences(tab="purchases",               # übernimmt neue Ordner nach dem Sichern von selbst
+                                 hint="Wähle den Import-Ordner. Nach „Sichern“ geht es mit dem Übernehmen weiter.")
             return GLib.SOURCE_REMOVE
         base = settings.get("library_folder", "")
         seen = importfolder.load_seen(data_folder)
@@ -1749,13 +1749,14 @@ def on_activate(app):
     # ---- Abgleich mit Tidal ----
     tidal_token_file = os.path.join(os.path.dirname(DATA_FILE), "tidal-anmeldung.json")
 
-    def start_tidal(retry=True):
+    def start_tidal(retry=True, resumed=False):
+        """resumed: kommt gerade aus den Einstellungen (nicht gleich wieder dorthin)."""
         client_id = (settings.get(tidal.CLIENT_SETTING) or "").strip()
         if not client_id:
-            show_info("Mit Tidal abgleichen",
-                      "Bitte zuerst in den Einstellungen („Abgleich → Tidal“) die Client-ID aus dem "
-                      "Tidal-Entwicklerportal eintragen.")
-            open_preferences(tab="tidal")
+            if not resumed:
+                open_preferences(tab="tidal", then=lambda: start_tidal(resumed=True),
+                                 hint="Trage die Client-ID aus dem Tidal-Entwicklerportal ein. Nach „Sichern“ geht es mit dem "
+                                      "Abgleich weiter.")
             return
         tokens = tidal.load_tokens(tidal_token_file)
         if not tokens.get("refresh_token"):
@@ -1960,19 +1961,25 @@ def on_activate(app):
                 + [job for job in (netsync.audio_plan(records, base_path, audio) if any(with_audio) else [])
                    if with_audio[1 if job.upload else 0]])
 
-    def start_net(fresh=False):
-        """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen."""
+    def start_net(fresh=False, resumed=False):
+        """fresh: den gemeinsamen Stand neu anlegen, als hätte dieses Gerät noch nie abgeglichen. resumed: kommt gerade
+        aus den Einstellungen (nicht gleich wieder dorthin)."""
         folder, audio, base_path = net_paths()
-        if folder and not os.path.isabs(folder):
-            show_info("Im Netzwerk abgleichen", f"Der Austauschordner „{folder}“ braucht den vollständigen Pfad, zum "
-                                                "Beispiel /mnt/nas/Back2Back.")
-            open_preferences(tab="network")
-            return
-        if not folder or not os.path.isdir(folder):
-            show_info("Im Netzwerk abgleichen",
-                      "Bitte zuerst in den Einstellungen („Abgleich → Netzwerk“) den Austauschordner wählen"
-                      + (f" – „{folder}“ ist gerade nicht erreichbar." if folder else "."))
-            open_preferences(tab="network")
+        if not folder:
+            problem = "Wähle den Austauschordner."
+        elif not os.path.isabs(folder):
+            problem = f"Der Austauschordner „{folder}“ braucht den vollständigen Pfad, zum Beispiel /mnt/nas/Back2Back."
+        elif not os.path.isdir(folder):
+            problem = (f"Der Austauschordner „{folder}“ ist gerade nicht erreichbar. Verbinde die Freigabe oder wähle einen "
+                       "anderen Ordner.")
+        else:
+            problem = ""
+        if problem and not resumed:
+            open_preferences(tab="network", then=lambda: start_net(resumed=True),
+                             hint=problem + " Nach „Sichern“ geht es mit dem Abgleich weiter.")
+        elif problem and folder:                                # ohne Ordner gesichert: bewusst keiner
+            show_info("Im Netzwerk abgleichen", problem)
+        if problem:
             return
         device = netsync.device_name(settings)
         base = {} if fresh else netsync.read_json(net_base_file) or {}
@@ -2454,8 +2461,9 @@ def on_activate(app):
         schedule_save()
         return kept
 
-    def open_preferences(_button=None, tab="general", parent=None, after=None, notice=""):
-        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach dem Sichern."""
+    def open_preferences(_button=None, tab="general", parent=None, after=None, notice="", hint="", then=None):
+        """parent: Fenster, über dem die Einstellungen erscheinen; after(): nach jedem Übernehmen und Sichern. hint, then:
+        Hinweis auf der Seite und was nach dem Sichern weitergeht."""
         def take_file(groups, chosen):
             try:
                 text = f"Übernommen. Der Stand davor: {import_settings(groups, chosen)}"
@@ -2486,7 +2494,8 @@ def on_activate(app):
 
         PreferencesWindow(parent or win, settings, apply, shortcut_manager, tab, backup_folder,
                           mixxx_tree, traktor_both_ways(), sl.hideable_sources(), backup_now=make_backup,
-                          lost_lists=lost_lists, on_setup=open_setup, on_import=take_file, notice=notice).present()
+                          lost_lists=lost_lists, on_setup=open_setup, on_import=take_file, notice=notice,
+                          hint=hint, then=then).present()
 
     def open_setup():
         """Einrichtungs-Assistent (firstrun): Einstellungen aus einer Datei oder Schritt für Schritt."""
