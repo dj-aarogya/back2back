@@ -170,11 +170,13 @@ verfügbar.
   Einstellungen → Mediathek einschalten (Experteneinstellung). Das gilt für Import, Datei-Tags und alle Abgleiche.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
-  Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
+  Auf Wunsch (Schalter „Zu Traktor schicken“ im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
   Traktor muss dabei geschlossen sein. „Beim Start ohne Fenster“ gilt dann ebenfalls für beide Richtungen.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen. Wie Traktor muss Mixxx dabei geschlossen sein.
+- Die Fenster zeigen links, was geholt, und rechts, was geschickt wird, je mit Anzahl und Schalter. Was wegen eines
+  ausgeschalteten Schalters liegen bleibt, geht bei Mixxx und Traktor (beide Richtungen) nicht verloren und ist beim nächsten Mal wieder dabei.
 - **Tidal**:
   - Lieblingstracks und eigene Playlists importieren.
   - Unbekannte Tracks auf die Wunschliste setzen.

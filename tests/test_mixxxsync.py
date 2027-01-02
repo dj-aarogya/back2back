@@ -86,6 +86,40 @@ class MixxxSteps(unittest.TestCase):
         self.assertEqual([(a.track.id, a.field, a.action) for a in again.actions], [(2, "cues", mixxxsync.PUSH)])
         self.assertFalse(again.to_mixxx or again.pl_push or again.pl_pull or again.pl_create)
 
+    def sync(self, base, **changed):
+        """Ein ganzer Abgleich; gibt (Plan, neuer Stand) zurück."""
+        opts = {**OPTIONS, **changed}
+        plan = mixxxsync.plan(self.library, self.lists, mixxxdb.read(self.db), base, opts)
+        job = mixxxsync.prepare(plan, opts, None)
+        mixxxsync.write(job, base, mixxxsync.read_files(plan))
+        report, new = mixxxsync.finish(job, base, lambda *_a: None, lambda _nodes: None)
+        return plan, mixxxsync.finish_playlists(new, self.lists, self.library, report["present"])
+
+    def test_one_direction(self):
+        """Was wegen einer ausgeschalteten Richtung liegen bleibt, geht nicht verloren und gilt nicht als Konflikt."""
+        _plan, base = self.sync(mixxxsync.load_base("", self.db))
+        self.library[1].rating = 2                          # hier geändert
+        with sqlite3.connect(self.db) as con:               # dort geändert
+            con.execute("UPDATE library SET rating = 5 WHERE title = 'T2'")
+        plan, base = self.sync(base, data_push=False)
+        self.assertEqual([(a.track.id, a.action) for a in plan.held], [(1, mixxxsync.PUSH)])
+        self.assertEqual((self.library[1].rating, self.library[2].rating), (2, 5))
+        there = {t.title: t.rating for t in mixxxdb.read(self.db).tracks.values()}
+        self.assertEqual(sorted(there.values()), [0, 4, 5], there)
+        plan, base = self.sync(base, data_pull=False)       # beim nächsten Mal wieder mit
+        self.assertEqual([(a.track.id, a.action, a.conflict) for a in plan.actions], [(1, mixxxsync.PUSH, False)])
+        self.assertEqual(sorted(t.rating for t in mixxxdb.read(self.db).tracks.values()), [0, 2, 5])
+        self.assertFalse(self.sync(base)[0].has_changes())
+
+    def test_nothing_sent(self):
+        """Nur holen beim ersten Abgleich: Später gilt das eigene weiter als noch nicht verglichen."""
+        base = mixxxsync.load_base("", self.db)
+        plan, base = self.sync(base, data_push=False, create=False, playlists=False)
+        self.assertEqual({a.field for a in plan.held}, {"tempo", "cues"})
+        self.assertEqual(set(base["tracks"][self.library[1].uid]) & {"tempo", "cues"}, set())
+        again = self.plan(base)
+        self.assertEqual({(a.field, a.action) for a in again.actions}, {("tempo", "push"), ("cues", "push")})
+
     def test_cancelled(self):
         plan = self.plan(mixxxsync.load_base("", self.db))
         self.assertIsNone(mixxxsync.read_files(plan, cancelled=lambda: True))

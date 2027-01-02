@@ -24,6 +24,7 @@ import settingsdialog
 import tidal
 import storage
 import syncdialog
+from synccards import FETCH, card, direction_card, pair
 import tagrules
 import theme
 import tips
@@ -593,12 +594,11 @@ class PreferencesWindow(Gtk.Window):
 
     def _sync_pages(self, settings):
         """Seiten Mixxx, Rekordbox, Traktor und iTunes."""
-        self._it_added = Gtk.CheckButton(label="Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
-                                         active=bool(settings.get("sync_itunes_added", True)))
-        self._it_playlists = Gtk.CheckButton(label="Playlists aus iTunes übernehmen und aktualisieren",
-                                             active=bool(settings.get("sync_itunes_playlists", True)))
+        rows = syncdialog.take_rows("itunes", bool(settings.get("sync_itunes_added", True)),
+                                    bool(settings.get("sync_itunes_playlists", True)))
+        self._it_added, self._it_playlists = rows["added"], rows["playlists"]
 
-        self._rb = self._dj_checks(settings, "rekordbox", "Rekordbox")
+        self._rb = self._dj_checks(settings, "rekordbox")
         self._mp3_ms = Gtk.SpinButton.new_with_range(0, 200, 1)
         self._mp3_ms.set_value(float(settings.get("mp3_offset_ms", MP3_OFFSET_MS)))
         self._mp3_ms.set_valign(Gtk.Align.CENTER)               # nicht so hoch wie der Text daneben
@@ -611,11 +611,12 @@ class PreferencesWindow(Gtk.Window):
         self._expert.only(ms_row, lambda: self._mp3_ms.get_value() != MP3_OFFSET_MS)
         self._expert.watch(self._mp3_ms, "value-changed")
 
-        self._tk = self._dj_checks(settings, "traktor", "Traktor")
+        self._tk = self._dj_checks(settings, "traktor")
         self._tk_side = mixxxdialog.traktor_side()
         tree = self._mixxx_tree
+        self._tk_switch = Gtk.Switch(active=self._traktor_both, tooltip_text="Ausschalten, um nur von Traktor zu holen")
         self._tk_opts = self._two_way_options(settings, self._tk_side, None if tree is None else
-                                              lambda more, marks: tree(more, marks, self._tk_side))
+                                              lambda more, marks: tree(more, marks, self._tk_side), self._tk_switch)
         self._tk_before = self._tk_choice()
 
         # Gemerkte XML-Dateien und Prüfung beim Start
@@ -632,25 +633,37 @@ class PreferencesWindow(Gtk.Window):
             _page(*self._mixxx_rows(settings)),
             _page(_heading("Abgleich"), xml_row,
                   _row("Beim Programmstart, wenn sie neuer ist als beim letzten Abgleich:", self._rb_auto), rb_note,
-                  _heading("Übernehmen"), *self._rb.values(), self._sources_link(), ms_row),
+                  _heading("Was geholt wird"), card(FETCH, "Von Rekordbox holen", *self._rb.values()), self._sources_link(),
+                  ms_row),
             _page(_heading("Abgleich"), tk_xml_row,
                   _row("Beim Programmstart:", self._tk_auto), tk_note,
                   self._traktor_direction()),
             _page(_heading("Abgleich"), it_xml_row,
                   _row("Beim Programmstart, wenn sie neuer ist als beim letzten Abgleich:", self._it_auto), it_note,
-                  _heading("Übernehmen"), self._it_added, self._it_playlists, self._sources_link()))
+                  _heading("Was geholt wird"), card(FETCH, "Von iTunes holen", self._it_playlists, self._it_added),
+                  self._sources_link()))
 
     def _traktor_direction(self):
         """Richtung des Traktor-Abgleichs, darunter nur die Optionen, die dafür gelten."""
-        row = syncdialog.direction_row("Traktor", self._traktor_both, lambda _window, _both: show())
-        self._tk_direction = row.choice
+        self._tk_send = direction_card("Traktor", lambda _window, both: both and switched(True))     # gerade nur holen
+        self._tk_both = self._traktor_both
         both_box = _box(_heading("Was abgeglichen wird"), _note("Dieselbe Auswahl wie im Abgleich-Fenster. Traktor muss "
                                                                 "beim Abgleich geschlossen sein."), self._tk_opts)
-        take_box = _box(_heading("Übernehmen"), *self._tk.values(), self._sources_link())
+        take_box = _box(_heading("Was geholt wird"), pair(card(FETCH, "Von Traktor holen", *self._tk.values()),
+                                                         self._tk_send), self._sources_link())
         auto_note = _note("")
 
+        def switched(both):
+            """Der Schalter im Kopf von „Zu Traktor schicken“ wechselt die Ansicht; jede hat ihren eigenen."""
+            if both != self._tk_both:
+                self._tk_both = both
+                self._tk_send.direction.set_active(False)
+                self._tk_switch.set_active(both)
+                show()
+        self._tk_switch.connect("notify::active", lambda s, _p: s.get_active() or switched(False))
+
         def show(*_args):
-            both = self._tk_direction.get_selected() == 1
+            both = self._tk_both
             mode = syncdialog.AUTO_MODES[self._tk_auto.get_selected()][0]
             both_box.set_visible(both)
             auto_note.set_visible(mode != "off")
@@ -662,7 +675,7 @@ class PreferencesWindow(Gtk.Window):
             take_box.set_visible(not both)
         self._tk_auto.connect("notify::selected", show)
         show()
-        return _box(row, auto_note, both_box, take_box)
+        return _box(auto_note, both_box, take_box)
 
     def _tk_choice(self):
         """Die Auswahl für beide Richtungen, wie sie gesichert würde."""
@@ -672,14 +685,15 @@ class PreferencesWindow(Gtk.Window):
 
     def _traktor_values(self):
         """Nur Geändertes: Sonst gälte Traktor mit dem ersten „Sichern“ als schon abgeglichen (fieldsources)."""
-        both, chosen = self._tk_direction.get_selected() == 1, self._tk_choice()
+        both, chosen = self._tk_both, self._tk_choice()
         return {**({syncdialog.TRAKTOR_BOTH_SETTING: both} if both != self._traktor_both else {}),
                 **(chosen if chosen != self._tk_before else {})}
 
-    def _two_way_options(self, settings, side, tree):
+    def _two_way_options(self, settings, side, tree, direction=None):
         """Optionen für Mixxx oder Traktor; ein geänderter Basis-Pfad (Mediathek) zieht die Vorgabe für unbekannte
         Tracks mit."""
-        options = mixxxdialog.MixxxOptions(settings, tree, expert_switch=self._expert, side=side)
+        options = mixxxdialog.MixxxOptions(settings, tree, expert_switch=self._expert, side=side,
+                                           direction=direction)
         base_now = lambda *_a: options.set_base_folder(
             self._folder.get_text().strip() if self._managed.get_active() else "")
         self._managed.connect("toggled", base_now)
@@ -699,14 +713,11 @@ class PreferencesWindow(Gtk.Window):
         return box
 
     @staticmethod
-    def _dj_checks(settings, kind, name):
+    def _dj_checks(settings, kind):
         """Schalter „Übernehmen“ für Rekordbox bzw. Traktor (Einstellung sync_<kind>)."""
         saved = settings.get(f"sync_{kind}")
         saved = saved if isinstance(saved, dict) else {}
-        return {key: Gtk.CheckButton(label=text.format(name), active=bool(saved.get(key, default)))
-                for key, text, default in (
-                    ("added", "Hinzufügedatum aus {} übernehmen, wenn es früher ist", True),
-                    ("playlists", "Playlists aus {} übernehmen und aktualisieren", False))}
+        return syncdialog.take_rows(kind, bool(saved.get("added", True)), bool(saved.get("playlists", False)))
 
     def _dj_values(self, kind, checks):
         """Wert für sync_<kind>; frühere Schalter (BPM, Raster …) bleiben stehen, denn daraus leitet
@@ -1105,7 +1116,7 @@ class PreferencesWindow(Gtk.Window):
 
         def update(*_args):
             """Je ein Hinweis für die Programme, von denen nur übernommen wird, und die mit beiden Richtungen."""
-            both = {"mixxx"} | ({"traktor"} if self._tk_direction.get_selected() == 1 else set())
+            both = {"mixxx"} | ({"traktor"} if self._tk_both else set())
             for note, parts, text in (
                     (files, {"rekordbox", "traktor", "itunes"} - both,
                      "nur, wenn die Datei neuer ist als beim letzten Abgleich."),
@@ -1114,7 +1125,7 @@ class PreferencesWindow(Gtk.Window):
                 names = [title for part, title, _w in rows if part in parts and self._part_checks[part].get_active()]
                 note.set_visible(bool(names))
                 note.set_label(" und ".join(filter(None, (", ".join(names[:-1]), *names[-1:]))) + ": " + text)
-        self._tk_direction.connect("notify::selected", update)
+        self._tk_switch.connect("notify::active", update)
         for part, _title, _widget in rows:
             self._part_checks[part].connect("toggled", update)
         update()
@@ -1558,7 +1569,7 @@ class PreferencesWindow(Gtk.Window):
         if self._manager is not None:
             self._shortcuts_before = self._manager.snapshot()
         self._sources_box.applied()
-        self._traktor_both, self._tk_before = self._tk_direction.get_selected() == 1, self._tk_choice()
+        self._traktor_both, self._tk_before = self._tk_both, self._tk_choice()
         self._on_apply(values)
         self._values_before = self._values()
         self._on_group_toggled(None)                            # der Hinweis hat sich erledigt

@@ -36,16 +36,22 @@ def _until_apply(window):
 def sync_rekordbox(app):
     app.function("start_sync")("rekordbox", path=app.path("rekordbox.xml"))
     window = yield lambda: app.window("SyncWindow")
-    assert "Zugeordnet: 3 Tracks" in window._summary.get_text(), window._summary.get_text()
+    assert "3 von 3 Tracks zugeordnet" in window._summary.get_text(), window._summary.get_text()
     yield _until_apply(window)
-    assert "Genre 3" in window._effects.get_text(), window._effects.get_text()
+    data = window._rows["data"]
+    assert "Genre: 3" in data._count.get_tooltip_text() and data.get_count() != "0", data.get_count()
 
     # Mehrere Optionen rasch hintereinander: Es zählt die letzte, bis dahin ist „Anwenden“ gesperrt.
     window._options["added"].set_active(False)                     # hiermit beginnt die Rechnung …
     assert window._preview.running and not window._apply_button.get_sensitive()
     window._options["playlists"].set_active(True)                  # … das hier kommt mittendrin
     yield _until_apply(window)
-    assert "Playlists: neu 1" in window._effects.get_text(), window._effects.get_text()
+    assert window._rows["playlists"].get_count() == "1" and window._rows["added"].get_count() == ""
+    data.set_active(False)                                          # ohne Track-Daten bleiben die Playlists
+    yield _until_apply(window)
+    assert {c.kind for c in window._changes} <= {"id"} and data.get_count() == ""
+    data.set_active(True)
+    yield _until_apply(window)
 
     window._apply(None)
     yield lambda: app.library[1].genre == "Techno"
@@ -62,14 +68,14 @@ def sync_itunes_unclear(app):
     """Einträge von einem anderen Album: Erst die Auswahl in der Vorschau ordnet sie zu, je Track nur einen."""
     app.function("start_sync")("itunes", path=app.path("itunes.xml"))
     window = yield lambda: app.window("SyncWindow")
-    assert "unklar: 2" in window._summary.get_text() and not window.can_apply(), window._summary.get_text()
+    assert len(window.result.ambiguous) == 2 and not window.can_apply(), window._summary.get_text()
     window._drops[11].set_selected(1)
     yield _until_apply(window)
     window._drops[12].set_selected(1)
     assert window._drops[11].get_selected() == 0 and list(window._chosen) == [12]
     yield _until_apply(window)
-    assert "unklar: 1" in window._summary.get_text(), window._summary.get_text()
-    assert "Playlists: neu 1" in window._effects.get_text(), window._effects.get_text()
+    assert "unklar: 1" in "\n".join(window._change_lines), window._change_lines
+    assert window._rows["playlists"].get_count() == "1"
     window._apply(None)
     yield lambda: app.library[1].genre == "Dub" and app.library[1].itunes_id == "P2"
 
@@ -456,21 +462,31 @@ def enter_positions(app):
 def sync_traktor_both_ways(app):
     app.function("open_traktor_both")(app.path("collection.nml"))
     window = yield lambda: app.window("MixxxWindow")
-    assert "Zugeordnet: 2 Tracks" in window._summary.get_text(), window._summary.get_text()
+    assert "2 Tracks auf beiden Seiten" in window._summary.get_text(), window._summary.get_text()
     yield _until_apply(window)
-    tall = window.get_height()
-    window._opts._playlists.set_active(False)                       # Liste und Vorrang weg, das Fenster schrumpft
-    yield lambda: window.get_height() < tall - 100 and not window._opts._prefer.get_mapped()
-    window._opts._playlists.set_active(True)
-    yield _until_apply(window)
-    fields = window._opts._fields["rating"]
+    options = window._opts
+    assert (options._pull.get_count(), options._push.get_count()) == ("1", "2")     # Bewertung; BPM, Bewertung
+    yield lambda: window.get_height() > 100                         # das Fenster ist gezeichnet
+    low = window.get_height()
+    assert not options.expert_box.get_mapped()
+    window._expert._sections[0][0].set_expanded(True)               # Experteneinstellungen auf und wieder zu
+    yield lambda: options.expert_box.get_mapped() and window.get_height() > low + 50
+    fields = options._fields["rating"]
     fields.set_active(False)
     assert not window._apply_button.get_sensitive()
     yield lambda: not window._preview.running
-    assert "Bewertung" not in window._effects.get_text(), window._effects.get_text()
+    assert options._pull.get_count() == "0", options._pull.get_count()
+    assert "abweichend" in window._expert._sections[0][1].get_text()
     fields.set_active(True)
     yield _until_apply(window)
-    assert "Bewertung" in window._effects.get_text(), window._effects.get_text()
+    window._expert._sections[0][0].set_expanded(False)
+    yield lambda: window.get_height() < low + 20
+    options._push.set_active(False)                                 # nur holen: collection.nml bleibt
+    yield _until_apply(window)
+    assert options._push.get_count() == "2" and len(window._plan.held) == 3
+    options._push.set_active(True)
+    yield _until_apply(window)
+    assert not window._plan.held
     window._apply(None)
     yield lambda: app.library[1].rating == 4                        # hier leer, in Traktor vier Sterne
     with open(app.path("collection.nml"), encoding="utf-8") as file:
@@ -507,11 +523,13 @@ def mixxx_settings(app):
     window = yield lambda: app.window("PreferencesWindow")
     options = window._mixxx_opts
     yield lambda: options.get_mapped()
-    assert window._mixxx_auto.get_selected() == 0 and options._playlist_box.get_mapped()
-    assert options._prefer.is_ancestor(options._playlist_box) and options._scroller.is_ancestor(options._playlist_box)
-    options._prefer.set_selected(1)
+    assert window._mixxx_auto.get_selected() == 0 and options._choose.get_sensitive()
+    assert not options.expert_box.get_visible()
+    options._prefer.set_selected(1)                             # weicht ab: zu sehen
+    assert options.expert_box.get_visible()
     options._playlists.set_active(False)
-    assert not options._playlist_box.get_visible()
+    assert not options._prefer.get_sensitive() and not options._choose.get_sensitive()
+    options._pull.set_active(False)
     options._create.set_active(False)
     window._startup_rows["mixxx"].set_selected(1)               # dieselbe Auswahl auf „Beim Start“
     window._on_ok()
@@ -519,6 +537,7 @@ def mixxx_settings(app):
     saved = _settings(app)
     assert saved["mixxx_autosync"] == "ask" and saved["sync_mixxx"]["prefer_playlists"] == "theirs"
     assert saved["sync_mixxx"]["playlists_export"] is False
+    assert saved["sync_mixxx"]["data_pull"] is False and saved["sync_mixxx"]["data_push"] is True
 
 
 def expert_settings(app):
@@ -843,28 +862,28 @@ def settings_apply(app):
             todo.append(child)
             child = child.get_next_sibling()
     sources, manager = window._sources_box, window._manager
-    standard, direction = window._text_scale.get_selected(), window._tk_direction.get_selected()
+    standard, direction = window._text_scale.get_selected(), window._tk_both
     table = dict(sources._table)
     field = next(f for f, s in table.items() if s != "itunes")
     window._text_scale.set_selected(3)
     sources._table[field] = "itunes"
-    window._tk_direction.set_selected(1 - direction)
+    window._tk_send.direction.set_active(True)
     window._nd_password.set_text("geheim")
     manager.set_keys("stop", ["F9"])
     take.emit("clicked")
     yield lambda: _settings(app).get("text_scale") == 110
     saved = _settings(app)
     assert window.get_visible() and not window._changed_values() and not window._shortcuts_changed()
-    assert saved["traktor_both"] is (direction == 0) and saved["navidrome_auth"] and "geheim" not in str(saved)
+    assert not direction and saved["traktor_both"] is True and saved["navidrome_auth"] and "geheim" not in str(saved)
     assert window._settings["import_rules"] is not window._import_rules
     changed = {k: saved.get(k) for k in fieldsources.dump(sources._table, sources._ignore)}
     window._text_scale.set_selected(standard)
     sources._table.update(table)
-    window._tk_direction.set_selected(direction)
+    window._tk_switch.set_active(False)
     take.emit("clicked")
     yield lambda: _settings(app).get("text_scale") == 100
     saved = _settings(app)
-    assert saved["traktor_both"] is (direction == 1)
+    assert saved["traktor_both"] is False
     assert {k: saved.get(k) for k in changed} != changed
     window._text_scale.set_selected(3)                          # nicht übernommen
     manager.set_keys("stop", ["F8"])
@@ -887,11 +906,17 @@ def traktor_settings(app):
     assert "sync_traktor_both" not in _settings(app) and "traktor_both" not in _settings(app)
     window = yield from opened()
     options = window._tk_opts
-    window._tk_direction.set_selected(1)
+    window._tk_send.direction.set_active(True)
     yield lambda: options.get_mapped() and not window._tk["added"].get_mapped()
-    assert options._playlist_box.get_mapped() and not options._import_playlists.get_mapped()
+    assert options._import_playlists.get_mapped() and not options.expert_box.get_mapped()
+    window._tk_switch.set_active(False)                         # nur holen und wieder zurück
+    yield lambda: window._tk["added"].get_mapped() and not options.get_mapped()
+    assert not window._tk_both and not window._tk_send.direction.get_active()
+    window._tk_send.direction.set_active(True)
+    yield lambda: options.get_mapped()
+    assert window._tk_both and window._tk_switch.get_active()
     window._expert.switch.set_active(True)
-    yield lambda: options._import_playlists.get_mapped()
+    yield lambda: options.expert_box.get_mapped()
     options._playlists.set_active(False)                        # nur aus Traktor importieren
     window._on_ok()
     yield lambda: _settings(app).get("traktor_both") is True
@@ -1046,13 +1071,13 @@ def traktor_direction(app):
     window = app.window("ApplicationWindow")
     window.activate_action("menu.sync_traktor", None)
     sync = yield lambda: app.window("SyncWindow")
-    _direction(sync).set_selected(1)
+    _direction(sync).set_active(True)
     both = yield lambda: app.window("MixxxWindow")
     yield lambda: app.window("SyncWindow") is None
     both.close()
     window.activate_action("menu.sync_traktor", None)
     both = yield lambda: app.window("MixxxWindow")
-    _direction(both).set_selected(0)
+    both.direction.set_active(False)
     yield lambda: app.window("SyncWindow")
 
 
@@ -1061,8 +1086,8 @@ def _direction(window):
     pending = [window.get_child()]
     while pending:
         widget = pending.pop(0)
-        if hasattr(widget, "choice") and isinstance(widget.choice, Gtk.DropDown):
-            return widget.choice
+        if isinstance(getattr(widget, "direction", None), Gtk.Switch):
+            return widget.direction
         child = widget.get_first_child()
         while child is not None:
             pending.append(child)
@@ -1596,7 +1621,7 @@ def mixxx_store_choice(app):
     mixxxdb.is_running = lambda: False
     window = yield from opened()                                # alles abwählen: dann gibt es nichts zu tun
     button = window._apply_button
-    assert button.get_label() == "Anwenden" and button.get_sensitive()
+    assert button.get_label() == "Abgleichen" and button.get_sensitive()
     window._opts._create.set_active(False)
     window._opts._playlists.set_active(False)
     yield lambda: button.get_label() == "Auswahl speichern" and button.get_sensitive()
@@ -1606,11 +1631,11 @@ def mixxx_store_choice(app):
 
     window = yield from opened()                                # unverändert: gesperrt, zurückgestellt auch
     button, playlists = window._apply_button, window._opts._playlists
-    assert button.get_label() == "Anwenden" and not button.get_sensitive() and not playlists.get_active()
+    assert button.get_label() == "Abgleichen" and not button.get_sensitive() and not playlists.get_active()
     playlists.set_active(True)
     yield button.get_sensitive
     playlists.set_active(False)
-    yield lambda: not button.get_sensitive() and button.get_label() == "Anwenden" and not window._preview.running
+    yield lambda: not button.get_sensitive() and button.get_label() == "Abgleichen" and not window._preview.running
     playlists.set_active(True)
     mixxxdb.is_running = lambda: True                           # Mixxx läuft: speichern geht auch dann
     window._refresh()

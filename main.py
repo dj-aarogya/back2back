@@ -33,6 +33,7 @@ import shortcuts
 import matching
 import storage
 import suggest
+import synccards
 import syncdialog
 import merge3
 import mixxxdb
@@ -936,7 +937,7 @@ def on_activate(app):
         syncdialog.start(win, kind, library, show_info, apply_sync, settings,
                          existing_playlists=existing_playlists, path=path, auto=auto,
                          on_unchanged=unchanged, on_agreed=sources_agreed, open_sources=open_sources,
-                         direction=traktor_direction(False) if kind == "traktor" else None)
+                         direction=synccards.direction_card("Traktor", traktor_direction) if kind == "traktor" else None)
 
     def start_discogs():
         discogsdialog.start(win, library, show_info, apply_sync, settings, sources_agreed, open_sources)
@@ -1106,7 +1107,8 @@ def on_activate(app):
             show_preview(mixxxdialog.MixxxWindow(
                 win, library, mixxx_tree, our_playlists, mdata, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base), mixxxdb.is_running,
-                storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save),
+                storage._export_nodes(folder) if folder is not None else None, on_stored=schedule_save,
+                open_sources=open_sources),
                 "Abgleich mit Mixxx fehlgeschlagen", only_changes)
         read_mixxx(path, show)
 
@@ -1299,14 +1301,12 @@ def on_activate(app):
         """Zuletzt gewählte Richtung; ohne Wahl beide, wenn schon einmal so abgeglichen wurde."""
         return settings.get(syncdialog.TRAKTOR_BOTH_SETTING, os.path.exists(traktor_base_file))
 
-    def traktor_direction(both):
-        """Auswahl der Richtung für den Kopf beider Traktor-Fenster; wechselt zum anderen Fenster."""
-        def switch(window, both):
-            settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
-            schedule_save()
-            window.close()
-            GLib.idle_add(start_traktor, priority=GLib.PRIORITY_DEFAULT)
-        return syncdialog.direction_row("Traktor", both, switch)
+    def traktor_direction(window, both):
+        """Schalter im Kopf von „Zu Traktor schicken“: wechselt zwischen beiden Traktor-Fenstern."""
+        settings[syncdialog.TRAKTOR_BOTH_SETTING] = both
+        schedule_save()
+        window.close()
+        GLib.idle_add(start_traktor, priority=GLib.PRIORITY_DEFAULT)
 
     def start_traktor():
         def go(path):
@@ -1359,7 +1359,8 @@ def on_activate(app):
                 win, library, traktor_tree, our_playlists, data, base, settings,
                 lambda plan, opts: apply_mixxx(plan, opts, base, side=two_way("traktor", backend)),
                 traktorsync.is_running, storage._export_nodes(folder) if folder is not None else None,
-                side=side, direction=traktor_direction(True), on_stored=schedule_save),
+                side=side, on_direction=traktor_direction, on_stored=schedule_save,
+                open_sources=open_sources),
                 "Abgleich mit Traktor fehlgeschlagen", only_changes)
         read_traktor(path, show)
 

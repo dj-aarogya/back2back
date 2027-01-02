@@ -163,6 +163,7 @@ class FieldAction:
 class Plan:
     pairs: list = field(default_factory=list)          # (Track, MixxxTrack)
     actions: list = field(default_factory=list)        # FieldAction
+    held: list = field(default_factory=list)           # FieldAction, deren Richtung ausgeschaltet ist
     to_mixxx: list = field(default_factory=list)       # Tracks, die in Mixxx neu angelegt werden
     from_mixxx: list = field(default_factory=list)     # MixxxTracks, die in die Mediathek kommen
     missing_files: int = 0                             # Mixxx-Tracks ohne Datei (bleiben außen vor)
@@ -190,7 +191,8 @@ class Plan:
 
 
 def plan(library, our_playlists, mdata, base, opts, existing_import=None, backend=None):
-    """opts: fields (Menge der abzugleichenden Felder), prefer ("ours"/"theirs": wer bei Playlists
+    """opts: fields (Menge der abzugleichenden Felder), data_pull, data_push (Felder holen, schicken; Standard ja. Was
+    dadurch liegen bleibt, steht in Plan.held und gilt beim nächsten Mal weiter als geändert), prefer ("ours"/"theirs": wer bei Playlists
     gewinnt, die beide Seiten geändert haben), prefer_fields ({Feld: "ours"/"theirs"}, dasselbe je
     Feld, aus fieldsources), create (fehlende
     Tracks in Mixxx anlegen), import (Tracks, die nur Mixxx kennt: "none" = nicht übernehmen,
@@ -208,6 +210,7 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None, backen
     matched_mixxx = set()
     fields = [f for f, _l in backend.fields if f in opts.get("fields", ())]
     prefer = opts.get("prefer", "ours")
+    wanted = {PULL: opts.get("data_pull", True), PUSH: opts.get("data_push", True)}
     for track in library.values():
         if not track.path:
             continue
@@ -230,8 +233,8 @@ def plan(library, our_playlists, mdata, base, opts, existing_import=None, backen
                                              backend.equal.get(name),
                                              opts.get("prefer_fields", {}).get(name, prefer))
             if action:
-                result.actions.append(FieldAction(track, mt, name, action, conflict,
-                                                  ours[name], theirs[name]))
+                (result.actions if wanted[action] else result.held).append(
+                    FieldAction(track, mt, name, action, conflict, ours[name], theirs[name]))
     mode = opts.get("import", "none")
     folder = opts.get("base_folder") or ""
     for mt in mdata.tracks.values():
@@ -505,8 +508,10 @@ def finish(job, base, set_playlist, import_tree):
 
     # neuer Stand: mit den geschriebenen Werten sind beide Seiten gleich
     new_base = {"db": base["db"], "tracks": dict(base.get("tracks", {})), "playlists": {}}
+    held = {(a.track.uid, a.field) for a in the_plan.held}      # noch verschieden: bisheriger Stand bleibt
     for uid, values in job.values.items():
-        new_base["tracks"][uid] = {**new_base["tracks"].get(uid, {}), **values}
+        new_base["tracks"][uid] = {**new_base["tracks"].get(uid, {}),
+                                   **{name: value for name, value in values.items() if (uid, name) not in held}}
     if exports(job.opts):
         for text, entry in job.managed.items():
             new_base["playlists"][text] = {"id": entry["id"]}
