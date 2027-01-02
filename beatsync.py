@@ -11,14 +11,70 @@ das folgende Deck je Master-Beat spielt (1, 2 oder 0.5).
 
 Bei dynamischen Rastern (Beats in unregelmäßigen Abständen, z. B. live eingespielt) zählt das Tempo
 an der Stelle, an der jedes Deck gerade spielt (local_bpm); k wird einmal aus den mittleren BPM
-gewählt.
+gewählt. Gerechnet wird dann mit steady(grid): Die Beats solcher Raster sind gemessen und liegen einzeln einige ms
+daneben; folgte Sync jedem davon, schwankte der Abstand der Decks hörbar.
 """
 import bisect
 import math
 
+import numpy as np
+
 FACTORS = (1.0, 2.0, 0.5)
 SAME_TEMPO = 0.03               # so weit (Anteil) dürfen Beat-Längen um ein gemeinsames Tempo schwanken
 LOCAL_SPAN = 4                  # Beats, über die local_bpm das Tempo an einer Stelle mittelt
+
+
+SMOOTH = (3, 12)                # so viele Beats davor und danach zählen beim Glätten (steady): je ungenauer, desto mehr
+_steady = []                    # [(beats, geglättetes Raster)], die zuletzt gebrauchten
+
+
+def steady(grid):
+    """Das Raster mit geglätteten Beats (dynamisch), sonst unverändert. Beatlisten werden nie verändert, nur ersetzt:
+    Dieselbe Liste gibt wieder dasselbe Ergebnis."""
+    beats = grid.get("beats") if grid else None
+    if not beats or len(beats) < 8:
+        return grid
+    for known, result in _steady:
+        if known is beats:
+            return result
+    result = {**grid, "beats": smoothed(beats)}
+    _steady.append((beats, result))
+    del _steady[:-4]
+    return result
+
+
+def smoothed(beats):
+    """Jeder Beat auf der Ausgleichsgeraden durch seine Nachbarn. An einem Tempowechsel oder einer Naht (ein kürzerer
+    oder längerer Beat) zählen nur die Nachbarn auf derselben Seite."""
+    times = np.asarray(beats, float)
+    count, gaps = len(times), np.diff(times)
+    padded = np.pad(gaps, 3, mode="reflect")
+    step = np.median(np.lib.stride_tricks.sliding_window_view(padded, 6), axis=1)      # Abstand um jeden Beat
+    noise = 1.4826 * np.median(np.abs(np.diff(times, 2))) / math.sqrt(6)                # Messfehler eines Beats
+    # So weit darf ein Nachbar von der erwarteten Stelle liegen; je ferner, desto ungenauer ist die Erwartung
+    limit = np.minimum(max(0.006, 4 * noise), 0.15 * step)
+    weights, moments, squares = np.ones(count), np.zeros(count), np.zeros(count)
+    values, products = np.zeros(count), np.zeros(count)
+    # Genau gemessenes kaum glätten: Ein Tempo, das wandert (live gespielt), läge sonst daneben
+    reach = int(min(SMOOTH[1], max(SMOOTH[0], round(3000 * noise))))
+    for side in (-1, 1):
+        alive = np.ones(count, bool)
+        for distance in range(1, reach + 1):
+            n = side * distance
+            index = np.arange(count) + n
+            alive &= (index >= 0) & (index < count)
+            apart = times[np.clip(index, 0, count - 1)] - times - n * step
+            alive &= np.abs(apart) <= limit * (1 + distance / 4)
+            weight = alive * (0.5 + 0.5 * math.cos(math.pi * distance / (reach + 1)))
+            weights += weight
+            moments += weight * n
+            squares += weight * n * n
+            values += weight * apart
+            products += weight * n * apart
+    spread = weights * squares - moments ** 2
+    shift = np.where(spread > 1e-9, (squares * values - moments * products) / np.maximum(spread, 1e-9), 0.0)
+    result = times + shift
+    return beats if np.any(np.diff(result) <= 0) else result.tolist()
 
 
 def beat_phase(grid, t):

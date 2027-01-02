@@ -1125,7 +1125,7 @@ class MixView(Gtk.Box):
     def _local_bpm(strip):
         """Tempo (Original-BPM) des Tracks an der Stelle, an der das Deck gerade spielt: bei einem
         dynamischen Raster aus den Beats dort, sonst die BPM des Rasters."""
-        grid = strip.deck.grid
+        grid = beatsync.steady(strip.deck.grid)
         if not grid.get("beats"):
             return grid["bpm"]
         player = strip.player
@@ -1162,7 +1162,8 @@ class MixView(Gtk.Box):
         self._sync_offset = 0.0
         self._sync_hold = time.monotonic() + SYNC_HOLD + follower[1].start_delay() / 1e9
         strip.reset_bend()                       # das Tempo dazu geht mit dem Start an den Player
-        return (beatsync.aligned_position(follower[0].grid, position, master[0].grid, master_position,
+        return (beatsync.aligned_position(beatsync.steady(follower[0].grid), position,
+                                          beatsync.steady(master[0].grid), master_position,
                                           self._sync_factor()), at, strip.target_rate())
 
     def _sync_tick(self):
@@ -1196,13 +1197,14 @@ class MixView(Gtk.Box):
         if here is None or there is None:
             return
         k = self._sync_factor()
-        error = beatsync.phase_error(strip.deck.grid, here, master.deck.grid, there, k)
+        grid = beatsync.steady(strip.deck.grid)
+        error = beatsync.phase_error(grid, here, beatsync.steady(master.deck.grid), there, k)
         if self._sync_nudged:                    # nach dem Anschieben: neuer gewollter Versatz
             self._sync_nudged = False
             self._sync_offset = error
             return
         error = (error - self._sync_offset + 0.5) % 1.0 - 0.5
-        seconds = error * beatsync.beat_length(strip.deck.grid, here) / max(0.1, strip.fader_rate())
+        seconds = error * beatsync.beat_length(grid, here) / max(0.1, strip.fader_rate())
         limit = SYNC_DEADBAND[1] if not self._sync_quiet else SYNC_DEADBAND[0]
         bend = 0.0 if abs(seconds) < limit else beatsync.correction(seconds)
         self._sync_quiet = bend == 0.0
