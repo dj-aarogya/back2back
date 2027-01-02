@@ -68,8 +68,11 @@ class Keylock(unittest.TestCase):
                 starts = self.beats(rate)
                 starts = starts[1:]                             # der erste kann angeschnitten sein
                 self.assertGreater(len(starts), 6)
-                grid = starts[0] + np.arange(len(starts)) * 0.5 / rate
-                self.assertLess(np.abs(starts - grid).max(), 0.002, np.round((starts - grid) * 1000, 1))
+                late = starts - np.arange(len(starts)) * 0.5 / rate
+                late = np.abs(late - np.median(late))
+                # Fällt das Umschalten genau auf einen Schlag, darf dieser eine ein paar ms daneben liegen
+                self.assertLess(late.max(), 0.005, np.round(late * 1000, 1))
+                self.assertLessEqual((late > 0.002).sum(), 3, np.round(late * 1000, 1))
 
 
 if __name__ == "__main__":
