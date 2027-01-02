@@ -54,6 +54,17 @@ button.key-shifted label {{ color: #e5a50a; font-weight: bold; }}
 paned.b2b-main > separator, separator.b2b-line {{ background-image: none;
                                                   background-color: alpha(currentColor, 0.15); }}
 
+/* Abgleich-Dialoge (synccards.py): Karten „holen“ und „schicken“, Hinweise */
+.sync-card {{ border: 1px solid alpha(currentColor, 0.16); border-radius: 10px;
+              background-color: alpha(currentColor, 0.03); padding-bottom: 4px; }}
+.sync-head {{ padding: 6px 12px; min-height: 30px; border-bottom: 1px solid alpha(currentColor, 0.12); margin-bottom: 4px; }}
+.sync-row {{ padding: 7px 12px; }}
+.sync-arrow {{ font-size: 130%; font-weight: bold; color: {ACCENT}; }}
+.sync-count {{ font-weight: bold; }}
+.sync-off {{ opacity: 0.55; }}
+.sync-hint {{ padding: 8px 12px; border-radius: 8px; background-color: alpha({ACCENT}, 0.14); }}
+.sync-hint.sync-warning {{ background-color: alpha(#e01b24, 0.18); }}
+
 /* Platzhalter-Karte am Mauszeiger während eines Drags */
 .drag-card   {{ padding: 4px 10px; border-radius: 6px; }}
 

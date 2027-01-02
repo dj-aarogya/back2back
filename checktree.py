@@ -84,6 +84,9 @@ class CheckTree:
         tree = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         for source in self.sources:
             tree.append(self._build(source))
+        only = tree.get_first_child()
+        if len(self.sources) == 1 and isinstance(only, Gtk.Expander):
+            only.set_expanded(True)                        # es gibt nichts anderes auszusuchen
         return tree
 
     def _build(self, item):

@@ -170,11 +170,13 @@ verfügbar.
   Einstellungen → Mediathek einschalten (Experteneinstellung). Das gilt für Import, Datei-Tags und alle Abgleiche.
 - **Traktor**: liest die `collection.nml` (Windows und Mac) und übernimmt
   Playlists, Track-Daten, BPM, Tonart, Beatgrid, Hot Cues und Loops.
-  Auf Wunsch (Auswahl „Richtung“ oben im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
+  Auf Wunsch (Schalter „Zu Traktor schicken“ im Fenster) auch in beide Richtungen: BPM/Beatgrid, Tonart,
   Bewertung, Farbe, Cues und Playlists (in Traktor im Ordner „Back2Back“).
   Traktor muss dabei geschlossen sein. „Beim Start ohne Fenster“ gilt dann ebenfalls für beide Richtungen.
 - **Mixxx**: Abgleich in beide Richtungen, für Playlists, Crates, Cues und
   Bewertungen. Wie Traktor muss Mixxx dabei geschlossen sein.
+- Die Fenster zeigen links, was geholt, und rechts, was geschickt wird, je mit Anzahl und Schalter. Was wegen eines
+  ausgeschalteten Schalters liegen bleibt, geht bei Mixxx, Traktor (beide Richtungen) und Navidrome nicht verloren und ist beim nächsten Mal wieder dabei.
 - **Tidal**:
   - Lieblingstracks und eigene Playlists importieren.
   - Unbekannte Tracks auf die Wunschliste setzen.
@@ -192,8 +194,12 @@ verfügbar.
   Zuordnung nicht, lässt sie sich im Inventar ändern („Discogs-Ausgabe zuordnen …“) und bleibt dann beim Abgleich.
   Von Hand geht es dort auch („Positionen eintragen …“); ohne Eintrag gilt die Track-Nr.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
-  Rechnern im Netzwerk abgleichen. Geräte ohne Basis-Pfad spielen die Dateien direkt aus dem Netzwerk. Was im
+  Rechnern im Netzwerk abgleichen; Audiodateien auf Wunsch nur in eine Richtung. Geräte ohne Basis-Pfad spielen die Dateien direkt aus dem Netzwerk. Was im
   Audio-Ordner dort nach dem Umbenennen oder Löschen übrig ist, lässt sich danach in den Ordner „entfernt“ verschieben.
+  Was im Audio-Ordner liegt, steht dort in `back2back-dateien.json`, so muss der Vergleich nicht jedes Mal alles durchsehen;
+  „Gründlich prüfen“ tut es trotzdem, von selbst alle 30 Tage.
+  Zeichen, die Windows-Freigaben in Namen ablehnen (`" : | ? * < > \`), werden dort durch ähnliche ersetzt; auf den Geräten
+  behalten die Dateien ihre Namen.
   Reicht der Platz nicht oder liegt der Audio-Ordner auf der eigenen Platte (Freigabe nicht verbunden?), warnt das Fenster vorher.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
   alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
@@ -307,9 +313,8 @@ Genauer geht es über den Dateipfad:
 3. Das genügt: Back2Back vergleicht das Ende der Pfade (Ordner und Dateiname),
    wo die Musik auf dem Server liegt, muss man nicht angeben.
 
-In den Experteneinstellungen dieser Seite lassen sich außerdem der automatische
-Abgleich einschalten sowie der Abgleich von Favoriten/Bewertungen und die
-Übernahme der Navidrome-Playlists abschalten. Bei Favoriten und Bewertungen
+Auf dieser Seite und im Abgleich-Fenster legst du für jede Richtung fest, ob Playlists sowie Favoriten und
+Bewertungen übertragen werden; der automatische Abgleich hält sich daran. Bei Favoriten und Bewertungen
 gilt: eine Änderung auf nur einer Seite geht hinüber; haben beide geändert, gilt
 die Hauptquelle (Einstellungen → Quellen). Der letzte Stand liegt in `navidrome-abgleich.json` im Datenordner.
 

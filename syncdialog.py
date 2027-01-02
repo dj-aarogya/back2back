@@ -15,6 +15,7 @@ import externalsync as ex
 import fieldsources
 import firstrun
 import mp3offset
+from synccards import FETCH, Row, SyncShell, card, pair
 from models import MP3_OFFSET_MS, Cue, color_label, format_rating
 
 SOURCE_FILES = {"rekordbox": "Die rekordbox.xml", "traktor": "Die collection.nml",
@@ -31,6 +32,8 @@ INFO = {"rekordbox": _OPTIONAL + " Das Feld „Label“ in Rekordbox gilt immer.
         fieldsources.FILE_TAGS: _OPTIONAL + " In die Dateien wird nichts geschrieben.",
         fieldsources.DISCOGS: "Gilt für Tonträger im Besitz. Der Standort ist der Ordner der Discogs-Sammlung. "
                               "Status, Kaufdatum und Bewertung bleiben, wie sie sind."}
+DATA_NOTES = {"rekordbox": "BPM, Cues, Tonart, Bewertung, Tags", "traktor": "BPM, Cues, Tonart, Bewertung, Tags",
+              "itunes": "Bewertung, Genre, Jahr und andere Tags"}
 DETAIL_LIMIT = 150
 KEPT_LIMIT = 200                       # so viele Abweichungen lassen sich einzeln übernehmen
 UNCLEAR_LIMIT, CHOICE_LIMIT = 100, 12    # unklare Einträge mit Auswahl, Tracks je Auswahl
@@ -55,19 +58,15 @@ def _short_items():
     return factory
 
 
-def direction_row(name, both, on_switch):
-    """Zeile „Richtung“ für den Kopf eines Abgleichfensters; on_switch(Fenster, beide Richtungen?)."""
-    row = Gtk.Box(spacing=8)
-    row.append(Gtk.Label(label="Richtung"))
-    choice = Gtk.DropDown.new_from_strings([f"nur von {name} übernehmen", "beide Richtungen abgleichen"])
-    choice.set_selected(1 if both else 0)
-    choice.connect("notify::selected", lambda d, _p: on_switch(row.get_root(), d.get_selected() == 1))
-    row.append(choice)
-    row.choice = choice
-    return row
+def take_rows(kind, added, playlists, on_change=None):
+    """Zeilen „Playlists“ und „Hinzugefügt am“ für Rekordbox, Traktor oder iTunes (auch in den Einstellungen)."""
+    name = TITLES[kind]
+    return {"playlists": Row("Playlists", f"erscheinen unter „Abgleich → {ex.IMPORT_FOLDERS[kind]}“", playlists, on_change,
+                             tooltip="Ohne die eingebauten Listen von iTunes" if kind == "itunes" else None),
+            "added": Row("Hinzugefügt am", f"wenn das Datum in {name} früher ist", added, on_change)}
 
 
-class SyncWindow(Gtk.Window):
+class SyncWindow(SyncShell):
     """Vorschau eines Abgleichs. on_apply(changes, options, playlist_nodes) führt ihn aus."""
 
     def __init__(self, parent, kind, records, result, library, on_apply, itunes=None, settings=None,
@@ -75,10 +74,10 @@ class SyncWindow(Gtk.Window):
                  direction=None):
         """existing_playlists: Baum des vorhandenen Import-Ordners (Format von storage) oder None;
         open_sources(Fenster, danach): die Einstellungen auf der Seite „Quellen“ öffnen.
-        direction: Zeile für den Kopf (direction_row); problems, unchanged: bei Datei-Tags nicht lesbare Dateien und Zahl der übersprungenen."""
+        direction: Karte „Zu … schicken“ (synccards.direction_card); problems, unchanged: bei Datei-Tags nicht lesbare Dateien und Zahl der übersprungenen."""
         super().__init__(title="Tags neu einlesen" if kind == fieldsources.FILE_TAGS else
-                         f"Abgleich mit {TITLES[kind]}", transient_for=parent, modal=True)
-        self.set_default_size(640, -1)
+                         f"Mit {TITLES[kind]} abgleichen", transient_for=parent, modal=True)
+        self.set_default_size(640 if direction is None else 780, -1)
         self.kind, self.records, self.result = kind, records, result
         self.library, self.itunes, self._on_apply = library, itunes, on_apply
         self.rekordbox = rekordbox                     # ex.RekordboxData (Rekordbox/Traktor, Playlists)
@@ -90,11 +89,13 @@ class SyncWindow(Gtk.Window):
         self._summary_text, self.agreed = "", []
         self._playlist_diff = None
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                       margin_top=14, margin_bottom=14, margin_start=16, margin_end=16)
-        if direction is not None:
-            box.append(direction)
+        self.spare_lines = 6 if direction is not None else 0    # so hoch wie das Fenster für beide Richtungen
+        self._box, self._direction, self._rows = box, direction, {}
         self._summary = _label()
+        if kind in DATA_NOTES:
+            self._summary.add_css_class("dim-label")
         box.append(self._summary)
 
         self._options = {}
@@ -110,7 +111,7 @@ class SyncWindow(Gtk.Window):
         if open_sources is not None:
             button = Gtk.Button(label="Quellen …", valign=Gtk.Align.CENTER,
                                 tooltip_text="Hauptquelle je Attribut wählen")
-            button.connect("clicked", lambda _b: open_sources(self, self._refresh))
+            button.connect("clicked", lambda _b: open_sources(self.shell, self._refresh))
             row.append(button)
         box.append(row)
 
@@ -125,7 +126,7 @@ class SyncWindow(Gtk.Window):
         self._kept_box = Gtk.Expander(child=Gtk.ScrolledWindow(
             child=self._kept_list, min_content_height=100, max_content_height=220,
             propagate_natural_height=True))
-        self._kept_box.connect("notify::expanded", lambda *_a: self._shrink())
+        self._kept_box.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(self._kept_box)
 
         self._details = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
@@ -134,10 +135,10 @@ class SyncWindow(Gtk.Window):
                                     max_content_height=260, propagate_natural_height=True)
         expander = Gtk.Expander(label="Details" if kind in (fieldsources.FILE_TAGS, fieldsources.DISCOGS) else
                                 "Details (unklare Zuordnungen, Tracks ohne Treffer)", child=scroll)
-        expander.connect("notify::expanded", lambda *_a: self._shrink())
+        expander.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(expander)
 
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END, valign=Gtk.Align.END, vexpand=True)
         cancel = Gtk.Button(label="Abbrechen")
         cancel.connect("clicked", lambda _b: self.close())
         self._apply_button = Gtk.Button(label="Anwenden")
@@ -151,6 +152,14 @@ class SyncWindow(Gtk.Window):
         self._preview = busy.Preview(self._prepare, self._show, self._wait)
         self._refresh = self._preview.refresh           # nach geänderten Optionen neu rechnen
 
+    @property
+    def direction(self):
+        return self._direction.direction
+
+    def light(self, on):
+        if self._direction is not None:
+            self._direction.light(on)
+
     def prepare(self, then):
         """Vorschau zum ersten Mal berechnen (im Hintergrund), danach then(Fehler oder None)."""
         self._preview.open(self, "Vorschau berechnen", then)
@@ -160,19 +169,22 @@ class SyncWindow(Gtk.Window):
         return bool(saved.get(name, default)) if isinstance(saved, dict) else default
 
     def _add_options(self, box):
+        """Karte „Von … holen“, bei Traktor daneben „Zu … schicken“."""
         kind = self.kind
+        if kind == fieldsources.FILE_TAGS:
+            return
         if kind == "itunes":
-            self._add_option(box, "added", "Hinzufügedatum aus iTunes übernehmen, wenn es früher ist",
-                             bool(self._settings.get("sync_itunes_added", True)))
-            self._add_option(box, "playlists", "Playlists aus iTunes übernehmen und aktualisieren "
-                             "(ohne eingebaute Listen)",
-                             bool(self._settings.get("sync_itunes_playlists", True)))
-        elif kind != fieldsources.FILE_TAGS:
-            name = TITLES[kind]
-            self._add_option(box, "added", f"Hinzufügedatum aus {name} übernehmen, wenn es früher ist",
-                             self._rb_default("added", True))
-            self._add_option(box, "playlists", f"Playlists aus {name} übernehmen und aktualisieren",
-                             self._rb_default("playlists", False))
+            added, playlists = (bool(self._settings.get(f"sync_itunes_{name}", True)) for name in ("added", "playlists"))
+        else:
+            added, playlists = self._rb_default("added", True), self._rb_default("playlists", False)
+        self._rows = {"data": Row("Track-Daten", DATA_NOTES[kind], on_change=self._refresh_later),
+                      **take_rows(kind, added, playlists, self._refresh_later)}
+        self._options.update(self._rows)
+        take = card(FETCH, f"Von {TITLES[kind]} holen", *self._rows.values())
+        box.append(take if self._direction is None else pair(take, self._direction))
+
+    def _refresh_later(self):
+        self._refresh()
 
     def _add_option(self, box, name, text, active):
         check = Gtk.CheckButton(label=text, active=active)
@@ -209,7 +221,7 @@ class SyncWindow(Gtk.Window):
             label=f"Unklar zugeordnet ({len(self.result.ambiguous)}): Track wählen", child=Gtk.ScrolledWindow(
                 child=rows, min_content_height=120, max_content_height=260, propagate_natural_height=True,
                 hscrollbar_policy=Gtk.PolicyType.NEVER))
-        self._unclear_box.connect("notify::expanded", lambda *_a: self._shrink())
+        self._unclear_box.connect("notify::expanded", lambda *_a: self.shrink())
         box.append(self._unclear_box)
 
     def _on_chosen(self, drop, _param, rid, tracks):
@@ -303,12 +315,27 @@ class SyncWindow(Gtk.Window):
         if notes["other"]:
             lines.insert(0, f"Andere Werte in {TITLES[self.kind]}, hier nicht Hauptquelle (bleiben): "
                          + _field_counts(notes["other"]))
-        lines.insert(0, "Geänderte Felder: " + (_field_counts(counts) or "keine"))
+        if self._rows:
+            self._show_counts(counts)
+        else:
+            lines.insert(0, "Geänderte Felder: " + (_field_counts(counts) or "keine"))
         self._lines = lines
         self.agreed = notes["agreed"]
         self._show_kept(notes["kept"])
         self._show_details()
         self._show_effects()
+
+    def _show_counts(self, counts):
+        """Anzahl der Änderungen in den Zeilen der Karte; welche Felder es sind, steht im Tooltip."""
+        fields = {name: n for name, n in counts.items() if n and name not in ("id", "added")}
+        self._rows["data"].set_count(
+            sum(fields.values()) if self._rows["data"].get_active() else None,
+            "\n".join(f"{ex.FIELD_LABELS.get(name, name)}: {n}" for name, n in fields.items()) or None)
+        self._rows["added"].set_count(counts.get("added", 0) if self._rows["added"].get_active() else None)
+        diff = self._playlist_diff
+        self._rows["playlists"].set_count(
+            (diff.added + diff.updated + diff.removed if diff else 0) if self._rows["playlists"].get_active() else None,
+            diff.summary() if diff else None)
 
     def _show_effects(self):
         """Übersicht und „Anwenden“; hängt auch von den einzeln übernommenen Werten ab."""
@@ -317,9 +344,11 @@ class SyncWindow(Gtk.Window):
         diff = self._playlist_diff
         can_apply = bool(self._changes or self._taken_changes()) or bool(
             diff and (diff.added or diff.updated or diff.removed or diff.folders_added))
-        self._effects.set_text("\n".join(self._lines + ([] if can_apply else [self._nothing()])))
+        text = "\n".join(self._lines + ([] if can_apply else [self._nothing()]))
+        self._effects.set_text(text)
+        self._effects.set_visible(bool(text))
         self._apply_button.set_sensitive(can_apply)
-        if self.get_mapped():                           # wächst bei Bedarf, schrumpft nicht bei jeder Auswahl
+        if self.shell.get_mapped():                           # wächst bei Bedarf, schrumpft nicht bei jeder Auswahl
             self._effects_height = max(self._effects_height, self._effects.get_height())
             self._effects.set_size_request(-1, self._effects_height)
 
@@ -334,6 +363,10 @@ class SyncWindow(Gtk.Window):
             f"unklar: {len(r.ambiguous)} · überzählig: {len(r.extras)} · nicht in der Mediathek: {len(r.unmatched)} · "
             f"Mediathek-Tracks ohne Treffer: {self._missing}")
 
+        found = self._summary_text
+        if self._rows:
+            self._summary_text = (f"{len(by_track)} von {len(self.library)} Tracks zugeordnet, {total} Einträge in "
+                                  f"{TITLES[self.kind]}. Nichts wird geändert, bis du auf „Anwenden“ klickst.")
         if self.kind == fieldsources.FILE_TAGS:
             self._summary_text = (
                 f"Tags von {total} Datei(en) gelesen."
@@ -347,12 +380,13 @@ class SyncWindow(Gtk.Window):
         elif self.kind == "itunes":
             self._changes, notes = ex.plan_itunes(
                 self.records, r, policy, added=opts["added"])
+            notes = self._only_wanted(opts, notes)
             self._nodes = []
             if opts["playlists"]:
                 mapping = r.track_ids()
                 self._nodes = ex.playlist_nodes(self.itunes, mapping)
             counts = ex.count_kinds(self._changes)
-            lines = [f"Hinzufügedatum: {counts.get('added', 0)} · Kennungen: {counts.get('id', 0)}"]
+            lines = []
             self._change_lines = change_lines(self._changes)
             self._add_playlist_diff(opts, lines)
         else:
@@ -360,13 +394,13 @@ class SyncWindow(Gtk.Window):
             plan = ex.plan_traktor if self.kind == "traktor" else ex.plan_rekordbox
             self._changes, notes = plan(
                 self.records, r, Cue.from_dict, policy, shift=self._shift_for, added=opts["added"])
+            notes = self._only_wanted(opts, notes)
             self._nodes = []
             if opts["playlists"] and self.rekordbox is not None:
                 mapping = r.track_ids()
                 self._nodes = ex.rekordbox_playlist_nodes(self.rekordbox, mapping)
             counts = ex.count_kinds(self._changes)
-            lines = [f"Hinzufügedatum: {counts.get('added', 0)}"
-                     + (f" · Kennungen: {counts.get('id', 0)}" if self.kind == "rekordbox" else "")]
+            lines = []
             self._change_lines = change_lines(self._changes)
             self._add_playlist_diff(opts, lines)
             extra = []
@@ -377,7 +411,16 @@ class SyncWindow(Gtk.Window):
                 extra.append(f"{notes['skipped_marks']} Marker nicht übernommen "
                              f"(Fade/Load, mehr als 8 Hot oder Memory Cues)")
             lines.extend(extra)
+        if self._rows:
+            self._change_lines = [found, ""] + self._change_lines
         return lines, counts, notes
+
+    def _only_wanted(self, opts, notes):
+        """Ohne „Track-Daten“ bleiben nur das Hinzufügedatum und die Kennungen. Gibt die Hinweise dazu zurück."""
+        if opts["data"]:
+            return notes
+        self._changes = [c for c in self._changes if c.kind in ("id", "added")]
+        return {**notes, "kept": [], "other": {}}
 
     def _nothing(self):
         if self.kind == fieldsources.FILE_TAGS:
@@ -457,8 +500,9 @@ class SyncWindow(Gtk.Window):
         diff = ex.diff_playlists(self._existing, self._nodes)
         self._playlist_diff = diff
         folder = ex.IMPORT_FOLDERS[self.kind]
-        lines.append(f"{diff.summary()} („Abgleich → {folder}“"
-                     + (", wird angelegt)" if self._existing is None else ")"))
+        if not self._rows:
+            lines.append(f"{diff.summary()} („Abgleich → {folder}“"
+                         + (", wird angelegt)" if self._existing is None else ")"))
         if diff.lines:
             shown = diff.lines[:60]
             more = len(diff.lines) - len(shown)
@@ -473,10 +517,6 @@ class SyncWindow(Gtk.Window):
         def any_list(nodes):
             return any(n["type"] != "folder" or any_list(n["children"]) for n in nodes)
         return self.rekordbox is not None and any_list(self.rekordbox.playlists)
-
-    def _shrink(self):
-        """Nach dem Zuklappen wieder auf die nötige Höhe schrumpfen (sonst bleibt unten Leere)."""
-        self.set_default_size(self.get_width(), -1)
 
     # ---------- Anwenden ----------
     def _shift_for(self, track):
@@ -597,14 +637,14 @@ def xml_is_newer(settings, kind="rekordbox"):
 
 
 def start(win, kind, library, show_info, on_apply, settings=None, existing_playlists=None,
-          path=None, auto=False, on_unchanged=None, on_agreed=None, open_sources=None, direction=None):
+          path=None, auto=False, on_unchanged=None, on_agreed=None, open_sources=None, direction=None, into=None):
     """Fragt nach der XML-Datei (oder nimmt path), liest und ordnet zu und zeigt die Vorschau.
 
     on_apply(kind, changes, nodes, options) wird nach „Anwenden“ aufgerufen;
     existing_playlists(kind) liefert den Baum des vorhandenen Import-Ordners (oder None).
     auto=True: ohne Fenster mit den gespeicherten Einstellungen anwenden. Gibt es nichts zu tun,
     wird on_unchanged(auto) aufgerufen. on_agreed(): der gemeinsame Stand einiger Tracks wird gleich
-    neu gemerkt; open_sources: siehe SyncWindow. settings merkt sich Pfad und Stand der Datei."""
+    neu gemerkt; open_sources: siehe SyncWindow. into: schon offenes Fenster, das den Inhalt übernimmt. settings merkt sich Pfad und Stand der Datei."""
     settings = settings if settings is not None else {}
     dialog = Gtk.FileDialog(title=f"{TITLES[kind]}-Datei wählen")
     path_key, mtime_key, _auto = XML_KEYS[kind]
@@ -650,6 +690,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
 
         def finished(found, error):
             if error is not None:                       # defekte Datei, falsches Format …
+                if into is not None:
+                    into.close()
                 show_info("Datei nicht lesbar", f"{error}")
                 return
             data, result = found
@@ -666,9 +708,13 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                                 existing_playlists=existing_playlists(kind) if existing_playlists else None,
                                 open_sources=open_sources, direction=direction)
 
+            window.stamp = mtime
+
             def ready(error):
                 if error is not None:
                     window.destroy()
+                    if into is not None:
+                        into.close()
                     show_info(f"Abgleich mit {TITLES[kind]} fehlgeschlagen", f"{error}")
                     return
                 if window.agreed and on_agreed:
@@ -680,6 +726,8 @@ def start(win, kind, library, show_info, on_apply, settings=None, existing_playl
                     remember()                          # nichts zu tun: dieser Stand ist abgeglichen
                 if auto:
                     window.apply_silently()
+                elif into is not None:
+                    window.show_in(into)
                 else:
                     window.present()
                 if unchanged and on_unchanged:

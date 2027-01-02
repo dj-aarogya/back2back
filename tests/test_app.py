@@ -287,11 +287,29 @@ class Scenarios(unittest.TestCase):
         self.write("collection.nml", traktor(self.paths[:2], (204, 0)))
         self.play("sync_traktor_both_ways")
 
+    def test_sync_tidal(self):
+        self.play("sync_tidal")
+
+    def test_sync_navidrome(self):
+        self.play("sync_navidrome", navidrome_url="http://127.0.0.1:9", navidrome_user="ich",
+                  navidrome_auth={"salt": "a", "token": "b"})
+
     def test_sync_network(self):
         self.play("sync_network", net_folder=self.path("netz"), net_audio_sync=False)
 
     def test_sync_network_orphans(self):
         self.play("sync_network_orphans", net_folder=self.path("netz"), library_folder=self.folder)
+
+    def test_sync_from_settings(self):
+        self.play("sync_from_settings")
+
+    def test_sync_network_list(self):
+        os.makedirs(self.path("netz"))
+        self.play("sync_network_list", net_folder=self.path("netz"), library_folder=self.folder)
+
+    def test_sync_network_slow(self):
+        os.makedirs(self.path("netz"))
+        self.play("sync_network_slow", net_folder=self.path("netz"), library_folder=self.folder)
 
     def test_sync_network_not_mounted(self):
         os.makedirs(self.path("netz"))

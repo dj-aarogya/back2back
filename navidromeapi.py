@@ -41,6 +41,9 @@ OWNED_SETTING = "navidrome_owned"        # {"url|user": {Playlist-Name: ID}}
 SCAN_SETTING = "navidrome_scan"          # vor dem Abgleich scannen lassen
 MARKS_SETTING = "navidrome_marks"        # Auswahl im Abgleichsfenster
 RATINGS_SETTING = "navidrome_ratings"    # Favoriten und Bewertungen abgleichen (Vorgabe: ja)
+RATINGS_PULL_SETTING = "navidrome_ratings_pull"    # dasselbe je Richtung (Vorgabe: RATINGS_SETTING)
+RATINGS_PUSH_SETTING = "navidrome_ratings_push"
+PLAYLISTS_SETTING = "navidrome_playlists"          # die ausgewählten Playlists nach Navidrome (Vorgabe: ja)
 IMPORT_SETTING = "navidrome_import"      # eigene Playlists aus Navidrome übernehmen (Vorgabe: ja)
 AUTO_SETTING = "navidrome_auto"          # siehe AUTO_MODES
 AUTO_MODES = (("off", "nur von Hand"), ("start", "beim Programmstart"),
@@ -283,6 +286,23 @@ def match_tracks(tracks, songs, info=None):
     return matched, missing, ambiguous, real
 
 
+# ---------- Was abgeglichen wird ----------
+def choice(settings):
+    """Die gemerkten Schalter: {"import", "ratings_pull", "ratings_push", "playlists"}."""
+    both = bool(settings.get(RATINGS_SETTING, True))
+    return {"import": bool(settings.get(IMPORT_SETTING, True)),
+            "ratings_pull": bool(settings.get(RATINGS_PULL_SETTING, both)),
+            "ratings_push": bool(settings.get(RATINGS_PUSH_SETTING, both)),
+            "playlists": bool(settings.get(PLAYLISTS_SETTING, True))}
+
+
+def choice_values(chosen):
+    """Die Schalter aus choice() als Einstellungen."""
+    return {IMPORT_SETTING: chosen["import"], RATINGS_PULL_SETTING: chosen["ratings_pull"],
+            RATINGS_PUSH_SETTING: chosen["ratings_push"], PLAYLISTS_SETTING: chosen["playlists"],
+            RATINGS_SETTING: chosen["ratings_pull"] or chosen["ratings_push"]}      # für ältere Versionen
+
+
 # ---------- Playlists ----------
 def sync_playlists(client, entries, matched, owned, log=None):
     """Bringt die Playlists in Navidrome auf den Stand von entries ([(Name, [Tracks])]).
@@ -341,12 +361,13 @@ def remote_marks(song):
     return bool(song.get("starred")), rating
 
 
-def plan_ratings(local, matched, songs_by_id, base, theirs_win=(False, False)):
+def plan_ratings(local, matched, songs_by_id, base, theirs_win=(False, False), pull=True, push=True):
     """Abgleich in beide Richtungen, je Feld (Favorit, Sterne) für sich, mit dem Stand des letzten
     Abgleichs (base {Track-id: (Favorit, Sterne)}, fehlt = (False, 0)):
     gleich -> nichts; nur in Navidrome geändert -> hierher; nur hier geändert
     -> nach Navidrome; beide -> hier gewinnt, außer theirs_win (Favorit, Sterne): Navidrome ist
-    dafür die Hauptquelle.
+    dafür die Hauptquelle. pull, push: Ist eine Richtung ausgeschaltet, bleibt liegen, was dorthin ginge, und auch der
+    gemerkte Stand: Beim nächsten Mal ist es wieder dabei.
     local: {Track-id: (Favorit, Sterne)}. Gibt ({Track-id: (Favorit, Sterne)} für hier,
     {Song-id: Favorit} und {Song-id: Sterne} für Navidrome, neuer Stand) zurück."""
     here, star, rate = {}, {}, {}
@@ -357,24 +378,29 @@ def plan_ratings(local, matched, songs_by_id, base, theirs_win=(False, False)):
             continue
         mine, theirs = local[tid], remote_marks(song)
         before = tuple(base.get(tid) or (False, 0))
-        result = []
+        result, seen = [], []
         for field in (0, 1):
             ours, other, old = mine[field], theirs[field], before[field]
+            held = False
             if ours == other:
                 value = ours
             elif ours == old or (other != old and theirs_win[field]):
-                value = other                           # nur in Navidrome geändert, oder es gewinnt
+                value = other if pull else ours         # nur in Navidrome geändert, oder es gewinnt
+                held = not pull
             else:
                 value = ours
-                (star if field == 0 else rate)[sid] = ours
+                held = not push
+                if push:
+                    (star if field == 0 else rate)[sid] = ours
             result.append(value)
-        result = (bool(result[0]), int(result[1]))
+            seen.append(old if held else value)
+        result, seen = (bool(result[0]), int(result[1])), (bool(seen[0]), int(seen[1]))
         if result != tuple(mine):
             here[tid] = result
-        if result == (False, 0):
+        if seen == (False, 0):
             new_base.pop(tid, None)
         else:
-            new_base[tid] = result
+            new_base[tid] = seen
     return here, star, rate, new_base
 
 
@@ -383,7 +409,7 @@ def run(client, entries, tracks, owned, base, options, progress=None):
     """Der Abgleich im Hintergrund (ohne Oberfläche).
     entries [(Name, [Tracks])]: Playlists nach Navidrome; tracks: alle Tracks mit Datei (mit
     id, path, artist, title, album, duration, favorite, rating); owned {Name: ID}; base: Stand
-    der Favoriten/Bewertungen. options: scan, ratings, import (bool),
+    der Favoriten/Bewertungen. options: scan (bool), die Schalter aus choice(),
     theirs_win (siehe plan_ratings).
     progress(Text, Anteil oder None). Gibt ein dict für summary() und die Übernahme zurück."""
     say = progress or (lambda _text, _fraction=None: None)
@@ -406,18 +432,22 @@ def run(client, entries, tracks, owned, base, options, progress=None):
     def log(name):
         done.append(name)
         say(f"Playlists: {name}", len(done) / max(len(entries), 1))
-    new_owned, report = sync_playlists(client, entries, matched, owned, log)
+    if options.get("playlists", True):
+        new_owned, report = sync_playlists(client, entries, matched, owned, log)
+    else:                                               # dort bleibt alles, wie es ist
+        new_owned, report = dict(owned or {}), None
     result = {"owned": new_owned, "report": report, "missing": missing, "ambiguous": ambiguous,
               "real": real, "songs": len(songs), "matched": len(matched),
               "duplicates": info["duplicates"], "examples": info["examples"],
               "ratings": None, "imported": None}
 
-    if options.get("ratings"):
+    if options.get("ratings_pull") or options.get("ratings_push"):
         say("Favoriten und Bewertungen …")
         by_id = {s.get("id"): s for s in songs}
         local = {t.id: (bool(t.favorite), int(t.rating or 0)) for t in tracks}
         here, star, rate, new_base = plan_ratings(local, matched, by_id, base,
-                                                      options.get("theirs_win", (False, False)))
+                                                      options.get("theirs_win", (False, False)),
+                                                      pull=options["ratings_pull"], push=options["ratings_push"])
         failed = []
         for on in (True, False):
             ids = [sid for sid, fav in star.items() if fav == on]
@@ -461,11 +491,13 @@ def run(client, entries, tracks, owned, base, options, progress=None):
 def summary(result):
     """Text zum Ergebnis von run()."""
     r = result["report"]
-    parts = [f"{r['created']} angelegt", f"{r['updated']} aktualisiert", f"{r['unchanged']} unverändert"]
-    if r["deleted"]:
-        parts.append(f"{r['deleted']} gelöscht")
-    text = "Playlists nach Navidrome: " + ", ".join(parts) + "."
-    text += (f" {result['matched']} Tracks zugeordnet (Navidrome hat {result['songs']}),"
+    text = ""
+    if r is not None:
+        parts = [f"{r['created']} angelegt", f"{r['updated']} aktualisiert", f"{r['unchanged']} unverändert"]
+        if r["deleted"]:
+            parts.append(f"{r['deleted']} gelöscht")
+        text = "Playlists nach Navidrome: " + ", ".join(parts) + ". "
+    text += (f"{result['matched']} Tracks zugeordnet (Navidrome hat {result['songs']}),"
              f" über {'den Pfad' if result['real'] else 'Artist und Titel'}.")
     n = result.get("duplicates", 0)
     if n:
@@ -484,7 +516,7 @@ def summary(result):
         text += (" Unklar heißt meist: Navidrome hat die Datei mehrfach (z. B. Original und "
                  "Kopie). Abhilfe: in Navidrome unter „Players“ bei „back2back [Back2Back]“ "
                  "„Report Real Path“ einschalten und erneut abgleichen.")
-    n = r["skipped"]
+    n = r["skipped"] if r is not None else 0
     if n:
         text += f" {n} Playlist-{'Eintrag' if n == 1 else 'Einträge'} ohne Navidrome-Track übersprungen."
     ratings = result.get("ratings")
@@ -494,7 +526,7 @@ def summary(result):
             text += (f"\nFavoriten/Bewertungen: {here} hier übernommen, "
                      f"{out} nach Navidrome geschrieben.")
         else:
-            text += "\nFavoriten/Bewertungen: stimmen überein."
+            text += "\nFavoriten/Bewertungen: nichts zu übertragen."
         for message in ratings["failed"]:
             text += f"\nFavoriten/Bewertungen: {message}"
     imported = result.get("imported")
@@ -505,6 +537,6 @@ def summary(result):
         text += f" ({n} {'Eintrag' if n == 1 else 'Einträge'} ohne Track hier übergangen)." if n else "."
     for local, paths in result.get("examples") or []:
         text += f"\nUnklar: {local}\n  in Navidrome: " + "\n  in Navidrome: ".join(paths)
-    for name, message in r["failed"]:
+    for name, message in r["failed"] if r is not None else ():
         text += f"\n„{name}“: {message}"
     return text

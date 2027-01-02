@@ -40,6 +40,11 @@ class ExpertGroup:
         self.update()
         return expander
 
+    def open(self):
+        """Alle Bereiche aufklappen."""
+        for expander, _label, _changed in self._sections:
+            expander.set_expanded(True)
+
     def watch(self, widget, signal):
         """Überschriften neu setzen, wenn widget signal sendet (z. B. „toggled“)."""
         widget.connect(signal, lambda *_a: self.update())
