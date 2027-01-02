@@ -300,6 +300,10 @@ class Scenarios(unittest.TestCase):
     def test_sync_network_orphans(self):
         self.play("sync_network_orphans", net_folder=self.path("netz"), library_folder=self.folder)
 
+    def test_sync_network_slow(self):
+        os.makedirs(self.path("netz"))
+        self.play("sync_network_slow", net_folder=self.path("netz"), library_folder=self.folder)
+
     def test_sync_network_not_mounted(self):
         os.makedirs(self.path("netz"))
         self.play("sync_network_not_mounted", net_folder=self.path("netz"), net_audio="Music", library_folder=self.folder)

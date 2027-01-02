@@ -58,6 +58,57 @@ class TwoDevices(unittest.TestCase):
             self.assertEqual(netsync.audio_folder({"net_folder": self.folder, "net_audio": value}),
                              os.path.join(self.folder, folder))
 
+    def test_names_for_shares(self):
+        """Zeichen, die Windows-Freigaben ablehnen: dort ein ähnlicher Name, überall sonst der echte."""
+        rel = 'A: B/Wo? "Da" Vol./x | y.mp3'
+        base = os.path.join(os.path.dirname(self.folder), "basis")
+        source = os.path.join(base, *rel.split("/"))
+        os.makedirs(os.path.dirname(source))
+        for path in (source, os.path.join(os.path.dirname(source), "cover.png")):
+            with open(path, "w", encoding="utf-8") as file:
+                file.write("x")
+        records = {"u": {"loc": {"rel": rel}}}
+        jobs = netsync.audio_plan(records, base, self.audio)
+        self.assertEqual([j.upload for j in jobs], [True, True])
+        for job in jobs:
+            self.assertFalse(set(':"|?*<>\\') & set(os.path.relpath(job.target, self.audio)), job.target)
+        self.assertEqual(netsync.copy_audio(jobs).problems, [])
+        self.assertEqual(netsync.audio_plan(records, base, self.audio), [])      # und jetzt gleich
+        self.assertEqual(self.orphans(records), [])
+        # ein Gerät ohne eigene Dateien spielt von dort und meldet keinen neuen Ort
+        track = Track(1, uid="u")
+        netsync.apply_record(track, {"loc": {"rel": rel}}, "", self.audio)
+        self.assertEqual(track.path, jobs[0].target)
+        local = netsync.local_state({1: track}, [], {}, "", self.audio)
+        shared = {"tracks": {"u": dict(netsync.track_record(track, ""), loc={"rel": rel})}}
+        plan = netsync.plan(local, shared, shared)
+        self.assertEqual((plan.push, plan.pull, plan.merged["tracks"]["u"]["loc"]), ({}, {}, {"rel": rel}))
+        self.assertEqual(netsync.plan(local, netsync.empty_state(), shared).delete_local, ["u"])
+        # zurück auf ein anderes Gerät: dort wieder mit dem echten Namen
+        other = base + "2"
+        netsync.copy_audio(netsync.audio_plan(records, other, self.audio))
+        self.assertTrue(os.path.exists(os.path.join(other, *rel.split("/"))))
+
+    def test_names_already_there(self):
+        """Nimmt die Freigabe die Zeichen an, bleiben vorhandene Dateien, wie sie heißen."""
+        self.put("A: B/eins?.mp3")
+        base = os.path.join(os.path.dirname(self.folder), "basis")
+        records = {"u": {"loc": {"rel": "A: B/eins?.mp3"}}}
+        self.assertEqual([(j.upload, j.source) for j in netsync.audio_plan(records, base, self.audio)],
+                         [(False, os.path.join(self.audio, "A: B", "eins?.mp3"))])
+        self.assertEqual(self.orphans(records), [])
+
+    def test_compare_reads_folders(self):
+        """Der Vergleich fragt das Laufwerk je Ordner, nicht je Datei; andere Schreibweisen gelten als dieselbe Datei."""
+        names = [f"A/{i}.mp3" for i in range(50)]
+        self.put(*names)
+        records = {n: {"loc": {"rel": n}} for n in names + [f"B/{i}.mp3" for i in range(50)]}
+        with mock.patch.object(os, "stat", side_effect=AssertionError("einzeln gefragt")):
+            self.assertEqual(len(netsync.audio_plan(records, self.folder + "-leer", self.audio)), 50)
+        files, real = netsync.Listing(), os.path.join(self.audio, "A", "1.mp3")
+        with mock.patch.object(os, "stat", lambda path: path):
+            self.assertEqual(files.stat(os.path.join(self.audio, "A", "1.MP3")), real[:-3] + "MP3")
+
     def jobs(self):
         self.put("A/1.mp3", "A/2.mp3", "A/3.mp3")
         target = os.path.join(os.path.dirname(self.folder), "ziel")

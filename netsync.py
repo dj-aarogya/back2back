@@ -62,6 +62,7 @@ SHARED_SETTINGS = ("artist_exceptions", "backup_keep", "color_names",
                    "sync_itunes_added", "sync_itunes_modes", "sync_itunes_playlists", "sync_mixxx",
                    "sync_rekordbox", "sync_rekordbox_modes",
                    "sync_traktor", "sync_traktor_modes", "sync_traktor_both")
+WRITE_BUFFER = 1 << 20                   # Bytes je Schreibvorgang: In kleinen Stücken dauert es übers Netz Minuten
 AUDIO_SLACK = 2.0                        # Sekunden Unterschied in der Änderungszeit, die nicht zählen
 
 
@@ -72,6 +73,76 @@ def device_name(settings=None):
 
 def now_text():
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+# ---------- Namen auf der Freigabe ----------
+# Windows-Freigaben (SMB) lehnen diese Zeichen in Namen ab. Dort heißt die Datei mit ähnlich aussehenden Zeichen; im
+# gemeinsamen Stand und auf den Geräten bleibt der Name, wie er ist.
+SHARE_CHARS = str.maketrans({":": "\ua789", "|": "\u01c0", '"': "\u2033", "?": "\uff1f", "*": "\uff0a", "<": "\u2039",
+                             ">": "\u203a", "\\": "\uff3c", **{chr(i): "_" for i in range(32)}})
+SHARE_ENDS = {".": "\u2024", " ": "\u2420"}             # am Ende eines Namens verschluckt Windows sie
+
+
+def share_name(name):
+    """Der Name einer Datei oder eines Ordners, wie ihn jede Freigabe annimmt."""
+    name = name.translate(SHARE_CHARS)
+    return name[:-1] + SHARE_ENDS[name[-1]] if name[-1:] in SHARE_ENDS else name
+
+
+def _share_rel(loc):
+    return "/".join(map(share_name, loc["rel"].split("/"))) if _is_rel(loc) else None
+
+
+def share_path(root, rel, exists=os.path.lexists):
+    """Pfad zu rel im Audio-Ordner im Netzwerk. Ein Name, der dort schon unverändert liegt (die Freigabe nimmt ihn an),
+    bleibt, solange es den angepassten nicht gibt."""
+    path = root
+    for part in rel.split("/"):
+        safe = os.path.join(path, share_name(part))
+        plain = os.path.join(path, part)
+        path = plain if safe == plain or not exists(safe) and exists(plain) else safe
+    return path
+
+
+class Listing:
+    """os.stat für viele Dateien: liest jeden Ordner einmal, statt die Freigabe nach jeder Datei einzeln zu fragen."""
+
+    def __init__(self):
+        self._folders = {}                              # Ordner -> ({Name: stat}, {Name zum Vergleichen}) oder None
+
+    def _read(self, folder):
+        if folder not in self._folders:
+            found = {}
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        try:
+                            found[entry.name] = entry.stat()
+                        except OSError:                 # z. B. ein Verweis ins Leere
+                            pass
+                self._folders[folder] = found, {_name_key(name) for name in found}
+            except (FileNotFoundError, NotADirectoryError):
+                self._folders[folder] = {}, set()
+            except OSError:                             # nicht lesbar: doch einzeln fragen
+                self._folders[folder] = None
+        return self._folders[folder]
+
+    def stat(self, path):
+        """Wie os.stat, None statt eines Fehlers."""
+        folder, name = os.path.split(path)
+        known = self._read(folder)
+        if known is not None:
+            if name in known[0]:
+                return known[0][name]
+            if _name_key(name) not in known[1] and share_name(name) == name:
+                return None
+        try:                                            # andere Schreibweise, oder ein Name, den die Freigabe anders zeigt
+            return os.stat(path)
+        except OSError:
+            return None
+
+    def exists(self, path):
+        return self.stat(path) is not None
 
 
 # ---------- Pfade ----------
@@ -118,9 +189,9 @@ def local_path(loc, base, net_audio=""):
     if not loc:
         return ""
     if "rel" in loc:
-        parts = loc["rel"].split("/")
-        root = base or net_audio
-        return os.path.join(root, *parts) if root else ""
+        if base:
+            return os.path.join(base, *loc["rel"].split("/"))
+        return share_path(net_audio, loc["rel"]) if net_audio else ""
     return loc.get("abs", "")
 
 
@@ -166,6 +237,7 @@ def local_state(library, playlist_nodes, settings, base, net_audio=""):
     if not shared.get("source_groups"):                   # noch nichts gewählt: der Stand der anderen Geräte gilt
         shared.pop("source_groups", None)
     return {"tracks": {t.uid: track_record(t, base, net_audio) for t in library.values()},
+            "on_share": not base,                         # Orte tragen die Namen von der Freigabe
             "playlists": playlists_with_uids(playlist_nodes, uid_of),
             "settings": shared}
 
@@ -181,7 +253,7 @@ def read_json(path):
 
 def write_json(path, data):
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(tmp, "w", encoding="utf-8", buffering=WRITE_BUFFER) as fh:
         json.dump(data, fh, ensure_ascii=False)
     replace_file(tmp, path)
 
@@ -294,6 +366,11 @@ def plan(local, remote, base, prefer="ours"):
     ours_all, theirs_all = local.get("tracks", {}), remote.get("tracks", {})
     for uid in set(ours_all) | set(theirs_all):
         ours, theirs, old = ours_all.get(uid), theirs_all.get(uid), base_tracks.get(uid)
+        if ours is not None and local.get("on_share") and _is_rel(ours.get("loc")):
+            for known in (theirs, old):                  # dort nur anders geschrieben: nicht umbenannt
+                if known is not None and _share_rel(known.get("loc")) == ours["loc"]["rel"]:
+                    ours = dict(ours, loc=known["loc"])
+                    break
         if ours is not None and theirs is not None:
             record, pull, push = {}, {}, {}
             for name in TRACK_FIELDS:
@@ -402,27 +479,32 @@ def audio_plan(records, base, net_audio):
     jobs = []
     if not base or not net_audio:
         return jobs
-    seen = set()
+    seen, files, targets = set(), Listing(), {}
     for record in records.values():
         loc = record.get("loc") or {}
         rel = loc.get("rel")
         if not rel or rel in seen:
             continue
         seen.add(rel)
-        parts = rel.split("/")
-        here, there = os.path.join(base, *parts), os.path.join(net_audio, *parts)
+        here, there = os.path.join(base, *rel.split("/")), share_path(net_audio, rel, files.exists)
+        if targets.setdefault(there, rel) != rel:       # zwei Dateien, dort derselbe Name: keine überschreiben
+            continue
         for a, b in ((here, there), (os.path.join(os.path.dirname(here), "cover.png"),
                                      os.path.join(os.path.dirname(there), "cover.png"))):
-            job = _audio_job(a, b)
+            job = _audio_job(a, b, files)
             if job is not None and (job.source, job.target) not in seen:
                 seen.add((job.source, job.target))
                 jobs.append(job)
     return jobs
 
 
+def _name_key(name):
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _path_key(path):
     """Zum Vergleichen: Netzlaufwerke ändern gern die Schreibweise von Umlauten oder Groß- und Kleinbuchstaben."""
-    return unicodedata.normalize("NFC", os.path.abspath(path)).casefold()
+    return _name_key(os.path.abspath(path))
 
 
 def find_orphans(records, net_audio, folder, suffixes):
@@ -519,15 +601,8 @@ def cover_plan(records, store, folder):
     return jobs
 
 
-def _audio_job(here, there):
-    try:
-        a = os.stat(here)
-    except OSError:
-        a = None
-    try:
-        b = os.stat(there)
-    except OSError:
-        b = None
+def _audio_job(here, there, files):
+    a, b = files.stat(here), files.stat(there)
     if a and not b:
         return AudioJob(here, there, True, a.st_size)
     if b and not a:

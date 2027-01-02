@@ -980,6 +980,45 @@ def sync_network_not_mounted(app):
     assert "Platz reicht nicht" in asked[-1] and not window._running and not os.listdir(app.path("netz"))
 
 
+def sync_network_slow(app):
+    """Eine langsame Freigabe hält die Oberfläche nicht an, und ein Fehler beim Schreiben gibt das Fenster wieder frei."""
+    from unittest import mock
+    from gi.repository import GLib
+    app.function("start_net")()
+    window = yield lambda: app.window("NetWindow")
+    yield _until_apply(window)
+    ticks, write, plan, lock = [], netsync.write_json, netsync.audio_plan, app.path("netz/" + netsync.LOCK_FILE)
+    timer = GLib.timeout_add(20, lambda: ticks.append(time.monotonic()) or True)
+
+    def slow(work):
+        def run(*args):
+            time.sleep(0.6)
+            return work(*args)
+        return run
+    with mock.patch.object(netsync, "write_json", slow(write)), mock.patch.object(netsync, "audio_plan", slow(plan)):
+        window._apply(None)
+        assert window._running and not window._cancel_button.get_sensitive()
+        yield lambda: not window._running and os.path.exists(app.path("netz/Musik/ton1.wav"))
+    GLib.source_remove(timer)
+    longest = max(b - a for a, b in zip(ticks, ticks[1:]))
+    assert len(ticks) > 40 and longest < 0.5, (len(ticks), longest)
+    assert not os.path.exists(lock) and window._cancel_button.get_sensitive()
+    window.close()
+    app.library[1].title = "Neu"
+    app.function("start_net")()
+    window = yield lambda: next((w for w in app.objects("NetWindow") if w is not window and w.get_mapped()), None)
+    yield _until_apply(window)
+
+    def broken(path, data):
+        if path.endswith(netsync.STATE_FILE):
+            raise OSError("Freigabe weg")
+        write(path, data)
+    with mock.patch.object(netsync, "write_json", broken):
+        window._apply(None)
+        yield lambda: not window._running and not window.get_mapped()
+    yield lambda: not os.path.exists(lock)
+
+
 def sync_network_orphans(app):
     """Nach dem Abgleich bietet das Fenster Dateien im Netzwerk an, die kein Track benutzt, und räumt sie weg."""
     old = app.path("netz/Musik/Alt/alt.wav")

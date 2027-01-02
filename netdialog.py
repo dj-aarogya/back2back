@@ -356,7 +356,22 @@ class NetWindow(SyncShell):
         self._settings["net_prefer"] = self._prefer_key()
         if not self._no_base:
             self._settings.update(audio_values(self._down, self._up))
-        result = self._on_apply(self._plan, self._with_audio())
+        self._running = True
+        for widget in (self._apply_button, self._cancel_button, self._prefer, self._down, self._up):
+            widget.set_sensitive(False)
+        self._progress.set_visible(True)
+        self.grow()
+        pulse = GLib.timeout_add(150, lambda: self._progress.pulse() or True)
+
+        def done(result):
+            GLib.source_remove(pulse)
+            self._cancel_button.set_sensitive(True)
+            self._applied(result)
+        self._on_apply(self._plan, self._with_audio(), self._progress.set_text, done)
+
+    def _applied(self, result):
+        """Der gemeinsame Stand ist geschrieben (result: (Text, Kopieraufträge)) oder nicht (None)."""
+        self._running = False
         if result is None:
             self.close()
             return
@@ -367,12 +382,6 @@ class NetWindow(SyncShell):
             self._finish(text)
             return
         self._running = True
-        self._apply_button.set_sensitive(False)
-        self._prefer.set_sensitive(False)
-        self._down.set_sensitive(False)
-        self._up.set_sensitive(False)
-        self._progress.set_visible(True)
-        self.grow()
         self._text(self._audio_label, f"Kopiere {len(jobs)} Datei(en) …")
 
         def work():

@@ -1976,13 +1976,7 @@ def on_activate(app):
             return
         device = netsync.device_name(settings)
         base = {} if fresh else netsync.read_json(net_base_file) or {}
-        try:
-            known = netsync.shared_state(folder) is not None
-        except OSError as err:
-            show_info("Im Netzwerk abgleichen", f"Der gemeinsame Stand ist beschädigt oder gerade nicht erreichbar.\n{err}\n"
-                      f"Ältere Stände liegen dort im Ordner „{netsync.BACKUP_FOLDER}“.")
-            return
-        if base.get("tracks") and not known:
+        if base.get("tracks") and not os.path.lexists(os.path.join(folder, netsync.STATE_FILE)):
             ask_net_fresh(folder)                               # sonst gälte alles als im Netzwerk gelöscht
             return
 
@@ -1990,7 +1984,11 @@ def on_activate(app):
             tracks, nodes, shared = dict(library), storage._export_nodes(sl.sources[PLAYLISTS]), dict(settings)
 
             def work():
-                remote = netsync.shared_state(folder)
+                try:
+                    remote = netsync.shared_state(folder)
+                except OSError as err:
+                    raise OSError("Der gemeinsame Stand ist beschädigt oder gerade nicht erreichbar.\n"
+                                  f"{err}\nÄltere Stände liegen dort im Ordner „{netsync.BACKUP_FOLDER}“.") from err
                 if remote is None:
                     if base.get("tracks"):
                         raise OSError("Der gemeinsame Stand im Austauschordner ist nicht mehr da. Ist die Freigabe noch verbunden?")
@@ -2004,7 +2002,7 @@ def on_activate(app):
 
         show_preview(netdialog.NetWindow(
             win, folder, device, settings, make_plan,
-            lambda plan, with_audio: apply_net(plan, with_audio, folder, audio, base_path, device),
+            lambda *call: apply_net(folder, audio, base_path, device, *call),
             audio_jobs, not base, on_copied=lambda: (library_changed(), show_covers()),
             find_orphans=lambda plan: netsync.find_orphans(plan.merged["tracks"], audio, folder, importer.AUDIO_SUFFIXES),
             move_orphans=lambda paths, progress: netsync.move_orphans(paths, folder, audio, device,
@@ -2041,26 +2039,60 @@ def on_activate(app):
             elif child.children is not None:
                 remove_from_playlists(child, ids)
 
-    def apply_net(plan, with_audio, folder, audio, base_path, device):
-        """Übernimmt den Plan; gibt (Text, Kopieraufträge) zurück oder None bei Abbruch."""
+    def apply_net(folder, audio, base_path, device, plan, with_audio, say, done):
+        """Übernimmt den Plan; done((Text, Kopieraufträge)) oder done(None) bei Abbruch. Was die Freigabe braucht, läuft im
+        Hintergrund: Bei großen Mediatheken dauert es dort Minuten. say(Text): woran es gerade arbeitet."""
         state_file = os.path.join(folder, netsync.STATE_FILE)
-        try:
+
+        def background(work, then):
+            def run():
+                try:
+                    result, error = work(), None
+                except Exception as err:                        # sonst bliebe das Fenster gesperrt
+                    result, error = None, err
+                GLib.idle_add(lambda: then(result, error) and False, priority=GLib.PRIORITY_DEFAULT)
+            threading.Thread(target=run, daemon=True).start()
+
+        def failed(title, text, locked=True):
+            if locked:
+                background(lambda: netsync.release_lock(folder, device), lambda *_a: None)
+            show_info(title, text)
+            done(None)
+
+        def prepare():
             netsync.acquire_lock(folder, device)
-        except netsync.LockError as err:
-            show_info("Netzwerk-Abgleich nicht möglich", f"{err}\nBitte später erneut versuchen.")
-            return None
-        except OSError as err:
-            show_info("Netzwerk-Abgleich nicht möglich", f"Austauschordner nicht beschreibbar: {err}")
-            return None
-        try:
-            remote = netsync.read_json(state_file) or {}
-            if remote.get("updated") != plan.remote_info.get("updated"):
-                show_info("Netzwerk-Abgleich abgebrochen",
-                          f"Inzwischen hat „{remote.get('device')}“ abgeglichen. Bitte den Abgleich "
-                          f"erneut öffnen.")
+            try:
+                remote = netsync.read_json(state_file) or {}
+                if remote.get("updated") != plan.remote_info.get("updated"):
+                    return remote.get("device") or "ein anderes Gerät"
+                netsync.backup_remote(folder)
                 return None
-            backup = make_backup()
-            netsync.backup_remote(folder)
+            except Exception:
+                netsync.release_lock(folder, device)
+                raise
+
+        def prepared(other, error):
+            if isinstance(error, netsync.LockError):
+                failed("Netzwerk-Abgleich nicht möglich", f"{error}\nBitte später erneut versuchen.", locked=False)
+            elif error is not None:
+                failed("Netzwerk-Abgleich nicht möglich", f"Austauschordner nicht beschreibbar: {error}", locked=False)
+            elif other is not None:
+                failed("Netzwerk-Abgleich abgebrochen",
+                       f"Inzwischen hat „{other}“ abgeglichen. Bitte den Abgleich erneut öffnen.")
+            else:
+                try:
+                    backup = make_backup()
+                    take_over()
+                    save_now()                                  # erst die Mediathek, dann die Stände
+                except Exception as err:
+                    failed("Netzwerk-Abgleich fehlgeschlagen", f"{err}")
+                    return
+                reset_decks()
+                library_changed()
+                say("Schreibe den gemeinsamen Stand …")
+                background(write, lambda jobs, err: written(jobs, err, backup))
+
+        def take_over():
             records = plan.merged["tracks"]
             by_uid = {t.uid: t for t in library.values()}
             for uid, changes in plan.pull.items():
@@ -2086,25 +2118,30 @@ def on_activate(app):
                 settings.update(plan.settings_pull)
                 fieldsources.forget_changed(library.values(), table_before, fieldsources.load(settings)[0])
                 apply_shared_settings()
-            save_now()                                          # erst die Mediathek, dann die Stände
-            netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
-                                                updated=netsync.now_text()))
-            netsync.write_json(net_base_file, plan.merged)
-        except OSError as err:
-            show_info("Netzwerk-Abgleich fehlgeschlagen", f"{err}")
-            return None
-        finally:
-            netsync.release_lock(folder, device)
-        reset_decks()
-        library_changed()
-        pulled, pushed = plan.track_changes()
-        text = (f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
-                + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
-                   if plan.playlists else "")
-                + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
-                + f".\nSicherung vorher: {backup}")
-        jobs = net_jobs(plan, with_audio, folder, audio, base_path)
-        return text, jobs
+
+        def write():
+            try:
+                netsync.write_json(state_file, dict(plan.merged, format=netsync.FORMAT, device=device,
+                                                    updated=netsync.now_text()))
+                netsync.write_json(net_base_file, plan.merged)
+            finally:
+                netsync.release_lock(folder, device)
+            GLib.idle_add(lambda: say("Vergleiche die Audiodateien …") and False, priority=GLib.PRIORITY_DEFAULT)
+            return net_jobs(plan, with_audio, folder, audio, base_path)
+
+        def written(jobs, error, backup):
+            if error is not None:
+                failed("Netzwerk-Abgleich fehlgeschlagen", f"{error}", locked=False)
+                return
+            pulled, pushed = plan.track_changes()
+            done((f"Abgeglichen: {pulled} Track-Änderung(en) vom Netzwerk, {pushed} ins Netzwerk"
+                  + (", Playlists " + ("übernommen" if plan.playlists == merge3.PULL else "geschrieben")
+                     if plan.playlists else "")
+                  + (f", {len(plan.settings_pull)} Einstellung(en) übernommen" if plan.settings_pull else "")
+                  + f".\nSicherung vorher: {backup}", jobs))
+
+        say("Lese den gemeinsamen Stand …")
+        background(prepare, prepared)
 
     def apply_shared_settings():
         """Nach Übernahme geteilter Einstellungen: Farben, Tonart, Deck und Kürzel neu anwenden."""

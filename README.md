@@ -196,6 +196,8 @@ verfügbar.
 - **Netzwerk**: Mediathek, Einstellungen und Audiodateien zwischen zwei
   Rechnern im Netzwerk abgleichen; Audiodateien auf Wunsch nur in eine Richtung. Geräte ohne Basis-Pfad spielen die Dateien direkt aus dem Netzwerk. Was im
   Audio-Ordner dort nach dem Umbenennen oder Löschen übrig ist, lässt sich danach in den Ordner „entfernt“ verschieben.
+  Zeichen, die Windows-Freigaben in Namen ablehnen (`" : | ? * < > \`), werden dort durch ähnliche ersetzt; auf den Geräten
+  behalten die Dateien ihre Namen.
   Reicht der Platz nicht oder liegt der Audio-Ordner auf der eigenen Platte (Freigabe nicht verbunden?), warnt das Fenster vorher.
 - **Datei-Tags neu einlesen**: später geänderte Tags (z. B. aus Picard) übernehmen, für ausgewählte Tracks oder
   alle geänderten Dateien; nach den Regeln unter „Quellen“ und mit Vorschau. In die Dateien wird nichts geschrieben.
